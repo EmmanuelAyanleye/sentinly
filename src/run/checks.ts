@@ -121,7 +121,13 @@ export class CheckedRun extends FullRun {
       const again = await replay();
       // The second try is only for comparing: it isn't kept.
       this.tries.splice(before);
-      if (!again) continue;
+      // Only a real second answer can show the hole didn't happen again. One that was
+      // skipped (still 429), timed out or couldn't be judged says nothing: the try stays.
+      const answered = again !== undefined && again.status !== undefined && !["error", "skipped", "unclear", "other"].includes(again.result);
+      if (!answered) {
+        this.addNote(t, "not_repeated");
+        continue;
+      }
       const same =
         again.result === t.result &&
         again.leaks.length > 0 === t.leaks.length > 0 &&

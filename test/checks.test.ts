@@ -107,7 +107,9 @@ app:
 actions:
   extra:
     - GET /api/bookings/{id}/history
+    - GET /api/bookings/{id}/audit
     - GET /api/bookings/{id}/peek
+    - GET /login
     - POST /api/bookings/{id}/remind
     - POST /api/bookings/{id}/refund
 resources:
@@ -151,6 +153,16 @@ reset: "true"
 
     // The stranger's first look at history got through, the repeat didn't: flaky.
     expect(main("GET /api/bookings/{id}/history", "customer", "other")).toMatchObject({ status: 200, result: "allowed", flaky: true });
+    // A repeat that got no real answer (still 429) doesn't make a hole flaky: it stays, with a note.
+    const audit = main("GET /api/bookings/{id}/audit", "customer", "other");
+    expect(audit).toMatchObject({ status: 200, result: "allowed" });
+    expect(audit?.flaky).toBeUndefined();
+    expect(audit?.notes).toContain("not_repeated");
+
+    // A login page is a 2xx refusal: no variant tries to get past it, so HEAD isn't red.
+    expect(main("GET /login", "customer", "none")).toMatchObject({ status: 200, result: "denied" });
+    expect(result.tries.filter((t) => t.action === "GET /login" && t.pass.startsWith("variant:"))).toEqual([]);
+
     // The owner's look is the same both times, so it isn't repeated or flaky.
     expect(main("GET /api/bookings/{id}/history", "customer", "own")?.flaky).toBeUndefined();
 

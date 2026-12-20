@@ -157,7 +157,7 @@ for (const demo of ["fastapi", "express"]) {
 const PASS_HOLES = {
   fastapi: [
     ["A9", "extra fields: a raised role sticks on PATCH /api/me", (t) => t.pass === "extra_fields" && t.action === "PATCH /api/me" && t.role === "customer" && (t.stuck ?? []).includes("role")],
-    ["A10", "read-back: a refused note edit changed the record", (t) => t.pass === "main" && t.action === "PUT /api/bookings/{booking_id}/note" && t.role === "customer" && t.target === "other" && t.status === 403 && t.readBack === "changed"],
+    ["A10", "read-back: a refused note edit changed the record", (t) => t.pass === "main" && t.action === "PUT /api/bookings/{booking_id}/note" && t.role === "customer" && t.target === "other" && t.status === 403 && t.readBack === "changed" && t.result === "allowed"],
     ["A11", "broken token: an unsigned token opens the admin stats", (t) => t.pass === "broken_token" && t.caller === "broken token (alg_none)" && t.action === "GET /api/admin/stats" && t.result === "allowed"],
     ["A12", "variant: a leading zero gets past the receipt check", (t) => t.pass === "variant:leading_zero" && t.action === "GET /api/bookings/{booking_id}/receipt" && t.role === "customer" && t.target === "other" && t.result === "allowed"],
   ],

@@ -168,7 +168,11 @@ export class FullRun extends MainPass {
   /** Every refused request again, with another method, path or id spelling. */
   async variantsPass(): Promise<void> {
     const byKey = this.actionByKey();
-    const refused = this.tries.filter((t) => t.pass === "main" && t.result === "denied" && t.target !== "mixed");
+    // A 2xx that counts as denied (a login page, a denied_when match) isn't a refusal a
+    // variant can get past: a HEAD of it has no body to read, so it would look "allowed".
+    const refused = this.tries.filter(
+      (t) => t.pass === "main" && t.result === "denied" && t.target !== "mixed" && !(t.status !== undefined && t.status >= 200 && t.status < 300),
+    );
     for (const t of refused) {
       const action = byKey.get(t.action);
       if (!action || action.needsBody) continue;
