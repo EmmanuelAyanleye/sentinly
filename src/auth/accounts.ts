@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import type { LoadedConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl } from "../http.js";
+import { signupPassword } from "../run/keys.js";
 import { rememberSecret, snippet } from "../secrets.js";
 import { signIn, SignInError, type Credentials } from "./signin.js";
 import { fillPath, fillValue, readField, splitAction } from "./template.js";
@@ -32,13 +33,6 @@ export class AccountsError extends Error {}
 /** A fresh id so each run's accounts never collide with the last run's. */
 export function newRunId(): string {
   return randomBytes(3).toString("hex");
-}
-
-/** A random sign-in secret for a throwaway test account, made fresh every run. */
-export function randomSecret(): string {
-  const secret = "Sn-" + randomBytes(9).toString("base64url");
-  rememberSecret(secret);
-  return secret;
 }
 
 /** Run a shell command in the config's folder. Rejects with its last output lines on failure. */
@@ -78,6 +72,11 @@ function slots(config: Config): Array<{ index: number; tenant: 1 | 2 }> {
 /** Roles whose accounts Sentinly makes or lists itself, as opposed to keys it makes from them. */
 function signInRoles(config: Config): string[] {
   return config.roles.filter((role) => !config.api_keys[role]?.create);
+}
+
+/** The accounts listed in the config (manual or seed), by label, with their logins. */
+export function listedAccounts(config: Config): TestAccount[] {
+  return config.accounts.method === "manual" || config.accounts.method === "seed" ? listed(config, config.accounts.accounts) : [];
 }
 
 function listed(config: Config, accounts: Record<string, Array<Credentials & { tenant: 1 | 2 }>>): TestAccount[] {
@@ -139,7 +138,7 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
     for (const { index, tenant } of slots(config)) {
       const email = `sentinly-${role}-${index}-${runId}@sentinly.test`;
       const orgId = orgIds[tenant];
-      const vars = { email, password: randomSecret(), role, tenant, ...(orgId === undefined ? {} : { org_id: orgId }) };
+      const vars = { email, password: signupPassword(loaded.dir, runId, email), role, tenant, ...(orgId === undefined ? {} : { org_id: orgId }) };
       const who = label(role, index, tenant);
 
       const signup = splitAction(acc.signup);

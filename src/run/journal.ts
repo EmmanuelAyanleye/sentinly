@@ -1,7 +1,7 @@
 // A run without `reset` notes every record it makes, the moment it makes it,
 // so an interrupted run (Ctrl+C, a crash, kill -9) can still be cleaned up:
 // by the run itself when it's stopped, or by the next run when it starts.
-import { chmodSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { STATE_DIR } from "../config/confirm.js";
 import { ensureGitignore } from "./store.js";
@@ -11,8 +11,12 @@ export interface JournalRecord {
   id: string | number;
   /** The filled-in delete request, or undefined when the app has no delete action for it. */
   deletePath?: string;
-  /** Who can delete it. Test account details only, kept in the git-ignored runs folder. */
-  owner?: { label: string; email?: string; password?: string; token?: string };
+  /**
+   * Who can delete it: the account's label, and its email for signup accounts.
+   * Never a password, token or cookie: a later clean-up works the login out again
+   * (from the config, or from the project key for signup accounts).
+   */
+  owner?: { label: string; email?: string };
 }
 
 export interface JournalData {
@@ -83,4 +87,11 @@ export function readLeftJournal(projectDir: string): JournalData | undefined {
 
 export function dropLeftJournal(projectDir: string): void {
   rmSync(journalPath(projectDir), { force: true });
+}
+
+/** Move a journal that belongs to another app out of the way, untouched. Returns its new name. */
+export function setLeftJournalAside(projectDir: string, runId: string): string {
+  const name = `journal-${runId}-other-app.json`;
+  renameSync(journalPath(projectDir), join(projectDir, STATE_DIR, "runs", name));
+  return `sentinly/runs/${name}`;
 }

@@ -2,7 +2,8 @@
 // account on its own records, other accounts' records and nothing at all.
 import { collectActions, type FoundAction } from "../actions/collect.js";
 import { compareActions, shapeOf } from "../actions/types.js";
-import { newRunId, prepareAccounts, runCommand, signInAll, type Session, type TestAccount } from "../auth/accounts.js";
+import { listedAccounts, newRunId, prepareAccounts, runCommand, signInAll, type Session, type TestAccount } from "../auth/accounts.js";
+import type { Credentials } from "../auth/signin.js";
 import { fillPath, fillValue, readField, splitAction, type Vars } from "../auth/template.js";
 import { ensureTestDatabaseConfirmed, type ConfirmOptions } from "../config/confirm.js";
 import type { LoadedConfig } from "../config/load.js";
@@ -10,7 +11,8 @@ import { assertLocalAddress } from "../config/safety.js";
 import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
 import { signIn } from "../auth/signin.js";
-import { dropLeftJournal, Journal, readLeftJournal, type JournalData } from "./journal.js";
+import { dropLeftJournal, Journal, readLeftJournal, setLeftJournalAside, type JournalData } from "./journal.js";
+import { signupPassword } from "./keys.js";
 import { classify, fieldsOf, findLeaks, type Marked, type Try, type TryRequest } from "./results.js";
 
 export const ANONYMOUS = "anonymous";
@@ -552,16 +554,7 @@ class MainPass {
       resource: ref.resource,
       id: ref.id,
       ...(del ? { deletePath: this.recordPath(del, ref) } : {}),
-      ...(owner
-        ? {
-            owner: {
-              label: owner.label,
-              ...(owner.email ? { email: owner.email } : {}),
-              ...(owner.password ? { password: owner.password } : {}),
-              ...(owner.token ? { token: owner.token } : {}),
-            },
-          }
-        : {}),
+      ...(owner ? { owner: { label: owner.label, ...(owner.email ? { email: owner.email } : {}) } } : {}),
     });
   }
 
@@ -625,7 +618,20 @@ async function finishCleanUp(loaded: LoadedConfig, pass: MainPass | undefined, j
 /** Delete what an interrupted earlier run noted, as each record's owner. Returns what couldn't be removed. */
 async function cleanUpEarlierRun(loaded: LoadedConfig, http: HttpClient, left: JournalData, log: (line: string) => void): Promise<string[]> {
   const { config } = loaded;
+  // A journal from another app is never acted on: set it aside and say so.
+  if (left.app !== config.app.url) {
+    const kept = setLeftJournalAside(loaded.dir, left.runId);
+    log(`An unfinished run's journal is for ${left.app}, not ${config.app.url}. Nothing was deleted; it's kept as ${kept}`);
+    return [`an unfinished run (${left.runId}) for another app, ${left.app}: its journal is kept as ${kept} and nothing was deleted`];
+  }
   log(`Cleaning up after an earlier run that didn't finish (${left.runId}): ${left.records.length} records`);
+  const listed = new Map(listedAccounts(config).map((a) => [a.label, a]));
+  const loginFor = (owner: { label: string; email?: string }): Credentials | undefined => {
+    if (config.accounts.method === "signup") {
+      return owner.email ? { email: owner.email, password: signupPassword(loaded.dir, left.runId, owner.email) } : undefined;
+    }
+    return listed.get(owner.label);
+  };
   const out: string[] = [];
   const signedIn = new Map<string, Record<string, string> | undefined>();
   for (const rec of [...left.records].reverse()) {
@@ -635,7 +641,8 @@ async function cleanUpEarlierRun(loaded: LoadedConfig, http: HttpClient, left: J
       continue;
     }
     if (!signedIn.has(rec.owner.label)) {
-      signedIn.set(rec.owner.label, await signIn(http, config.app.url, config.auth, rec.owner).catch(() => undefined));
+      const login = loginFor(rec.owner);
+      signedIn.set(rec.owner.label, login ? await signIn(http, config.app.url, config.auth, login).catch(() => undefined) : undefined);
     }
     const headers = signedIn.get(rec.owner.label);
     const answer = headers ? await http.request("DELETE", joinUrl(config.app.url, rec.deletePath), { headers }).catch(() => undefined) : undefined;

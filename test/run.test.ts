@@ -7,6 +7,7 @@ import { loadConfig } from "../src/config/load.js";
 import { SafetyError } from "../src/config/safety.js";
 import { HttpClient } from "../src/http.js";
 import { runMainPass, type RunResult } from "../src/run/engine.js";
+import { signupPassword } from "../src/run/keys.js";
 import { classify, fieldsOf, findLeaks } from "../src/run/results.js";
 import { startFakeBookings, type FakeBookings } from "./fake-bookings.js";
 import { tempDir } from "./helpers.js";
@@ -187,28 +188,69 @@ describe("without reset", () => {
     expect(app.requests.some((r) => r.startsWith("POST /api/purge"))).toBe(false);
   });
 
-  it("finishes the clean-up an interrupted earlier run left in its journal", async () => {
-    app = await startFakeBookings();
-    const secret = randomBytes(6).toString("hex");
-    app.users.push({ id: 50, email: "left@sentinly.test", password: secret, role: "customer" });
-    app.bookings.push({ id: 777, user_id: 50, note: "from a killed run", status: "active" });
-    const dir = tempDir({ "sentinly.yml": config(app.url) });
+  function leaveJournal(dir: string, app: string, record: object): void {
     mkdirSync(join(dir, "sentinly", "runs"), { recursive: true });
     writeFileSync(
       join(dir, "sentinly", "runs", "journal.json"),
-      JSON.stringify({
-        runId: "old1",
-        startedAt: "2026-12-20T00:00:00.000Z",
-        app: app.url,
-        accounts: 4,
-        orgs: 0,
-        records: [{ resource: "bookings", id: 777, deletePath: "/api/bookings/777", owner: { label: "customer 1", email: "left@sentinly.test", password: secret } }],
-      }),
+      JSON.stringify({ runId: "old1", startedAt: "2026-12-20T00:00:00.000Z", app, accounts: 4, orgs: 0, records: [record] }),
     );
+  }
+
+  it("finishes the clean-up an interrupted earlier run left in its journal", async () => {
+    app = await startFakeBookings();
+    const dir = tempDir({ "sentinly.yml": config(app.url) });
+    // The earlier run's signup account: its password is worked out again, never read from the journal.
+    app.users.push({ id: 50, email: "left@sentinly.test", password: signupPassword(dir, "old1", "left@sentinly.test"), role: "customer" });
+    app.bookings.push({ id: 777, user_id: 50, note: "from a killed run", status: "active" });
+    leaveJournal(dir, app.url, { resource: "bookings", id: 777, deletePath: "/api/bookings/777", owner: { label: "customer 1", email: "left@sentinly.test" } });
     const result = await runMainPass(loadConfig("sentinly.yml", dir, {}), http, { confirm: { yes: true }, runId: "t3" });
     expect(app.bookings.some((b) => b.id === 777)).toBe(false);
     expect(result.leftovers[0]).toBe("4 test accounts from run old1 (set reset to remove them)");
     expect(existsSync(join(dir, "sentinly", "runs", "journal.json"))).toBe(false);
+  });
+
+  it("never acts on a journal from another app, and keeps it aside", async () => {
+    app = await startFakeBookings();
+    const dir = tempDir({ "sentinly.yml": config(app.url) });
+    app.bookings.push({ id: 777, user_id: 1, note: "someone else's", status: "active" });
+    leaveJournal(dir, "http://127.0.0.1:9", { resource: "bookings", id: 777, deletePath: "/api/bookings/777", owner: { label: "customer 1", email: "x@sentinly.test" } });
+    const result = await runMainPass(loadConfig("sentinly.yml", dir, {}), http, { confirm: { yes: true }, runId: "t5" });
+    expect(app.bookings.some((b) => b.id === 777)).toBe(true);
+    expect(app.requests).not.toContain("DELETE /api/bookings/777");
+    expect(result.leftovers[0]).toMatch(/^an unfinished run \(old1\) for another app, http:\/\/127\.0\.0\.1:9: its journal is kept as sentinly\/runs\/journal-old1-other-app\.json/);
+    expect(existsSync(join(dir, "sentinly", "runs", "journal-old1-other-app.json"))).toBe(true);
+  });
+
+  it("never writes a password or token under sentinly/runs/, with manual accounts from the environment", async () => {
+    app = await startFakeBookings();
+    const testPw = randomBytes(8).toString("hex");
+    for (const [id, email, role] of [[60, "m1@t.test", "customer"], [61, "m2@t.test", "customer"], [62, "s1@t.test", "staff"], [63, "s2@t.test", "staff"]] as const) {
+      app.users.push({ id, email, password: testPw, role });
+    }
+    const manual = `accounts:
+  method: manual
+  accounts:
+    customer: [{ email: m1@t.test, password: "\${TEST_PW}" }, { email: m2@t.test, password: "\${TEST_PW}" }]
+    staff: [{ email: s1@t.test, password: "\${TEST_PW}" }, { email: s2@t.test, password: "\${TEST_PW}" }]
+roles:`;
+    const dir = tempDir({ "sentinly.yml": config(app.url).replace(/accounts:[\s\S]*?roles:/, manual) });
+    const runs = join(dir, "sentinly", "runs");
+    const filesUnderRuns = () =>
+      existsSync(runs) ? readdirSync(runs).map((name) => readFileSync(join(runs, name), "utf8")) : [];
+    let duringRun: string[] = [];
+    // Read every file while the journal is full: just before the clean-up starts.
+    const log = (line: string) => {
+      if (line.endsWith(" tries")) duringRun = filesUnderRuns();
+    };
+    await runMap({ cwd: dir, env: { TEST_PW: testPw }, confirm: { yes: true }, log });
+    const tokens = [...app.tokens.keys()];
+    expect(tokens.length).toBeGreaterThan(0);
+    expect(duringRun.join("")).toContain('"records"');
+    for (const text of [...duringRun, ...filesUnderRuns()]) {
+      expect(text).not.toContain(testPw);
+      for (const token of tokens) expect(text).not.toContain(token);
+      expect(text).not.toMatch(/"(password|token)"/);
+    }
   });
 
   it("stops on Ctrl+C, removes what it made, and says what's left", async () => {

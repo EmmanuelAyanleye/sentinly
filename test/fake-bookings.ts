@@ -32,6 +32,8 @@ export interface FakeBookings {
   bookings: Booking[];
   comments: Comment[];
   requests: string[];
+  /** Every sign-in token the app handed out. */
+  tokens: Map<string, number>;
   close: () => Promise<void>;
 }
 
@@ -120,5 +122,5 @@ export async function startFakeBookings(): Promise<FakeBookings> {
     sendJson(res, 404, {});
   });
 
-  return { url: server.url, users, bookings, comments, requests, close: server.close };
+  return { url: server.url, users, bookings, comments, requests, tokens, close: server.close };
 }
