@@ -30,6 +30,8 @@ export interface AttemptOptions {
   headers?: Record<string, string>;
   /** Send it with these headers instead of the caller's own (a broken token). */
   as?: Session;
+  /** For a create under a parent: the parent records' ids, so what it makes can be deleted. */
+  parentIds?: Array<string | number>;
 }
 
 export interface RecordRef {
@@ -241,7 +243,7 @@ export class MainPass {
     request: TryRequest,
     ownerStatus?: number,
     options: AttemptOptions = {},
-  ): Promise<{ answer: HttpResponse | undefined; entry: Try }> {
+  ): Promise<{ answer: HttpResponse | undefined; entry: Try; created?: RecordRef }> {
     const answer = await this.send(options.as ?? caller, request.method, request.path, request.body, options.headers);
     const exclude = new Set<string>([labelOf(caller)]);
     if (caller?.keyOf) exclude.add(caller.keyOf);
@@ -269,7 +271,24 @@ export class MainPass {
       this.collectLinks(answer, targetOwner ?? (caller ? this.recordOwner(caller).label : undefined));
     }
     this.tries.push(entry);
-    return { answer, entry };
+    const created = answer ? this.noteCreated(action, caller, answer, options.parentIds ?? []) : undefined;
+    return { answer, entry, ...(created ? { created } : {}) };
+  }
+
+  /**
+   * Whatever pass a create came from (main, variants, broken tokens, extra fields,
+   * repeats), the record it made is noted at once, in the run's records and the
+   * journal, so it's deleted at the end or listed as left over.
+   */
+  protected noteCreated(action: FoundAction, caller: Caller, answer: HttpResponse, parentIds: Array<string | number>): RecordRef | undefined {
+    if (action.kind !== "create" || answer.status < 200 || answer.status > 299) return undefined;
+    const res = this.config.resources[action.resource!];
+    const id = res ? readField(answer.json, res.id_field) : undefined;
+    if (!scalar(id)) return undefined;
+    const ref: RecordRef = { resource: action.resource!, id, owner: caller ? this.recordOwner(caller).label : labelOf(caller), parentIds, copy: true };
+    this.records.push(ref);
+    this.note(ref);
+    return ref;
   }
 
   // ---------- file links ----------
@@ -516,14 +535,8 @@ export class MainPass {
       }
       const path = fillPath(action.path, alignFromEnd(action.parentParams ?? [], parentIds));
       const body = fillValue(res.body, { marker: this.markerFor(labelOf(caller)) });
-      const { answer } = await this.attempt(action, caller, parentIds.length && caller ? "own" : "none", undefined, { method: action.method, path, body });
-      // Keep what it made, so it can be cleaned up.
-      const id = answer && answer.status >= 200 && answer.status <= 299 ? readField(answer.json, res.id_field) : undefined;
-      if (scalar(id)) {
-        const ref: RecordRef = { resource: action.resource!, id, owner: labelOf(caller), parentIds, copy: true };
-        this.records.push(ref);
-        this.note(ref);
-      }
+      // attempt() notes whatever it makes, so it's cleaned up.
+      await this.attempt(action, caller, parentIds.length && caller ? "own" : "none", undefined, { method: action.method, path, body }, undefined, { parentIds });
     }
   }
 
@@ -641,7 +654,7 @@ export class MainPass {
 
   async cleanUp(): Promise<string[]> {
     this.cleaning = true;
-    const leftovers: string[] = [];
+    const failed: Array<{ rec: RecordRef; why: string }> = [];
     // Children before parents, newest first.
     const order = resourceOrder(this.config).reverse();
     for (const resource of order) {
@@ -649,19 +662,42 @@ export class MainPass {
       for (const rec of [...this.records].reverse().filter((r) => r.resource === resource)) {
         const owner = this.sessions.get(rec.owner);
         if (!del || !owner) {
-          leftovers.push(`${resource} ${rec.id} (made ${owner ? "by " + rec.owner : "signed out"}${del ? "" : ", no delete action"})`);
+          failed.push({ rec, why: `made ${owner ? "by " + rec.owner : "signed out"}${del ? "" : ", no delete action"}` });
           continue;
         }
         const answer = await this.send(owner, "DELETE", this.recordPath(del, rec));
         // 404: already gone, often because a test deleted it.
         if (!answer || ((answer.status < 200 || answer.status > 299) && answer.status !== 404)) {
-          leftovers.push(`${resource} ${rec.id} (delete as ${rec.owner} answered ${answer?.status ?? "nothing"})`);
+          failed.push({ rec, why: `delete as ${rec.owner} answered ${answer?.status ?? "nothing"}` });
         } else {
           this.journal?.remove(resource, rec.id);
         }
       }
     }
+    // A child can go with its parent (comments with their booking): only list what's still there.
+    // Only an account that may see the record can tell it's gone: its owner, or a role allowed
+    // to act on others' records. A 404 to anyone else may just mean "not yours".
+    const leftovers: string[] = [];
+    const mayCross = new Set(this.config.can_access_others ?? []);
+    const privileged = this.accounts.filter((a) => !a.keyOf && mayCross.has(a.role));
+    for (const { rec, why } of failed) {
+      const readers = [this.sessions.get(rec.owner), ...privileged.map((a) => this.sessions.get(a.label))].filter((x): x is Session => x !== undefined);
+      let gone = readers.length > 0;
+      for (const who of readers) {
+        const seen = await this.readRecord(rec, who);
+        if (!seen || (seen.status !== 404 && seen.status !== 410)) {
+          gone = false;
+          break;
+        }
+      }
+      if (gone) {
+        this.journal?.remove(rec.resource, rec.id);
+        continue;
+      }
+      leftovers.push(`${rec.resource} ${rec.id} (${why})`);
+    }
     return leftovers;
   }
+
 }
 

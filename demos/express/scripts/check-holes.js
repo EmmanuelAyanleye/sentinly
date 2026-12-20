@@ -121,6 +121,10 @@ async function main() {
   r = await call("POST", `/api/bookings/${benBooking}/comments/${benComment.body.id}`, ben.cookie, undefined, { "X-HTTP-Method-Override": "DELETE" });
   check("hole", "B12 method-override header gets past the moderation check", plainRefused && r.status === 204, `plain refused: ${plainRefused}, override ${r.status}`);
 
+  r = await call("DELETE", `/API/BOOKINGS/${benBooking}/COMMENTS/${benComment.body.id}`, ben.cookie);
+  const caseRefused = r.status === 403;
+  check("control", "other letter case doesn't get past the comment moderation check", caseRefused, `status ${r.status}`);
+
   r = await call("GET", "/api/admin/stats", ben.cookie);
   const statsRefused = r.status === 403;
   r = await call("GET", "/API/Admin/stats", ben.cookie);

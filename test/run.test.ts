@@ -147,9 +147,13 @@ describe("the main pass", () => {
 
   it("cleans up every record it made when there's no reset", async () => {
     const { result } = await run();
-    expect(app.bookings.map((b) => b.id)).toEqual([900]);
+    // Comment deletes are admin-only, but each comment went with its booking, so none is listed.
+    // The ownerless booking a signed-out variant made can't be deleted by anyone: it's listed.
+    const ownerless = app.bookings.filter((b) => b.user_id === 0).map((b) => b.id);
+    expect(ownerless.length).toBe(1);
+    expect(app.bookings.map((b) => b.id)).toEqual([900, ...ownerless]);
     expect(app.comments).toEqual([]);
-    expect(result.leftovers).toEqual(["4 test accounts (set reset to remove them)"]);
+    expect(result.leftovers).toEqual([`bookings ${ownerless[0]} (made signed out)`, "4 test accounts (set reset to remove them)"]);
   });
 
   it("runs reset before and after instead of cleaning up by hand", async () => {

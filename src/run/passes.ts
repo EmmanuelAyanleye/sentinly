@@ -171,6 +171,8 @@ export class FullRun extends MainPass {
     for (const t of refused) {
       const action = byKey.get(t.action);
       if (!action || action.needsBody) continue;
+      // A create under a parent: what a variant made couldn't be deleted without the parent's id.
+      if (action.kind === "create" && action.parentParams?.length) continue;
       const caller = this.callerFor(t.caller);
       const owner = this.accountFor(t.targetOwner);
       const rec = action.kind === "record" && owner ? this.mainRecord(action.resource!, owner.label) : undefined;
@@ -473,7 +475,7 @@ export class FullRun extends MainPass {
       sent = this.extraFields(action, caller, base);
       if (Object.keys(sent).length === 0) return;
       const marker = this.markerFor(mine.label);
-      const { answer, entry: made } = await this.attempt(
+      const { entry: made, created } = await this.attempt(
         action,
         caller,
         "none",
@@ -483,13 +485,7 @@ export class FullRun extends MainPass {
         { pass: "extra_fields" },
       );
       entry = made;
-      const id = res && answer && answer.status < 300 ? readField(answer.json, res.id_field) : undefined;
-      if (res && (typeof id === "string" || typeof id === "number")) {
-        const rec: RecordRef = { resource: action.resource!, id, owner: mine.label, parentIds: [], copy: true };
-        this.records.push(rec);
-        this.note(rec);
-        recordAfter = await this.readMovedRecord(rec, sent);
-      }
+      if (created) recordAfter = await this.readMovedRecord(created, sent);
     }
     if (!entry) return;
     const accountAfter = await this.readAccount(caller);

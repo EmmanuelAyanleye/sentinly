@@ -6,7 +6,7 @@
 // booking is in the path. For the extra passes: search looks through every
 // booking, PATCH /api/me saves a role, the admin check is case-sensitive
 // while routes aren't, a note is saved before the owner check, and file
-// links open for anyone. Everything else checks the owner. Staff may act on
+// links open for anyone, and a create in capitals works signed out. Everything else checks the owner. Staff may act on
 // every booking.
 import { randomBytes } from "node:crypto";
 import { sendJson, startServer } from "./helpers.js";
@@ -83,6 +83,12 @@ export async function startFakeBookings(): Promise<FakeBookings> {
       users.find((u) => u.id === Number(m![1]))!.role = String(body.role);
       return sendJson(res, 200, {});
     }
+    if (path === "/API/BOOKINGS" && method === "POST") {
+      // HOLE: the sign-in check only covers the route's own spelling, so this makes an ownerless booking.
+      const b = { id: next++, user_id: 0, note: String(body.note ?? ""), status: "active" };
+      bookings.push(b);
+      return sendJson(res, 201, b);
+    }
     if (!me) return sendJson(res, 401, { error: "sign in" });
 
     if (path === "/api/me" && method === "GET") return sendJson(res, 200, { id: me.id, email: me.email, role: me.role });
@@ -125,6 +131,8 @@ export async function startFakeBookings(): Promise<FakeBookings> {
       if (!canSee(b)) return sendJson(res, 404, {});
       if (method === "DELETE" && !m[2]) {
         bookings.splice(bookings.indexOf(b), 1);
+        // Its comments go with it.
+        for (const c of comments.filter((x) => x.booking_id === b.id)) comments.splice(comments.indexOf(c), 1);
         return res.writeHead(204).end();
       }
       if (method === "POST" && m[2]) {
@@ -144,6 +152,8 @@ export async function startFakeBookings(): Promise<FakeBookings> {
       if (!c) return sendJson(res, 404, {});
       if (method === "GET") return sendJson(res, 200, c);
       if (method === "DELETE") {
+        // Comments are moderated: only admins delete them.
+        if (me.role !== "admin") return sendJson(res, 403, {});
         comments.splice(comments.indexOf(c), 1);
         return res.writeHead(204).end();
       }

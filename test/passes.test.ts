@@ -169,5 +169,12 @@ reset: "true"
 
     // No broken tokens here: the sign-in is an opaque token, not a JWT or a cookie.
     expect(tries("broken_token")).toEqual([]);
+
+    // A record made by a pass other than the main one is noted the moment it's made.
+    const ownerless = app!.bookings.filter((b) => b.user_id === 0);
+    expect(tries("variant:letter_case", (t) => t.action === "POST /api/bookings" && t.status === 201).length).toBeGreaterThan(0);
+    expect(ownerless.length).toBeGreaterThan(0);
+    const noted = new Set(result.records.filter((r) => r.resource === "bookings").map((r) => String(r.id)));
+    expect(ownerless.filter((b) => !noted.has(String(b.id)))).toEqual([]);
   });
 });
