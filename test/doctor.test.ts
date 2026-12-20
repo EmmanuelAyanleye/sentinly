@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { formatDoctor, runDoctor } from "../src/commands/doctor.js";
 import { startFakeApp } from "./fake-app.js";
@@ -44,10 +44,34 @@ roles: [customer, staff]`,
       ["App is reachable", true],
       ["OpenAPI file can be read", true],
       ["Every account can sign in", true],
+      ["Test accounts removed", true],
     ]);
-    expect(result.checks.at(-1)?.detail).toBe("4 of 4 signed in (customer ×2, staff ×2), accounts by signup");
+    expect(result.checks.at(-2)?.detail).toBe("4 of 4 signed in (customer ×2, staff ×2), accounts by signup");
+    expect(result.checks.at(-1)?.detail).toBe("left 4 test accounts in the app. Set reset in sentinly.yml to have them removed");
     expect(result.ok).toBe(true);
     expect(formatDoctor(result)).toContain("All checks passed.");
+  });
+
+  it("runs reset after the account check, so doctor leaves nothing behind", async () => {
+    const app = await startFakeApp();
+    closers.push(app.close);
+    const config = minimalConfig(app.url, "reset: echo done >> resets.txt").replace(
+      /accounts:[\s\S]*?roles: \[customer\]/,
+      `accounts:
+  method: signup
+  signup: POST /api/signup
+  signup_body: { email: "{email}", password: "{password}" }
+  signup_role: customer
+  set_role: PATCH /api/admin/users/{user_id}
+  set_role_body: { role: "{role}" }
+  admin: { email: admin@demo.local, password: admin-pass }
+roles: [customer]`,
+    );
+    const dir = tempDir({ "sentinly.yml": config.replace("auth:\n  type: token", "auth:\n  type: cookie") });
+    const result = await runDoctor({ cwd: dir, env: {}, confirm: { yes: true } });
+    expect(result.checks.at(-1)).toEqual({ name: "Test accounts removed", ok: true, detail: "ran reset: echo done >> resets.txt" });
+    expect(readFileSync(join(dir, "resets.txt"), "utf8")).toBe("done\n");
+    expect(result.ok).toBe(true);
   });
 
   it("won't create accounts until the test database is confirmed", async () => {

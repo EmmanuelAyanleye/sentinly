@@ -1,6 +1,7 @@
 // Sign in as one account and return the headers every later request should carry.
 import type { AuthConfig } from "../config/schema.js";
 import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
+import { rememberHeaders, rememberSecret, snippet } from "../secrets.js";
 import { fillValue, readField, splitAction, toForm } from "./template.js";
 
 export interface Credentials {
@@ -17,8 +18,8 @@ function succeeded(res: HttpResponse): boolean {
 }
 
 function describe(res: HttpResponse): string {
-  const snippet = res.text.replace(/\s+/g, " ").slice(0, 120);
-  return snippet ? `${res.status} ${snippet}` : String(res.status);
+  const text = snippet(res.text);
+  return text ? `${res.status} ${text}` : String(res.status);
 }
 
 /** Collect "name=value" pairs from every Set-Cookie header into one Cookie header. */
@@ -36,6 +37,19 @@ export async function signIn(
   auth: AuthConfig,
   creds: Credentials,
 ): Promise<Record<string, string>> {
+  const headers = await signInHeaders(http, appUrl, auth, creds);
+  rememberHeaders(headers);
+  return headers;
+}
+
+async function signInHeaders(
+  http: HttpClient,
+  appUrl: string,
+  auth: AuthConfig,
+  creds: Credentials,
+): Promise<Record<string, string>> {
+  rememberSecret(creds.password);
+  rememberSecret(creds.token);
   if (auth.type === "header") {
     if (!creds.token) throw new SignInError("This account has no token");
     return { [auth.header]: auth.scheme ? `${auth.scheme} ${creds.token}` : creds.token };

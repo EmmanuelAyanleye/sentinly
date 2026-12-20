@@ -55,7 +55,7 @@ api_keys:
 public:
   - GET /api/bookings/{id}/public
 only:
-  GET /api/reports/summary: [pro_customer, staff, admin]
+  GET /api/reports/summary: [pro_customer, admin]
   GET /api/admin/stats: [admin]
   GET /admin: [admin]
   PATCH /api/bookings/{id}: [customer, pro_customer, staff, admin]

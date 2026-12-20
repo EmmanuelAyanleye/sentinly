@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 import { formatDoctor, runDoctor } from "./commands/doctor.js";
+import { redact } from "./secrets.js";
 import { version } from "./version.js";
 
 export const EXIT = { ok: 0, changes: 1, error: 2 } as const;
@@ -21,11 +22,11 @@ program
       configPath: opts.config,
       confirm: { yes: opts.yes, interactive: opts.json ? false : undefined },
     });
-    console.log(opts.json ? JSON.stringify(result, null, 2) : formatDoctor(result));
+    console.log(redact(opts.json ? JSON.stringify(result, null, 2) : formatDoctor(result)));
     process.exitCode = result.ok ? EXIT.ok : EXIT.error;
   });
 
 program.parseAsync().catch((err: unknown) => {
-  console.error((err as Error).message ?? err);
+  console.error(redact(String((err as Error).message ?? err)));
   process.exitCode = EXIT.error;
 });

@@ -4,6 +4,7 @@ import { randomBytes } from "node:crypto";
 import type { LoadedConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl } from "../http.js";
+import { rememberSecret, snippet } from "../secrets.js";
 import { signIn, SignInError, type Credentials } from "./signin.js";
 import { fillPath, fillValue, readField, splitAction } from "./template.js";
 
@@ -35,7 +36,9 @@ export function newRunId(): string {
 
 /** A random sign-in secret for a throwaway test account, made fresh every run. */
 export function randomSecret(): string {
-  return "Sn-" + randomBytes(9).toString("base64url");
+  const secret = "Sn-" + randomBytes(9).toString("base64url");
+  rememberSecret(secret);
+  return secret;
 }
 
 /** Run a shell command in the config's folder. Rejects with its last output lines on failure. */
@@ -94,6 +97,7 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
   const { config } = loaded;
   if (config.accounts.method !== "signup") throw new Error("unreachable");
   const acc = config.accounts;
+  rememberSecret(acc.admin.password);
   const base = config.app.url;
 
   let adminHeaders: Record<string, string> | undefined;
@@ -120,7 +124,7 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
         body: fillValue(t.body, vars),
       });
       if (!ok(res.status)) {
-        throw new AccountsError(`Creating test organisation ${tenant} with ${t.create} answered ${res.status} ${res.text.slice(0, 120)}`);
+        throw new AccountsError(`Creating test organisation ${tenant} with ${t.create} answered ${res.status} ${snippet(res.text)}`);
       }
       const id = readField(res.json, t.id_field);
       if (typeof id !== "string" && typeof id !== "number") {
@@ -143,7 +147,7 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
         body: fillValue(acc.signup_body, vars),
       });
       if (!ok(res.status)) {
-        throw new AccountsError(`Signing up ${who} with ${acc.signup} answered ${res.status} ${res.text.slice(0, 120)}`);
+        throw new AccountsError(`Signing up ${who} with ${acc.signup} answered ${res.status} ${snippet(res.text)}`);
       }
       const userId = readField(res.json, acc.user_id_field);
       if (typeof userId !== "string" && typeof userId !== "number") {
@@ -189,12 +193,13 @@ async function makeKeys(loaded: LoadedConfig, http: HttpClient, accounts: TestAc
         body: fillValue(key.body, vars),
       });
       if (!ok(res.status)) {
-        throw new AccountsError(`Making a ${role} key for ${owner.label} with ${key.create} answered ${res.status} ${res.text.slice(0, 120)}`);
+        throw new AccountsError(`Making a ${role} key for ${owner.label} with ${key.create} answered ${res.status} ${snippet(res.text)}`);
       }
       const token = readField(res.json, key.key_field);
       if (typeof token !== "string" || token === "") {
         throw new AccountsError(`${key.create} answered without a "${key.key_field}" field. Set api_keys.${role}.key_field`);
       }
+      rememberSecret(token);
       keys.push({
         role,
         index: owner.index,
