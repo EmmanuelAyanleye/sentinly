@@ -1,0 +1,50 @@
+// One small wrapper around fetch, so every request has a timeout and tests can swap fetch out.
+
+export type FetchLike = typeof fetch;
+
+export interface HttpResponse {
+  status: number;
+  headers: Headers;
+  text: string;
+  /** Parsed body when it's JSON, otherwise undefined. */
+  json: unknown;
+}
+
+export interface RequestOptions {
+  headers?: Record<string, string>;
+  body?: unknown;
+  timeoutMs?: number;
+}
+
+export class HttpClient {
+  constructor(private readonly fetchImpl: FetchLike = fetch) {}
+
+  async request(method: string, url: string, options: RequestOptions = {}): Promise<HttpResponse> {
+    const headers: Record<string, string> = { Accept: "application/json", ...options.headers };
+    let body: string | undefined;
+    if (options.body !== undefined) {
+      body = JSON.stringify(options.body);
+      headers["Content-Type"] ??= "application/json";
+    }
+    const res = await this.fetchImpl(url, {
+      method,
+      headers,
+      body,
+      redirect: "manual",
+      signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
+    });
+    const text = await res.text();
+    let json: unknown;
+    try {
+      json = text ? JSON.parse(text) : undefined;
+    } catch {
+      json = undefined;
+    }
+    return { status: res.status, headers: res.headers, text, json };
+  }
+}
+
+/** Join an app base URL and a path like "/api/x", keeping any base path. */
+export function joinUrl(base: string, path: string): string {
+  return base.replace(/\/+$/, "") + (path.startsWith("/") ? path : `/${path}`);
+}

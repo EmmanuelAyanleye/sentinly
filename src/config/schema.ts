@@ -1,0 +1,343 @@
+import { z } from "zod";
+
+// "METHOD /path", e.g. "PATCH /api/bookings/{id}".
+export const ACTION_PATTERN = /^(GET|POST|PUT|PATCH|DELETE|HEAD|OPTIONS) \/\S*$/;
+const action = z
+  .string()
+  .regex(ACTION_PATTERN, { message: 'must look like "METHOD /path", e.g. "GET /api/bookings/{id}"' });
+
+const jsonBody = z.record(z.string(), z.unknown());
+
+const roleName = z
+  .string()
+  .regex(/^[a-z][a-z0-9_-]*$/, { message: "role names are lowercase letters, digits, - and _" })
+  .refine((r) => r !== "anonymous", { message: '"anonymous" is reserved for signed-out requests' });
+
+// One test account: an email and password to sign in with, or a fixed token.
+const account = z
+  .object({
+    email: z.string().min(1).optional(),
+    password: z.string().min(1).optional(),
+    token: z.string().min(1).optional(),
+    // Which test organisation the account belongs to, when tenants is set.
+    tenant: z.union([z.literal(1), z.literal(2)]).default(1),
+  })
+  .strict()
+  .refine((a) => (a.email && a.password) || a.token, {
+    message: "each account needs an email and password, or a token",
+  });
+
+const accountsPerRole = z.record(roleName, z.array(account));
+
+const resource = z
+  .object({
+    // Another resource this one belongs to, like a comment to a post.
+    parent: z.string().min(1).optional(),
+    create: action,
+    body: jsonBody.default({}),
+    id_field: z.string().min(1).default("id"),
+    routes: z.array(action).default([]),
+    update_body: jsonBody.optional(),
+    destructive: z.array(action).default([]),
+  })
+  .strict();
+
+const auth = z.discriminatedUnion("type", [
+  z
+    .object({
+      type: z.literal("token"),
+      login: action,
+      body: jsonBody,
+      token_field: z.string().min(1).default("access_token"),
+      header: z.string().min(1).default("Authorization"),
+      scheme: z.string().default("Bearer"),
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("cookie"),
+      login: action,
+      body: jsonBody,
+    })
+    .strict(),
+  z
+    .object({
+      type: z.literal("header"),
+      header: z.string().min(1).default("Authorization"),
+      scheme: z.string().default("Bearer"),
+    })
+    .strict(),
+]);
+
+const accounts = z.discriminatedUnion("method", [
+  z
+    .object({
+      method: z.literal("signup"),
+      signup: action,
+      signup_body: jsonBody,
+      user_id_field: z.string().min(1).default("id"),
+      signup_role: roleName.optional(),
+      set_role: action,
+      set_role_body: jsonBody,
+      // Per-role bodies for set_role, for roles that are really plans or flags,
+      // like pro_customer: { role: customer, plan: pro }.
+      role_bodies: z.record(roleName, jsonBody).default({}),
+      admin: z.object({ email: z.string().min(1), password: z.string().min(1) }).strict(),
+    })
+    .strict(),
+  z
+    .object({
+      method: z.literal("seed"),
+      command: z.string().min(1),
+      accounts: accountsPerRole,
+    })
+    .strict(),
+  z
+    .object({
+      method: z.literal("manual"),
+      accounts: accountsPerRole,
+    })
+    .strict(),
+  z.object({ method: z.literal("helper") }).strict(),
+]);
+
+// Organisations, for apps where every user belongs to one. Version 1 always
+// makes two: two accounts per role in the first, one per role in the second.
+const tenants = z
+  .object({
+    count: z.literal(2, { message: "version 1 tests exactly 2 organisations" }).default(2),
+    create: action.optional(),
+    body: jsonBody.default({ name: "{marker}" }),
+    id_field: z.string().min(1).default("id"),
+    field: z.string().min(1),
+  })
+  .strict();
+
+// A role that signs in with an API key in a header instead of logging in.
+const apiKeyRole = z
+  .object({
+    of: roleName,
+    create: action.optional(),
+    body: jsonBody.default({}),
+    key_field: z.string().min(1).default("key"),
+    header: z.string().min(1).default("X-API-Key"),
+    scheme: z.string().default(""),
+  })
+  .strict();
+
+// The app's own signs that a request was refused, like 200 {"success": false}.
+const deniedRule = z
+  .object({
+    status: z.number().int().min(100).max(599).optional(),
+    body_contains: z.string().min(1).optional(),
+  })
+  .strict()
+  .refine((r) => r.status !== undefined || r.body_contains !== undefined, {
+    message: "give a status, body_contains, or both",
+  });
+
+export const configSchema = z
+  .object({
+    version: z.literal(1),
+    app: z
+      .object({
+        url: z.string().min(1),
+        ready: z.string().startsWith("/").optional(),
+      })
+      .strict(),
+    framework: z.enum(["auto", "fastapi", "supabase", "django", "none"]).default("auto"),
+    actions: z
+      .object({
+        openapi: z.string().min(1).optional(),
+        har: z.string().min(1).optional(),
+        extra: z.array(action).default([]),
+        ignore: z.array(action).default([]),
+      })
+      .strict()
+      .default({ extra: [], ignore: [] }),
+    resources: z.record(z.string().min(1), resource).default({}),
+    auth,
+    accounts,
+    roles: z.array(roleName).min(1),
+    can_access_others: z.array(roleName).optional(),
+    tenants: tenants.optional(),
+    can_access_other_tenants: z.array(roleName).default([]),
+    api_keys: z.record(roleName, apiKeyRole).default({}),
+    // Actions only some roles may use, like admin-only pages or pro-only
+    // reports. Any other role, or signed out, that gets through is red.
+    only: z.record(action, z.array(roleName).min(1)).default({}),
+    public: z.array(action).default([]),
+    denied_when: z.array(deniedRule).default([]),
+    extra_fields: z.array(z.string().min(1)).default([]),
+    max_pages: z.number().int().min(1).max(100).default(5),
+    reset: z.string().min(1).optional(),
+  })
+  .strict()
+  .superRefine((cfg, ctx) => {
+    const roles = new Set(cfg.roles);
+    if (roles.size !== cfg.roles.length) {
+      ctx.addIssue({ code: "custom", path: ["roles"], message: "each role can be listed only once" });
+    }
+    for (const [i, role] of (cfg.can_access_others ?? []).entries()) {
+      if (!roles.has(role)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["can_access_others", i],
+          message: `"${role}" isn't one of the roles (${cfg.roles.join(", ")})`,
+        });
+      }
+    }
+    const notARole = (path: (string | number)[], role: string) =>
+      ctx.addIssue({ code: "custom", path, message: `"${role}" isn't one of the roles (${cfg.roles.join(", ")})` });
+    for (const [i, role] of cfg.can_access_other_tenants.entries()) {
+      if (!roles.has(role)) notARole(["can_access_other_tenants", i], role);
+    }
+    if (cfg.can_access_other_tenants.length > 0 && !cfg.tenants) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["can_access_other_tenants"],
+        message: "only means something when tenants is set",
+      });
+    }
+    for (const [act, list] of Object.entries(cfg.only)) {
+      list.forEach((role, i) => {
+        if (!roles.has(role)) notARole(["only", act, i], role);
+      });
+    }
+
+    // API key roles: each is a role, made from accounts of another role.
+    const keyRoles = new Set(Object.keys(cfg.api_keys));
+    for (const [role, key] of Object.entries(cfg.api_keys)) {
+      if (!roles.has(role)) notARole(["api_keys", role], role);
+      if (!roles.has(key.of)) notARole(["api_keys", role, "of"], key.of);
+      else if (keyRoles.has(key.of)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["api_keys", role, "of"],
+          message: `"${key.of}" is itself an API key role. Keys belong to accounts that sign in`,
+        });
+      }
+      if (!key.create && cfg.accounts.method === "signup") {
+        ctx.addIssue({
+          code: "custom",
+          path: ["api_keys", role, "create"],
+          message: "accounts made by signup need the action that makes a key",
+        });
+      }
+    }
+
+    // Resources that belong to another resource.
+    for (const [name, res] of Object.entries(cfg.resources)) {
+      if (res.parent === undefined) continue;
+      if (!(res.parent in cfg.resources)) {
+        ctx.addIssue({
+          code: "custom",
+          path: ["resources", name, "parent"],
+          message: `"${res.parent}" isn't one of the resources (${Object.keys(cfg.resources).join(", ")})`,
+        });
+        continue;
+      }
+      const seen = new Set([name]);
+      let next: string | undefined = res.parent;
+      while (next !== undefined) {
+        if (seen.has(next)) {
+          ctx.addIssue({ code: "custom", path: ["resources", name, "parent"], message: "parents go round in a circle" });
+          break;
+        }
+        seen.add(next);
+        next = cfg.resources[next]?.parent;
+      }
+    }
+
+    if (cfg.tenants && !cfg.tenants.create && cfg.accounts.method === "signup") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["tenants", "create"],
+        message: "accounts made by signup need the action that creates an organisation",
+      });
+    }
+
+    if (cfg.accounts.method === "seed" || cfg.accounts.method === "manual") {
+      const listed = cfg.accounts.accounts;
+      for (const role of cfg.roles) {
+        // Keys made by Sentinly don't need listing.
+        if (cfg.api_keys[role]?.create) continue;
+        const list = listed[role] ?? [];
+        if (cfg.tenants) {
+          const first = list.filter((a) => a.tenant === 1).length;
+          const second = list.filter((a) => a.tenant === 2).length;
+          if (first !== 2 || second !== 1) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["accounts", "accounts", role],
+              message: `with tenants set, role "${role}" needs 2 accounts with tenant 1 and 1 with tenant 2, found ${first} and ${second}`,
+            });
+          }
+        } else if (list.length !== 2) {
+          ctx.addIssue({
+            code: "custom",
+            path: ["accounts", "accounts", role],
+            message: `needs exactly 2 test accounts for role "${role}", found ${list.length}`,
+          });
+        }
+      }
+      for (const role of Object.keys(listed)) {
+        if (!roles.has(role)) notARole(["accounts", "accounts", role], role);
+      }
+      for (const [role, list] of Object.entries(listed)) {
+        const wantsToken = cfg.auth.type === "header" || keyRoles.has(role);
+        list.forEach((a, i) => {
+          if (wantsToken && !a.token) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["accounts", "accounts", role, i],
+              message: keyRoles.has(role)
+                ? `role "${role}" signs in with an API key, so every account needs a token`
+                : 'auth type "header" needs a token for every account',
+            });
+          }
+          if (!wantsToken && !(a.email && a.password)) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["accounts", "accounts", role, i],
+              message: `auth type "${cfg.auth.type}" needs an email and password for every account`,
+            });
+          }
+          if (a.tenant === 2 && !cfg.tenants) {
+            ctx.addIssue({
+              code: "custom",
+              path: ["accounts", "accounts", role, i, "tenant"],
+              message: "tenant 2 only means something when tenants is set",
+            });
+          }
+        });
+      }
+    }
+    if (cfg.accounts.method === "signup") {
+      for (const role of Object.keys(cfg.accounts.role_bodies)) {
+        if (!roles.has(role)) notARole(["accounts", "role_bodies", role], role);
+      }
+    }
+    if (cfg.accounts.method === "signup" && cfg.auth.type === "header") {
+      ctx.addIssue({
+        code: "custom",
+        path: ["accounts", "method"],
+        message: 'accounts made by signup need to sign in, so auth type can\'t be "header"',
+      });
+    }
+    if (cfg.accounts.method === "signup" && cfg.accounts.signup_role && !roles.has(cfg.accounts.signup_role)) {
+      ctx.addIssue({
+        code: "custom",
+        path: ["accounts", "signup_role"],
+        message: `"${cfg.accounts.signup_role}" isn't one of the roles (${cfg.roles.join(", ")})`,
+      });
+    }
+  });
+
+export type Config = z.infer<typeof configSchema>;
+export type AuthConfig = Config["auth"];
+export type AccountsConfig = Config["accounts"];
+export type Account = z.infer<typeof account>;
+export type TenantsConfig = z.infer<typeof tenants>;
+export type ApiKeyRole = z.infer<typeof apiKeyRole>;
+export type DeniedRule = z.infer<typeof deniedRule>;
