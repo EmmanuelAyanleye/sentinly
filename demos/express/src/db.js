@@ -23,7 +23,14 @@ CREATE TABLE users (
   name TEXT NOT NULL,
   phone TEXT NOT NULL,
   role TEXT NOT NULL CHECK (role IN ('customer', 'staff', 'admin')),
+  plan TEXT NOT NULL DEFAULT 'free' CHECK (plan IN ('free', 'pro')),
+  verified INTEGER NOT NULL DEFAULT 0,
   password_hash TEXT NOT NULL
+);
+CREATE TABLE api_keys (
+  key TEXT PRIMARY KEY,
+  user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+  scope TEXT NOT NULL CHECK (scope IN ('read', 'write'))
 );
 CREATE TABLE sessions (
   sid TEXT PRIMARY KEY,
@@ -36,6 +43,18 @@ CREATE TABLE bookings (
   seats INTEGER NOT NULL,
   note TEXT NOT NULL,
   status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'cancelled'))
+);
+CREATE TABLE comments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  booking_id INTEGER NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+  user_id INTEGER REFERENCES users(id) ON DELETE CASCADE,
+  text TEXT NOT NULL
+);
+CREATE TABLE attachments (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  booking_id INTEGER NOT NULL REFERENCES bookings(id) ON DELETE CASCADE,
+  name TEXT NOT NULL UNIQUE,
+  body TEXT NOT NULL
 );
 `;
 
