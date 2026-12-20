@@ -1,0 +1,88 @@
+import { readFileSync } from "node:fs";
+import { dirname, resolve } from "node:path";
+import { parse } from "yaml";
+import { configSchema, type Config } from "./schema.js";
+
+export const DEFAULT_CONFIG = "sentinly.yml";
+
+export class ConfigError extends Error {
+  constructor(
+    message: string,
+    readonly problems: string[] = [],
+  ) {
+    super(message);
+  }
+}
+
+export interface LoadedConfig {
+  config: Config;
+  /** Absolute path of the config file. */
+  path: string;
+  /** Folder the config file lives in. Relative paths in the config start here. */
+  dir: string;
+}
+
+const ENV_PATTERN = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
+
+/** Replace every ${NAME} in every string with the environment variable NAME. */
+export function interpolateEnv(value: unknown, env: NodeJS.ProcessEnv, missing: Set<string>): unknown {
+  if (typeof value === "string") {
+    return value.replace(ENV_PATTERN, (_, name: string) => {
+      const v = env[name];
+      if (v === undefined) {
+        missing.add(name);
+        return "";
+      }
+      return v;
+    });
+  }
+  if (Array.isArray(value)) return value.map((v) => interpolateEnv(v, env, missing));
+  if (value !== null && typeof value === "object") {
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, interpolateEnv(v, env, missing)]));
+  }
+  return value;
+}
+
+/** Parse config text. Throws ConfigError with one line per problem. */
+export function parseConfig(text: string, env: NodeJS.ProcessEnv = process.env): Config {
+  let raw: unknown;
+  try {
+    raw = parse(text);
+  } catch (err) {
+    throw new ConfigError("The config file isn't valid YAML", [(err as Error).message.split("\n")[0] ?? ""]);
+  }
+  if (raw === null || typeof raw !== "object") {
+    throw new ConfigError("The config file is empty or isn't a YAML mapping");
+  }
+
+  const missing = new Set<string>();
+  const withEnv = interpolateEnv(raw, env, missing);
+  if (missing.size > 0) {
+    throw new ConfigError(
+      "The config uses environment variables that aren't set",
+      [...missing].sort().map((name) => `${name} is not set`),
+    );
+  }
+
+  const result = configSchema.safeParse(withEnv);
+  if (!result.success) {
+    const problems = result.error.issues.map((issue) => {
+      const where = issue.path.length > 0 ? issue.path.join(".") : "(top level)";
+      return `${where}: ${issue.message}`;
+    });
+    throw new ConfigError("The config file has problems", problems);
+  }
+  return result.data;
+}
+
+/** Read and check a config file. Relative `path` starts from `cwd`. */
+export function loadConfig(path = DEFAULT_CONFIG, cwd = process.cwd(), env = process.env): LoadedConfig {
+  const abs = resolve(cwd, path);
+  let text: string;
+  try {
+    text = readFileSync(abs, "utf8");
+  } catch {
+    throw new ConfigError(`No config file at ${abs}`, ["Run `sentinly init` to create one, or pass --config <path>"]);
+  }
+  return { config: parseConfig(text, env), path: abs, dir: dirname(abs) };
+}
