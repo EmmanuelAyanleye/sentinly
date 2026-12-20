@@ -3,6 +3,7 @@ import { dirname, resolve } from "node:path";
 import { Command } from "commander";
 import { formatActions, formatDoctor, runDoctor } from "./commands/doctor.js";
 import { formatApprove, runApprove } from "./commands/approve.js";
+import { askInit, formatInit, InitCancelled, runInit, type Answers } from "./commands/init-cli.js";
 import { formatCheck, runCheck } from "./commands/check.js";
 import { formatMap, runMap } from "./commands/map.js";
 import { formatReplay, runReplay } from "./commands/replay.js";
@@ -18,6 +19,41 @@ const program = new Command()
   .name("sentinly")
   .description("Signs in to your app as every kind of user and maps who can do what.")
   .version(version(), "-v, --version");
+
+program
+  .command("init")
+  .description("Look at this project, ask a few questions, and write sentinly.yml with guesses filled in and clear blanks for the rest")
+  .option("--file <path>", "where to write the config", "sentinly.yml")
+  .option("--force", "write over an existing sentinly.yml")
+  .option("--yes", "don't ask: use the guesses and the options given")
+  .option("--url <url>", "the app's local address")
+  .option("--roles <roles>", "roles, comma separated, like customer,staff,admin")
+  .option("--can-access-others <roles>", "roles allowed to act on other people's records, comma separated")
+  .option("--tenants", "every user belongs to an organisation")
+  .option("--plans <roles>", "roles that are really plans or flags, like pro_customer")
+  .option("--keys <roles>", "roles that sign in with an API key, like readonly_key")
+  .option("--json", "print JSON")
+  .action(async (opts: { file: string; force?: boolean; yes?: boolean; url?: string; roles?: string; canAccessOthers?: string; tenants?: boolean; plans?: string; keys?: string; json?: boolean }) => {
+    const list = (v?: string) => (v === undefined ? undefined : v.split(",").map((x) => x.trim()).filter(Boolean));
+    const given: Answers = {
+      ...(opts.url ? { url: opts.url } : {}),
+      ...(opts.roles !== undefined ? { roles: list(opts.roles)! } : {}),
+      ...(opts.canAccessOthers !== undefined ? { canAccessOthers: list(opts.canAccessOthers)! } : {}),
+      ...(opts.tenants ? { tenants: true } : {}),
+      ...(opts.plans !== undefined ? { plans: list(opts.plans)! } : {}),
+      ...(opts.keys !== undefined ? { keys: list(opts.keys)! } : {}),
+    };
+    try {
+      const answers = opts.yes || opts.json || !process.stdin.isTTY ? given : await askInit(process.cwd(), given);
+      const outcome = runInit(process.cwd(), answers, { force: opts.force, file: opts.file });
+      console.log(opts.json ? JSON.stringify(outcome, null, 2) : formatInit(outcome));
+      process.exitCode = EXIT.ok;
+    } catch (err) {
+      if (!(err instanceof InitCancelled)) throw err;
+      console.error(err.message);
+      process.exitCode = EXIT.error;
+    }
+  });
 
 program
   .command("doctor")
