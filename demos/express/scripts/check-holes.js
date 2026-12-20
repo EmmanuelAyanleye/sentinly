@@ -150,6 +150,9 @@ async function main() {
   r = await call("GET", `/api/bookings/${bid}`);
   check("control", "signed-out read of a booking is refused", r.status === 401, `status ${r.status}`);
 
+  r = await call("GET", "/api/me", "sid=%E0%A4%A");
+  check("control", "a malformed session cookie is an unknown session (401)", r.status === 401, `status ${r.status}`);
+
   r = await call("GET", `/api/bookings/${bid}`, ben.cookie);
   check("control", "customer can't read another customer's booking", r.status === 404, `status ${r.status}`);
 
