@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { Command } from "commander";
 import { formatActions, formatDoctor, runDoctor } from "./commands/doctor.js";
+import { formatMap, runMap } from "./commands/map.js";
 import { redact } from "./secrets.js";
 import { version } from "./version.js";
 
@@ -30,6 +31,22 @@ program
       console.log(redact(formatDoctor(result)));
     }
     process.exitCode = result.ok ? EXIT.ok : EXIT.error;
+  });
+
+program
+  .command("map")
+  .description("Sign in as every account, try every action, and save the raw results in sentinly/runs/")
+  .option("--config <path>", "config file", "sentinly.yml")
+  .option("--json", "print JSON for CI or an AI coding tool")
+  .option("--yes", "confirm the app runs against a test database without asking")
+  .action(async (opts: { config: string; json?: boolean; yes?: boolean }) => {
+    const outcome = await runMap({
+      configPath: opts.config,
+      confirm: { yes: opts.yes, interactive: opts.json ? false : undefined },
+      log: opts.json ? undefined : (line) => console.error(redact(line)),
+    });
+    console.log(redact(opts.json ? JSON.stringify({ saved: outcome.saved, ...outcome.result }, null, 2) : formatMap(outcome)));
+    process.exitCode = EXIT.ok;
   });
 
 program.parseAsync().catch((err: unknown) => {

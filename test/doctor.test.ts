@@ -1,5 +1,7 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { recordConfirmation } from "../src/config/confirm.js";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { formatDoctor, runDoctor } from "../src/commands/doctor.js";
 import { startFakeApp } from "./fake-app.js";
@@ -51,6 +53,44 @@ roles: [customer, staff]`,
     expect(result.checks.at(-1)?.detail).toBe("left 4 test accounts in the app. Set reset in sentinly.yml to have them removed");
     expect(result.ok).toBe(true);
     expect(formatDoctor(result)).toContain("All checks passed.");
+  });
+
+  it("keeps state.json out of git after doctor alone, in a fresh folder", async () => {
+    const app = await startFakeApp();
+    closers.push(app.close);
+    const config = minimalConfig(app.url).replace(
+      /accounts:[\s\S]*?roles: \[customer\]/,
+      `accounts:
+  method: signup
+  signup: POST /api/signup
+  signup_body: { email: "{email}", password: "{password}" }
+  signup_role: customer
+  set_role: PATCH /api/admin/users/{user_id}
+  set_role_body: { role: "{role}" }
+  admin: { email: admin@demo.local, password: admin-pass }
+roles: [customer]`,
+    );
+    const dir = tempDir({ "sentinly.yml": config.replace("auth:\n  type: token", "auth:\n  type: cookie") });
+    await runDoctor({ cwd: dir, env: {}, confirm: { yes: true } });
+    // doctor made signup accounts, so the project key exists, and so must the .gitignore.
+    expect(readFileSync(join(dir, "sentinly", "state.json"), "utf8")).toContain('"key"');
+    expect(readFileSync(join(dir, "sentinly", ".gitignore"), "utf8").split("\n")).toContain("state.json");
+    // And git really leaves it out.
+    execFileSync("git", ["init", "-q"], { cwd: dir });
+    execFileSync("git", ["add", "-A"], { cwd: dir });
+    const staged = execFileSync("git", ["diff", "--cached", "--name-only"], { cwd: dir, encoding: "utf8" }).trim().split("\n");
+    expect(staged).toEqual(["sentinly.yml", "sentinly/.gitignore"]);
+  });
+
+  it("adds what's missing to an older sentinly/.gitignore and keeps the rest", () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, "sentinly"));
+    writeFileSync(join(dir, "sentinly", ".gitignore"), "runs/\nmy-notes.txt");
+    recordConfirmation(dir, "http://localhost:1");
+    const lines = readFileSync(join(dir, "sentinly", ".gitignore"), "utf8").split("\n");
+    expect(lines).toEqual(expect.arrayContaining(["runs/", "my-notes.txt", "state.json", "report.html", "sentinly.lock.new"]));
+    expect(lines.filter((l) => l === "runs/")).toHaveLength(1);
+    expect(existsSync(join(dir, "sentinly", "state.json"))).toBe(true);
   });
 
   it("runs reset after the account check, so doctor leaves nothing behind", async () => {

@@ -2,7 +2,7 @@
 
 export type Vars = Record<string, string | number | undefined>;
 
-const PLACEHOLDER = /\{([a-z_]+)\}/g;
+const PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
 
 /**
  * Fill placeholders in a JSON value. A string that is exactly one placeholder
@@ -10,7 +10,7 @@ const PLACEHOLDER = /\{([a-z_]+)\}/g;
  */
 export function fillValue(value: unknown, vars: Vars): unknown {
   if (typeof value === "string") {
-    const whole = /^\{([a-z_]+)\}$/.exec(value);
+    const whole = /^\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(value);
     if (whole && vars[whole[1]!] !== undefined) return vars[whole[1]!];
     return value.replace(PLACEHOLDER, (match, name: string) => (vars[name] === undefined ? match : String(vars[name])));
   }
