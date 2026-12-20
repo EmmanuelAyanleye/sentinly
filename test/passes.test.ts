@@ -2,7 +2,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { loadConfig } from "../src/config/load.js";
 import { HttpClient } from "../src/http.js";
 import { runMainPass, type RunResult } from "../src/run/engine.js";
-import { brokenJwts, tamperedCookie, variantsFor } from "../src/run/passes.js";
+import { brokenJwts, linkTemplate, tamperedCookie, variantsFor } from "../src/run/passes.js";
 import { compareRecord } from "../src/run/results.js";
 import { startFakeBookings, type FakeBookings } from "./fake-bookings.js";
 import { tempDir } from "./helpers.js";
@@ -39,6 +39,14 @@ describe("request variants", () => {
   it("only tries id spellings on numeric record ids", () => {
     expect(variantsFor("GET", true, "a1b2").some((v) => v.name === "leading_zero")).toBe(false);
     expect(variantsFor("GET", false).some((v) => v.name === "leading_zero")).toBe(false);
+  });
+});
+
+describe("file link names", () => {
+  it("names a link the same way every run, whatever record it points at", () => {
+    expect(linkTemplate("/files/booking-53.txt")).toBe("/files/{name}");
+    expect(linkTemplate("/uploads/7/photo.png")).toBe("/uploads/{id}/{name}");
+    expect(linkTemplate("/files/report")).toBe("/files/report");
   });
 });
 

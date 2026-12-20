@@ -124,6 +124,19 @@ export function tamperedCookie(cookie: string): string {
     .join(";");
 }
 
+/**
+ * The path of a file link with its changing parts as placeholders, so the same
+ * kind of link gets the same entry every run: /files/booking-53.txt becomes
+ * /files/{name}. A part with a digit or a file extension changes from record to record.
+ */
+export function linkTemplate(path: string): string {
+  const shaped = templatePath(path);
+  return shaped
+    .split("/")
+    .map((seg) => (seg.startsWith("{") || !seg || !(/\d/.test(seg) || /\.[a-z0-9]{1,5}$/i.test(seg)) ? seg : /\.[a-z0-9]{1,5}$/i.test(seg) ? "{name}" : "{id}"))
+    .join("/");
+}
+
 /** The main pass, followed by the extra passes. */
 export class FullRun extends MainPass {
   private actionByKey(): Map<string, FoundAction> {
@@ -354,7 +367,7 @@ export class FullRun extends MainPass {
         const re = new RegExp(`^${splitQuery(a.path)[0].replace(/[.*+?^$()|[\]\\]/g, "\\$&").replace(/\\\{[^}]*\\\}|\{[^}]*\}/g, "[^/]+")}$`);
         return re.test(bare);
       });
-      return found ?? ({ ...makeAction("GET" as Method, templatePath(bare), "har"), kind: "plain" } as FoundAction);
+      return found ?? ({ ...makeAction("GET" as Method, linkTemplate(bare), "har"), kind: "plain" } as FoundAction);
     };
     for (const [link, ownerLabel] of [...this.links].slice(0, LINK_LIMIT)) {
       const action = matcher(link);
