@@ -1,0 +1,23 @@
+node_modules/
+dist/
+coverage/
+*.log
+.DS_Store
+
+# Python demos
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Demo databases and Sentinly's own run output
+*.db
+*.sqlite3
+sentinly/report.html
+sentinly/runs/
+sentinly/sentinly.lock.new
+
+# Secrets
+.env
+.env.*
+!.env.example
