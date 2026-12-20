@@ -66,3 +66,38 @@ jobs:
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:3000/health && exit 0; sleep 1; done
           cat server.log; exit 1
       - run: npm run check-holes -- http://127.0.0.1:3000
+
+  # Sentinly itself against both demo apps: the "done when" checks of every
+  # section from 4 on (e2e/demo-checks.mjs).
+  demo-sentinly:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            demos/express/package-lock.json
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: demos/fastapi/requirements.txt
+      - run: npm ci && npm run build
+      - run: pip install -r demos/fastapi/requirements.txt
+      - run: npm ci
+        working-directory: demos/express
+      - name: Start both demo apps
+        run: |
+          (cd demos/fastapi && python -m app.reset && uvicorn app.main:app --port 8000 > ../../fastapi.log 2>&1 &)
+          (cd demos/express && npm run reset && npm start > ../../express.log 2>&1 &)
+          for url in http://127.0.0.1:8000/health http://127.0.0.1:3000/health; do
+            for i in $(seq 1 30); do curl -sf "$url" > /dev/null && break; sleep 1; done
+            curl -sf "$url" > /dev/null || { cat fastapi.log express.log; exit 1; }
+          done
+      - run: node e2e/demo-checks.mjs
+      - name: Demo app logs
+        if: failure()
+        run: cat fastapi.log express.log
