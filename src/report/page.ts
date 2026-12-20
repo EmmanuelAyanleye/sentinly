@@ -46,6 +46,8 @@ export interface ReportInput {
   lock: Lock;
   /** The command that starts Sentinly, for replay lines. */
   command?: string;
+  /** For `sentinly review`: adds Expected and Wrong buttons that save through the local server. */
+  review?: { token: string };
 }
 
 /** A try's request as sent: the line, a variant's own headers, then the body. */
@@ -55,7 +57,7 @@ export function requestText(t: Try): string {
   return [`${t.request.method} ${t.request.path}`, ...headers, ...(body.length && headers.length ? [""] : []), ...body].join("\n");
 }
 
-export function renderReport({ run, lock, command = "npx sentinly" }: ReportInput): string {
+export function renderReport({ run, lock, command = "npx sentinly", review }: ReportInput): string {
   const entries = lock.entries;
   // One request per entry, for the details: the try the entry was made from.
   const requestOf = new Map<string, Try>();
@@ -90,6 +92,7 @@ export function renderReport({ run, lock, command = "npx sentinly" }: ReportInpu
   for (const e of entries) {
     const t = requestOf.get(e.id);
     details[e.id] = {
+      id: e.id,
       action: e.action,
       role: e.role,
       target: e.target,
@@ -152,7 +155,7 @@ export function renderReport({ run, lock, command = "npx sentinly" }: ReportInpu
     const seen = list
       .map(
         (x) =>
-          `<li>${many ? `<code>${esc(x.action)}</code>` : ""}<span class="who">${esc(roleName(x.role))} → ${esc(x.target)}</span><span class="copy"><code>${esc(command)} replay ${esc(x.id)}</code><button class="copybtn" data-copy="${esc(`${command} replay ${x.id}`)}" aria-label="Copy the replay command">Copy</button></span></li>`,
+          `<li>${many ? `<code>${esc(x.action)}</code>` : ""}<span class="who">${esc(roleName(x.role))} → ${esc(x.target)}</span>${review ? `<span class="marks" data-id="${esc(x.id)}"></span>` : ""}<span class="copy"><code>${esc(command)} replay ${esc(x.id)}</code><button class="copybtn" data-copy="${esc(`${command} replay ${x.id}`)}" aria-label="Copy the replay command">Copy</button></span></li>`,
       )
       .join("");
     const search = `${title} ${e.why} ${actions.join(" ")} ${roles.join(" ")}`.toLowerCase();
@@ -311,6 +314,11 @@ pre { background: var(--code); padding: 10px 12px; border-radius: 8px; white-spa
 footer { color: var(--faint); font-size: 13px; padding: 30px 0 40px; text-align: center; }
 .toast { position: fixed; bottom: 18px; left: 50%; transform: translateX(-50%) translateY(20px); background: var(--ink); color: var(--card); padding: 8px 14px; border-radius: 99px; font-size: 13px; opacity: 0; transition: all .2s ease; pointer-events: none; }
 .toast.show { opacity: 1; transform: translateX(-50%); }
+.marks { display: inline-flex; gap: 4px; }
+.markbtn { border: 1px solid var(--line); background: var(--card); color: var(--soft); border-radius: 99px; padding: 2px 10px; font: inherit; font-size: 12px; cursor: pointer; }
+.markbtn.expected.on { background: var(--green); border-color: var(--green); color: #fff; }
+.markbtn.wrong.on { background: #a855f7; border-color: #a855f7; color: #fff; }
+.reviewbar { background: #a855f7; color: #fff; text-align: center; padding: 8px 12px; font-size: 13px; font-weight: 600; }
 
 @media (max-width: 860px) {
   .headline { grid-template-columns: 1fr; } .stats { grid-template-columns: repeat(2, 1fr); } .cols { grid-template-columns: 1fr; }
@@ -324,6 +332,7 @@ footer { color: var(--faint); font-size: 13px; padding: 30px 0 40px; text-align:
 </style>
 </head>
 <body>
+${review ? '<div class="reviewbar">Review mode: mark each entry Expected or Wrong. Every mark is saved straight into sentinly/sentinly.lock.</div>' : ""}
 <header class="hero">
   <div class="wrap">
     <div class="brand">
@@ -405,6 +414,7 @@ ${actions
 <dialog id="details" aria-labelledby="dtitle"><div class="dhead"><div><h3 id="dtitle"></h3><p id="dsub"></p></div><button class="close" aria-label="Close">&times;</button></div><div class="dbody" id="body"></div></dialog>
 <div class="toast" id="toast">Copied</div>
 <script type="application/json" id="data">${scriptJson(details)}</script>
+${review ? `<script type="application/json" id="review">${scriptJson({ token: review.token })}</script>` : ""}
 <script>
 (function () {
   var data = JSON.parse(document.getElementById("data").textContent);
@@ -413,6 +423,34 @@ ${actions
   var toast = document.getElementById("toast");
   function el(tag, cls, text) { var n = document.createElement(tag); if (cls) n.className = cls; if (text !== undefined) n.textContent = text; return n; }
   function kv(dl, k, v) { dl.appendChild(el("dt", "", k)); dl.appendChild(el("dd", "", v)); }
+  var reviewEl = document.getElementById("review");
+  var token = reviewEl ? JSON.parse(reviewEl.textContent).token : null;
+  function markButtons(id) {
+    var wrap = el("span", "marks");
+    [["expected", "Expected"], ["wrong", "Wrong"]].forEach(function (pair) {
+      var b = el("button", "markbtn " + pair[0], pair[1]);
+      b.setAttribute("data-verdict", pair[0]);
+      if (data[id].verdict === pair[0]) b.classList.add("on");
+      b.addEventListener("click", function () {
+        var verdict = data[id].verdict === pair[0] ? "unreviewed" : pair[0];
+        fetch("/api/verdict", { method: "POST", headers: { "Content-Type": "application/json", "X-Sentinly-Token": token }, body: JSON.stringify({ id: id, verdict: verdict }) })
+          .then(function (r) { if (!r.ok) throw new Error(String(r.status)); return r.json(); })
+          .then(function () {
+            data[id].verdict = verdict;
+            document.querySelectorAll('.marks[data-id="' + id + '"] .markbtn, .marks.for-' + id + ' .markbtn').forEach(function (x) {
+              x.classList.toggle("on", x.getAttribute("data-verdict") === verdict);
+            });
+            toast.textContent = verdict === "unreviewed" ? "Mark cleared" : "Saved as " + verdict; toast.classList.add("show");
+            setTimeout(function () { toast.classList.remove("show"); toast.textContent = "Copied"; }, 1200);
+          })
+          .catch(function () { toast.textContent = "Couldn't save: is sentinly review still running?"; toast.classList.add("show"); setTimeout(function () { toast.classList.remove("show"); toast.textContent = "Copied"; }, 2500); });
+      });
+      wrap.appendChild(b);
+    });
+    wrap.classList.add("for-" + id);
+    return wrap;
+  }
+  if (token) document.querySelectorAll(".marks[data-id]").forEach(function (m) { var b = markButtons(m.getAttribute("data-id")); while (b.firstChild) m.appendChild(b.firstChild); });
   function role(r) { return r === "anonymous" ? "Signed out" : r === "broken_token" ? "Tampered sign-in" : r.replace(/_/g, " "); }
   function copy(text) {
     var done = function () { toast.classList.add("show"); setTimeout(function () { toast.classList.remove("show"); }, 1200); };
@@ -432,6 +470,7 @@ ${actions
     kv(dl, "Verdict", d.verdict);
     box.appendChild(dl);
     if (d.request) { box.appendChild(el("b", "", "Request")); box.appendChild(el("pre", "", d.request)); }
+    if (token) box.appendChild(markButtons(d.id));
     var rp = el("pre", "", d.replay); box.appendChild(rp);
     var cb = el("button", "copybtn", "Copy replay command"); cb.addEventListener("click", function () { copy(d.replay); }); box.appendChild(cb);
     return box;

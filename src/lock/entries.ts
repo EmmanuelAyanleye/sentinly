@@ -161,8 +161,13 @@ export function buildEntries(tries: Try[], config: Config): LockEntry[] {
     const { colour, why } = colourOf(base, { config, openSignedOut });
     entries.push({ id: entryId(base.action, base.role, base.target, base.pass), ...base, colour, why, verdict: "unreviewed", approved: false });
   }
+  return sortEntries(uniqueIds(entries), config);
+}
+
+/** The lock's one order: by action (path, then method), role, target, pass. */
+export function sortEntries(entries: LockEntry[], config: Config): LockEntry[] {
   const roleRank = new Map(["anonymous", ...config.roles, "broken_token"].map((r, i) => [r, i]));
-  return uniqueIds(entries).sort((a, b) => {
+  return [...entries].sort((a, b) => {
     const [am, ap] = [splitAction(a.action).method, splitAction(a.action).path];
     const [bm, bp] = [splitAction(b.action).method, splitAction(b.action).path];
     return (

@@ -12,6 +12,7 @@ import { signIn } from "../auth/signin.js";
 import { dropLeftJournal, Journal, readLeftJournal, setLeftJournalAside, type JournalData } from "./journal.js";
 import { ANONYMOUS, MainPass, RunStopped, type RecordRef, type StopFlag } from "./main-pass.js";
 import { CheckedRun } from "./checks.js";
+import { actionInScope, type Scope } from "../lock/scope.js";
 
 export { ANONYMOUS, type RecordRef, type StopFlag };
 import { signupPassword } from "./keys.js";
@@ -26,6 +27,10 @@ export interface RunOptions {
   log?: (line: string) => void;
   /** How long to wait for app.ready, in milliseconds. */
   readyTimeoutMs?: number;
+  /** --role and --action: run part of the app. */
+  scope?: Scope;
+  /** For replay: keep the start of each answer. */
+  keepAnswers?: boolean;
 }
 
 export interface RunResult {
@@ -137,7 +142,9 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
   }
 
   // 2. Actions.
-  const map = await collectActions(loaded, http);
+  const found = await collectActions(loaded, http);
+  const scope = options.scope ?? {};
+  const map = { ...found, actions: found.actions.filter((a) => actionInScope(scope, a.key)) };
   log(`${map.actions.length} actions to try, ${map.skipped.length} skipped`);
 
   // Without reset, finish what an interrupted earlier run left, then note
@@ -186,7 +193,10 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
     log(`${sessions.length} accounts signed in`);
 
     // 4. Records, then every action.
-    const run = new CheckedRun(loaded, http, runId, sessions, map.actions, log, stop, journal);
+    const run = new CheckedRun(loaded, http, runId, sessions, found.actions, log, stop, journal);
+    if (scope.roles?.length) run.onlyRoles = new Set(scope.roles);
+    if (scope.actions?.length) run.onlyActions = new Set(map.actions.map((a) => a.key));
+    run.keepAnswers = Boolean(options.keepAnswers);
     pass = run;
     await pass.createAll();
     await pass.learnProfiles();

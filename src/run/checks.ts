@@ -68,7 +68,7 @@ export class CheckedRun extends FullRun {
   /** Totals that count other accounts: does a caller's total go up when someone else adds a record? */
   async countsCheck(): Promise<void> {
     const mayCross = new Set(this.config.can_access_others ?? []);
-    for (const action of this.actions) {
+    for (const action of this.actions.filter((a) => this.tryable(a))) {
       if (action.kind !== "plain" || action.method !== "GET") continue;
       // The resource this list shows, by its create path.
       const resource = Object.entries(this.config.resources).find(([, r]) => {

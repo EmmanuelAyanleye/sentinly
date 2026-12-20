@@ -2,7 +2,12 @@
 import { dirname, resolve } from "node:path";
 import { Command } from "commander";
 import { formatActions, formatDoctor, runDoctor } from "./commands/doctor.js";
+import { formatApprove, runApprove } from "./commands/approve.js";
+import { formatCheck, runCheck } from "./commands/check.js";
 import { formatMap, runMap } from "./commands/map.js";
+import { formatReplay, runReplay } from "./commands/replay.js";
+import { startReview } from "./commands/review.js";
+import type { Scope } from "./lock/scope.js";
 import { openInBrowser, shouldOpen } from "./report/write.js";
 import { redact } from "./secrets.js";
 import { version } from "./version.js";
@@ -43,9 +48,12 @@ program
   .option("--yes", "confirm the app runs against a test database without asking")
   .option("--force", "overwrite sentinly.lock even when it exists")
   .option("--no-open", "don't open the report in the browser")
-  .action(async (opts: { config: string; json?: boolean; yes?: boolean; force?: boolean; open?: boolean }) => {
+  .option("--role <roles...>", "only send requests as these roles (anonymous for signed out)")
+  .option("--action <actions...>", 'only try these actions, like "GET /api/bookings/{id}"')
+  .action(async (opts: { config: string; json?: boolean; yes?: boolean; force?: boolean; open?: boolean } & ScopeOpts) => {
     const outcome = await runMap({
       force: opts.force,
+      scope: scopeOf(opts),
       configPath: opts.config,
       confirm: { yes: opts.yes, interactive: opts.json ? false : undefined },
       log: opts.json ? undefined : (line) => console.error(redact(line)),
@@ -60,6 +68,79 @@ program
     if (shouldOpen(opts)) openInBrowser(resolve(dirname(resolve(opts.config)), outcome.report));
     process.exitCode = EXIT.ok;
   });
+
+program
+  .command("check")
+  .description("Run again and report only what changed since the lock file, plus entries still marked wrong. Never changes the lock")
+  .option("--config <path>", "config file", "sentinly.yml")
+  .option("--json", "print JSON for CI or an AI coding tool")
+  .option("--yes", "confirm the app runs against a test database without asking")
+  .option("--role <roles...>", "only send requests as these roles (anonymous for signed out)")
+  .option("--action <actions...>", 'only try these actions, like "GET /api/bookings/{id}"')
+  .action(async (opts: { config: string; json?: boolean; yes?: boolean } & ScopeOpts) => {
+    const outcome = await runCheck({
+      configPath: opts.config,
+      scope: scopeOf(opts),
+      confirm: { yes: opts.yes, interactive: opts.json ? false : undefined },
+      log: opts.json ? undefined : (line) => console.error(redact(line)),
+    });
+    const { result: _run, ...rest } = outcome;
+    console.log(redact(opts.json ? JSON.stringify(rest, null, 2) : formatCheck(outcome)));
+    process.exitCode = outcome.exit;
+  });
+
+program
+  .command("approve")
+  .description("Accept changes from the last check (or map) into the lock file as expected")
+  .argument("[ids...]", "entry ids to approve")
+  .option("--all", "approve every change from the last check")
+  .option("--config <path>", "config file", "sentinly.yml")
+  .option("--json", "print JSON")
+  .option("--yes", "accepted so scripts can pass it to every command; approve asks nothing")
+  .action((ids: string[], opts: { all?: boolean; config: string; json?: boolean }) => {
+    const outcome = runApprove({ ids, all: opts.all, configPath: opts.config });
+    console.log(redact(opts.json ? JSON.stringify(outcome, null, 2) : formatApprove(outcome)));
+    process.exitCode = EXIT.ok;
+  });
+
+program
+  .command("review")
+  .description("Open a page on this machine to mark each entry expected or wrong; marks save straight into the lock file")
+  .option("--config <path>", "config file", "sentinly.yml")
+  .option("--port <port>", "port on 127.0.0.1 (default: any free one)")
+  .option("--no-open", "don't open the page in the browser")
+  .option("--json", "print the address as JSON")
+  .action(async (opts: { config: string; port?: string; open?: boolean; json?: boolean }) => {
+    const server = await startReview({ configPath: opts.config, ...(opts.port ? { port: Number(opts.port) } : {}) });
+    console.log(opts.json ? JSON.stringify({ url: server.url }) : `Review page: ${server.url}\nPress Ctrl+C when you're done.`);
+    if (shouldOpen(opts)) openInBrowser(server.url);
+    await new Promise<void>((done) => process.once("SIGINT", () => done()));
+    await server.close();
+    process.exitCode = EXIT.ok;
+  });
+
+program
+  .command("replay")
+  .description("Send the request behind one entry again and show the answer, with a curl command")
+  .argument("<id>", "entry id, from check, the report or the lock file")
+  .option("--config <path>", "config file", "sentinly.yml")
+  .option("--json", "print JSON")
+  .option("--yes", "confirm the app runs against a test database without asking")
+  .action(async (id: string, opts: { config: string; json?: boolean; yes?: boolean }) => {
+    const outcome = await runReplay(id, {
+      configPath: opts.config,
+      confirm: { yes: opts.yes, interactive: opts.json ? false : undefined },
+      log: opts.json ? undefined : (line) => console.error(redact(line)),
+    });
+    console.log(redact(opts.json ? JSON.stringify(outcome, null, 2) : formatReplay(outcome)));
+    process.exitCode = EXIT.ok;
+  });
+
+type ScopeOpts = { role?: string[]; action?: string[] };
+function scopeOf(opts: ScopeOpts): Scope {
+  const roles = (opts.role ?? []).flatMap((r) => r.split(",")).map((r) => r.trim()).filter(Boolean);
+  return { ...(roles.length ? { roles } : {}), ...(opts.action?.length ? { actions: opts.action } : {}) };
+}
 
 program.parseAsync().catch((err: unknown) => {
   const message = redact(String((err as Error).message ?? err));

@@ -212,7 +212,8 @@ export class FullRun extends MainPass {
 
   /** Every action again with tampered sign-ins made from the first account's. Anything not refused is a hole. */
   async brokenTokenPass(): Promise<void> {
-    const base = this.callers().find((c): c is Session => c !== undefined && !c.keyOf);
+    if (this.onlyRoles && !this.onlyRoles.has("broken_token")) return;
+    const base = this.allCallers().find((c): c is Session => c !== undefined && !c.keyOf);
     if (!base) return;
     const fakes: Session[] = [];
     for (const [header, value] of Object.entries(base.headers)) {
@@ -230,7 +231,7 @@ export class FullRun extends MainPass {
       this.log("  broken tokens: the sign-in isn't a JWT or a cookie, nothing to tamper with");
       return;
     }
-    for (const action of this.actions) {
+    for (const action of this.actions.filter((a) => this.tryable(a))) {
       if (action.needsBody || (action.kind === "plain" && !this.mayWritePlain(action))) continue;
       for (const fake of fakes) await this.tryAs(action, fake, base);
     }
@@ -278,7 +279,7 @@ export class FullRun extends MainPass {
 
   async paramSwapPass(): Promise<void> {
     const signedIn = this.callers().filter((c): c is Session => c !== undefined);
-    for (const action of this.actions) {
+    for (const action of this.actions.filter((a) => this.tryable(a))) {
       if (action.needsBody || action.method !== "GET" || (action.kind !== "plain" && action.kind !== "unmatched")) continue;
       if (action.kind === "unmatched") continue;
       const names = [...new Set([...new URLSearchParams(splitQuery(action.path)[1]).keys(), ...(action.requiredQuery ?? [])])];
@@ -343,7 +344,7 @@ export class FullRun extends MainPass {
 
   /** Body fields named like an id, in edits of the caller's own records, get another account's value. */
   private async swapBodyIds(): Promise<void> {
-    for (const action of this.actions) {
+    for (const action of this.actions.filter((a) => this.tryable(a))) {
       if (action.kind !== "record" || !this.isWrite(action) || this.isDestructive(action) || !isObject(action.body)) continue;
       const keys = Object.keys(action.body).filter((k) => ID_LIKE.test(k));
       if (keys.length === 0) continue;
@@ -378,6 +379,7 @@ export class FullRun extends MainPass {
     };
     for (const [link, ownerLabel] of [...this.links].slice(0, LINK_LIMIT)) {
       const action = matcher(link);
+      if (this.onlyActions && !this.onlyActions.has(action.key)) continue;
       const owner = this.accountFor(ownerLabel);
       for (const caller of this.callers()) {
         if (caller && owner && this.recordOwner(caller).label === owner.label) continue;
@@ -443,7 +445,7 @@ export class FullRun extends MainPass {
   /** Every create and edit again with extra fields; the record and the account are read back to see what stuck. */
   async extraFieldsPass(): Promise<void> {
     const signedIn = this.callers().filter((c): c is Session => c !== undefined);
-    for (const action of this.actions) {
+    for (const action of this.actions.filter((a) => this.tryable(a))) {
       // An edit with no known body can still be a PATCH of just the extra fields; a PUT needs a whole body.
       if ((action.needsBody && action.method !== "PATCH") || action.method === "GET" || action.method === "DELETE") continue;
       if (action.kind === "record" && this.isDestructive(action)) continue;
