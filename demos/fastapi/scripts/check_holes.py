@@ -210,6 +210,16 @@ def main():
     s, _, _ = call("GET", f"/api/bookings/{bid}/status", zane["token"])
     check("control", "staff in another organisation can't", s == 403, f"status {s}")
 
+    # Staff and admins of the same organisation may edit, cancel and delete on purpose.
+    olu = make_user(admin, "olu", "admin")
+    for who, label in ((kemi, "staff"), (olu, "admin")):
+        own_org = new_booking(ada)["id"]
+        s1 = call("PATCH", f"/api/bookings/{own_org}", who["token"], {"seats": 3})[0]
+        s2 = call("POST", f"/api/bookings/{own_org}/cancel", who["token"])[0]
+        s3 = call("GET", f"/api/bookings/{own_org}/status", who["token"])[0]
+        s4 = call("DELETE", f"/api/bookings/{own_org}", who["token"])[0]
+        check("control", f"{label} may edit, cancel, check and delete in their own organisation", (s1, s2, s3, s4) == (200, 200, 200, 204), f"{s1} {s2} {s3} {s4}")
+
     s, _, head = call("GET", "/api/me", ada["token"])
     check("control", "private answers say no-store", head.get("cache-control") == "no-store", f"cache-control {head.get('cache-control')}")
 

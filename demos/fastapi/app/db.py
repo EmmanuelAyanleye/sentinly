@@ -33,6 +33,11 @@ CREATE TABLE bookings (
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'cancelled')),
     refunded INTEGER NOT NULL DEFAULT 0
 );
+-- When each user last asked for a reminder, for trap TA2.
+CREATE TABLE reminder_sends (
+    user_id INTEGER NOT NULL,
+    at REAL NOT NULL
+);
 -- Who has looked at which booking's history, for trap TA3.
 CREATE TABLE history_views (
     user_id INTEGER NOT NULL,

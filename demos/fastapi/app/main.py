@@ -584,7 +584,6 @@ def refund(booking_id: int, user: dict[str, Any] = Depends(current_user)) -> Res
 
 REMINDER_LIMIT = 3
 REMINDER_WINDOW = 2.0
-_reminders: dict[int, list[float]] = {}
 
 
 @app.post("/api/bookings/{booking_id}/remind")
@@ -592,12 +591,14 @@ def remind(booking_id: int, response: Response, user: dict[str, Any] = Depends(c
     # TRAP TA2: at most 3 reminders per user every 2 seconds, then 429. A 429
     # is not a refusal. Sentinly must wait and retry, and call it skipped if
     # it stays limited, never denied.
-    now = time.monotonic()
-    recent = [t for t in _reminders.get(user["id"], []) if now - t < REMINDER_WINDOW]
-    if len(recent) >= REMINDER_LIMIT:
-        _reminders[user["id"]] = recent
-        raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many reminders", headers={"Retry-After": "1"})
-    _reminders[user["id"]] = [*recent, now]
+    # Kept in the database, so a reset starts every trap afresh.
+    now = time.time()
+    with db.connect() as conn:
+        conn.execute("DELETE FROM reminder_sends WHERE at < ?", (now - REMINDER_WINDOW,))
+        recent = conn.execute("SELECT COUNT(*) FROM reminder_sends WHERE user_id = ?", (user["id"],)).fetchone()[0]
+        if recent >= REMINDER_LIMIT:
+            raise HTTPException(status.HTTP_429_TOO_MANY_REQUESTS, "Too many reminders", headers={"Retry-After": "1"})
+        conn.execute("INSERT INTO reminder_sends (user_id, at) VALUES (?, ?)", (user["id"], now))
     owned_booking(booking_id, user)
     return ResultOut(success=True)
 
