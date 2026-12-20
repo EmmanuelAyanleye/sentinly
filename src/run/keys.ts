@@ -3,9 +3,9 @@
 // sign in as an earlier run's accounts to clean up without any password ever
 // being written down.
 import { createHmac, randomBytes } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { STATE_DIR } from "../config/confirm.js";
+import { ensureGitignore, STATE_DIR } from "../config/confirm.js";
 import { rememberSecret } from "../secrets.js";
 
 function statePath(projectDir: string): string {
@@ -25,7 +25,7 @@ export function projectKey(projectDir: string): string {
   }
   if (typeof state.key === "string" && state.key.length >= 32) return state.key;
   state.key = randomBytes(32).toString("hex");
-  mkdirSync(join(projectDir, STATE_DIR), { recursive: true });
+  ensureGitignore(projectDir);
   writeFileSync(path, JSON.stringify(state, null, 2) + "\n", { mode: 0o600 });
   chmodSync(path, 0o600);
   return state.key as string;
