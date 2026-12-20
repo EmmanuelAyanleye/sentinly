@@ -7,6 +7,7 @@ import { runMainPass, type RunResult } from "../run/engine.js";
 import { saveRun } from "../run/store.js";
 import { buildEntries } from "../lock/entries.js";
 import { readLockForMap, writeMapLock, type WrittenLock } from "../lock/file.js";
+import { writeReport } from "../report/write.js";
 
 export interface MapOptions {
   configPath?: string;
@@ -24,6 +25,8 @@ export interface MapOutcome {
   /** Where the raw results were saved, relative to the project. */
   saved: string;
   written: WrittenLock;
+  /** The report page, relative to the project. */
+  report: string;
 }
 
 export async function runMap(options: MapOptions = {}): Promise<MapOutcome> {
@@ -34,16 +37,17 @@ export async function runMap(options: MapOptions = {}): Promise<MapOutcome> {
   const result = await runMainPass(loaded, http, { confirm: options.confirm ?? {}, log: options.log });
   const saved = saveRun(loaded.dir, result);
   const written = writeMapLock(loaded.dir, loaded.config, buildEntries(result.tries, loaded.config), options.force, old);
-  return { result, saved, written };
+  const report = writeReport(loaded.dir, { run: result, lock: written.lock });
+  return { result, saved, written, report };
 }
 
-export function formatMap({ result, saved, written }: MapOutcome): string {
+export function formatMap({ result, saved, written, report }: MapOutcome): string {
   const { lock, diff, asNew, path } = written;
   const tried = result.tries.filter((t) => t.result !== "skipped").length;
   const red = lock.entries.filter((e) => e.colour === "red").length;
   const yellow = lock.entries.filter((e) => e.colour === "yellow").length;
   const lines = [
-    `${result.roles.length} roles, ${result.actions.length} actions, ${tried} tries. ${red} look risky, ${yellow} need a look.`,
+    `${result.roles.length} roles, ${result.actions.length} actions, ${tried} tries. ${red} look risky, ${yellow} need a look. Report: ${report}`,
     asNew
       ? `A lock file already exists, so the new map is in ${path}: ${diff.added.length} new, ${diff.changed.length} changed, ${diff.removed.length} gone. Use --force to overwrite sentinly.lock.`
       : `Lock file: ${path} (${lock.entries.length} entries)`,

@@ -300,7 +300,7 @@ describe("sentinly map", () => {
     expect(saved.tries.length).toBe(outcome.result.tries.length);
     expect(readFileSync(join(dir, "sentinly", ".gitignore"), "utf8")).toContain("runs/");
     expect(readdirSync(join(dir, "sentinly", "runs"))).toHaveLength(1);
-    expect(formatMap(outcome)).toMatch(/^3 roles, 10 actions, \d+ tries\. \d+ look risky, \d+ need a look\.\nLock file: sentinly\/sentinly.lock \(\d+ entries\)/);
+    expect(formatMap(outcome)).toMatch(/^3 roles, 10 actions, \d+ tries\. \d+ look risky, \d+ need a look\. Report: sentinly\/report\.html\nLock file: sentinly\/sentinly.lock \(\d+ entries\)/);
     expect(existsSync(join(dir, "sentinly", "state.json"))).toBe(true);
   });
 });
