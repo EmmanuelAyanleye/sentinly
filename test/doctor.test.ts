@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { formatDoctor, runDoctor } from "../src/commands/doctor.js";
+import { startFakeApp } from "./fake-app.js";
 import { minimalConfig, sendJson, startServer, tempDir } from "./helpers.js";
 
 const closers: Array<() => Promise<void>> = [];
@@ -21,17 +22,58 @@ async function fakeApp(openapi: unknown = { openapi: "3.1.0", paths: { "/api/a":
 
 describe("doctor", () => {
   it("passes every check for a good config and a running app", async () => {
-    const url = await fakeApp();
-    const dir = tempDir({ "sentinly.yml": minimalConfig(url) });
-    const result = await runDoctor({ cwd: dir, env: {} });
+    const app = await startFakeApp();
+    closers.push(app.close);
+    const config = minimalConfig(app.url).replace(
+      /accounts:[\s\S]*?roles: \[customer\]/,
+      `accounts:
+  method: signup
+  signup: POST /api/signup
+  signup_body: { email: "{email}", password: "{password}" }
+  signup_role: customer
+  set_role: PATCH /api/admin/users/{user_id}
+  set_role_body: { role: "{role}" }
+  admin: { email: admin@demo.local, password: admin-pass }
+roles: [customer, staff]`,
+    );
+    const dir = tempDir({ "sentinly.yml": config.replace("auth:\n  type: token", "auth:\n  type: cookie") });
+    const result = await runDoctor({ cwd: dir, env: {}, confirm: { yes: true } });
     expect(result.checks.map((c) => [c.name, c.ok])).toEqual([
       ["Config is valid", true],
       ["Address is local", true],
       ["App is reachable", true],
       ["OpenAPI file can be read", true],
+      ["Every account can sign in", true],
     ]);
+    expect(result.checks.at(-1)?.detail).toBe("4 of 4 signed in (customer ×2, staff ×2), accounts by signup");
     expect(result.ok).toBe(true);
     expect(formatDoctor(result)).toContain("All checks passed.");
+  });
+
+  it("won't create accounts until the test database is confirmed", async () => {
+    const app = await startFakeApp();
+    closers.push(app.close);
+    const config = minimalConfig(app.url).replace(
+      /accounts:[\s\S]*?roles: \[customer\]/,
+      `accounts:
+  method: signup
+  signup: POST /api/signup
+  signup_body: { email: "{email}", password: "{password}" }
+  set_role: PATCH /api/admin/users/{user_id}
+  set_role_body: { role: "{role}" }
+  admin: { email: admin@demo.local, password: admin-pass }
+roles: [customer]`,
+    );
+    const result = await runDoctor({ cwd: tempDir({ "sentinly.yml": config }), env: {}, confirm: { interactive: false } });
+    expect(result.checks.at(-1)).toMatchObject({ name: "Test database confirmed", ok: false });
+    expect(app.requests.some((r) => r.startsWith("POST /api/signup"))).toBe(false);
+  });
+
+  it("lists every manual account that can't sign in", async () => {
+    const url = await fakeApp();
+    const result = await runDoctor({ cwd: tempDir({ "sentinly.yml": minimalConfig(url) }), env: {} });
+    expect(result.checks.at(-1)).toMatchObject({ name: "Every account can sign in", ok: false, detail: "0 of 2 signed in" });
+    expect(result.checks.at(-1)?.fix).toContain("customer 1 (a@test.local)");
   });
 
   it("stops at a non-local address before sending any request", async () => {
@@ -70,7 +112,6 @@ describe("doctor", () => {
     const result = await runDoctor({ cwd: dir, env: {} });
     expect(result.checks.find((c) => c.name.startsWith("OpenAPI"))?.detail).toContain("1 paths");
     expect(result.checks.find((c) => c.name.startsWith("Browser"))?.detail).toContain("3 requests");
-    expect(result.ok).toBe(true);
   });
 
   it("fails an OpenAPI file with no paths", async () => {
@@ -85,6 +126,6 @@ describe("doctor", () => {
     const dir = tempDir();
     writeFileSync(join(dir, "sentinly.yml"), minimalConfig(url).replace("actions:\n  openapi: /openapi.json\n", ""));
     const result = await runDoctor({ cwd: dir, env: {} });
-    expect(result.checks.at(-1)).toMatchObject({ name: "Actions have a source", ok: false });
+    expect(result.checks.find((c) => c.name === "Actions have a source")).toMatchObject({ ok: false });
   });
 });

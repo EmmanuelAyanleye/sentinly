@@ -12,11 +12,15 @@ const program = new Command()
 
 program
   .command("doctor")
-  .description("Check the config: app is reachable, address is local, action sources can be read")
+  .description("Check the config: address is local, app is reachable, action sources can be read, every account can sign in")
   .option("--config <path>", "config file", "sentinly.yml")
   .option("--json", "print JSON for CI or an AI coding tool")
-  .action(async (opts: { config: string; json?: boolean }) => {
-    const result = await runDoctor({ configPath: opts.config });
+  .option("--yes", "confirm the app runs against a test database without asking")
+  .action(async (opts: { config: string; json?: boolean; yes?: boolean }) => {
+    const result = await runDoctor({
+      configPath: opts.config,
+      confirm: { yes: opts.yes, interactive: opts.json ? false : undefined },
+    });
     console.log(opts.json ? JSON.stringify(result, null, 2) : formatDoctor(result));
     process.exitCode = result.ok ? EXIT.ok : EXIT.error;
   });

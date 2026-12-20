@@ -48,6 +48,7 @@ const auth = z.discriminatedUnion("type", [
       type: z.literal("token"),
       login: action,
       body: jsonBody,
+      encoding: z.enum(["json", "form"]).default("json"),
       token_field: z.string().min(1).default("access_token"),
       header: z.string().min(1).default("Authorization"),
       scheme: z.string().default("Bearer"),
@@ -58,6 +59,7 @@ const auth = z.discriminatedUnion("type", [
       type: z.literal("cookie"),
       login: action,
       body: jsonBody,
+      encoding: z.enum(["json", "form"]).default("json"),
     })
     .strict(),
   z

@@ -1,0 +1,205 @@
+import { afterEach, describe, expect, it } from "vitest";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { AccountsError, prepareAccounts, signInAll } from "../src/auth/accounts.js";
+import { cookieHeader, signIn, SignInError } from "../src/auth/signin.js";
+import { fillPath, fillValue, readField } from "../src/auth/template.js";
+import { loadConfig } from "../src/config/load.js";
+import type { AuthConfig } from "../src/config/schema.js";
+import { HttpClient } from "../src/http.js";
+import { startFakeApp, type FakeApp } from "./fake-app.js";
+import { tempDir } from "./helpers.js";
+
+let app: FakeApp;
+afterEach(async () => app?.close());
+const http = new HttpClient();
+
+describe("templates", () => {
+  it("keeps a whole-placeholder value's type and fills inside strings", () => {
+    expect(fillValue({ id: "{user_id}", note: "for {email}", n: 2 }, { user_id: 42, email: "a@b" })).toEqual({
+      id: 42,
+      note: "for a@b",
+      n: 2,
+    });
+  });
+  it("leaves unknown placeholders alone", () => {
+    expect(fillValue("{nope}", {})).toBe("{nope}");
+  });
+  it("URL-encodes path values", () => {
+    expect(fillPath("/api/users/{user_id}/x", { user_id: "a/b" })).toBe("/api/users/a%2Fb/x");
+  });
+  it("reads dotted fields", () => {
+    expect(readField({ data: { user: { id: 7 } } }, "data.user.id")).toBe(7);
+    expect(readField({ data: null }, "data.id")).toBeUndefined();
+  });
+});
+
+describe("sign-in", () => {
+  const admin = { email: "admin@demo.local", password: "admin-pass" };
+
+  it("token: reads the token from the answer and sends it as a bearer header", async () => {
+    app = await startFakeApp();
+    const auth: AuthConfig = {
+      type: "token",
+      login: "POST /api/login",
+      body: { email: "{email}", password: "{password}" },
+      encoding: "json",
+      token_field: "data.access_token",
+      header: "Authorization",
+      scheme: "Bearer",
+    };
+    const headers = await signIn(http, app.url, auth, admin);
+    expect(headers.Authorization).toMatch(/^Bearer [0-9a-f]{16}$/);
+    const me = await http.request("GET", `${app.url}/api/me`, { headers });
+    expect(me.json).toEqual({ id: 1, role: "admin" });
+  });
+
+  it("cookie: a form login that redirects and sets several cookies", async () => {
+    app = await startFakeApp();
+    const auth: AuthConfig = {
+      type: "cookie",
+      login: "POST /form-login",
+      body: { email: "{email}", password: "{password}" },
+      encoding: "form",
+    };
+    const headers = await signIn(http, app.url, auth, admin);
+    expect(headers.Cookie).toMatch(/^sid=[0-9a-f]{16}; theme=dark$/);
+    const me = await http.request("GET", `${app.url}/api/me`, { headers });
+    expect(me.status).toBe(200);
+  });
+
+  it("header: uses the account's own token without calling the app", async () => {
+    const auth: AuthConfig = { type: "header", header: "X-Api-Key", scheme: "" };
+    expect(await signIn(http, "http://localhost:1", auth, { token: "abc" })).toEqual({ "X-Api-Key": "abc" });
+  });
+
+  it("explains a wrong password", async () => {
+    app = await startFakeApp();
+    const auth: AuthConfig = { type: "cookie", login: "POST /api/login", body: { email: "{email}", password: "{password}" }, encoding: "json" };
+    await expect(signIn(http, app.url, auth, { email: "admin@demo.local", password: "nope" })).rejects.toThrow(
+      /POST \/api\/login answered 401/,
+    );
+  });
+
+  it("explains a missing token field", async () => {
+    app = await startFakeApp();
+    const auth: AuthConfig = {
+      type: "token",
+      login: "POST /api/login",
+      body: { email: "{email}", password: "{password}" },
+      encoding: "json",
+      token_field: "token",
+      header: "Authorization",
+      scheme: "Bearer",
+    };
+    await expect(signIn(http, app.url, auth, admin)).rejects.toThrow(SignInError);
+  });
+
+  it("ignores cookies that are being cleared", () => {
+    const h = new Headers();
+    h.append("Set-Cookie", "old=; Max-Age=0");
+    h.append("Set-Cookie", "sid=abc; Path=/");
+    expect(cookieHeader(h)).toBe("sid=abc");
+  });
+});
+
+function config(url: string, accounts: string, auth = "type: token\n  login: POST /api/login\n  body: { email: \"{email}\", password: \"{password}\" }\n  token_field: data.access_token") {
+  return `version: 1
+app: { url: ${url} }
+actions: { openapi: /openapi.json }
+auth:
+  ${auth}
+accounts:
+${accounts}
+roles: [customer, staff, admin]
+`;
+}
+
+const SIGNUP = `  method: signup
+  signup: POST /api/signup
+  signup_body: { email: "{email}", password: "{password}" }
+  signup_role: customer
+  set_role: PATCH /api/admin/users/{user_id}
+  set_role_body: { role: "{role}" }
+  admin: { email: admin@demo.local, password: admin-pass }`;
+
+describe("test accounts", () => {
+  it("signup: creates two accounts per role, gives each its role, and signs them all in", async () => {
+    app = await startFakeApp();
+    const dir = tempDir({ "sentinly.yml": config(app.url, SIGNUP) });
+    const loaded = loadConfig("sentinly.yml", dir, {});
+    const accounts = await prepareAccounts(loaded, http, "run1");
+    expect(accounts.map((a) => a.label)).toEqual(["customer 1", "customer 2", "staff 1", "staff 2", "admin 1", "admin 2"]);
+    expect(accounts[2]?.email).toBe("sentinly-staff-1-run1@sentinly.test");
+    expect(app.users.slice(1).map((u) => u.role)).toEqual(["customer", "customer", "staff", "staff", "admin", "admin"]);
+    // Customers come out of signup already as customers, so only 4 role changes are made.
+    expect(app.requests.filter((r) => r.startsWith("PATCH")).length).toBe(4);
+
+    const { sessions, failures } = await signInAll(loaded, http, accounts);
+    expect(failures).toEqual([]);
+    for (const s of sessions) {
+      const me = await http.request("GET", `${app.url}/api/me`, { headers: s.headers });
+      expect((me.json as { role: string }).role).toBe(s.role);
+    }
+  });
+
+  it("signup: a fresh run never reuses the last run's emails", async () => {
+    app = await startFakeApp();
+    const loaded = loadConfig("sentinly.yml", tempDir({ "sentinly.yml": config(app.url, SIGNUP) }), {});
+    const a = await prepareAccounts(loaded, http);
+    const b = await prepareAccounts(loaded, http);
+    expect(new Set([...a, ...b].map((x) => x.email)).size).toBe(12);
+  });
+
+  it("signup: names the problem when the admin can't sign in", async () => {
+    app = await startFakeApp();
+    const text = config(app.url, SIGNUP.replace("admin-pass", "wrong"));
+    const loaded = loadConfig("sentinly.yml", tempDir({ "sentinly.yml": text }), {});
+    await expect(prepareAccounts(loaded, http)).rejects.toThrow(/admin account couldn't sign in/);
+  });
+
+  it("manual: reports each account that can't sign in, and signs in the rest", async () => {
+    app = await startFakeApp();
+    app.users.push({ id: 2, email: "c1@t", password: "pw", role: "customer" });
+    const manual = `  method: manual
+  accounts:
+    customer: [{ email: c1@t, password: pw }, { email: c2@t, password: pw }]
+    staff: [{ email: admin@demo.local, password: admin-pass }, { email: admin@demo.local, password: admin-pass }]
+    admin: [{ email: admin@demo.local, password: admin-pass }, { email: admin@demo.local, password: admin-pass }]`;
+    const loaded = loadConfig("sentinly.yml", tempDir({ "sentinly.yml": config(app.url, manual) }), {});
+    const { sessions, failures } = await signInAll(loaded, http, await prepareAccounts(loaded, http));
+    expect(sessions).toHaveLength(5);
+    expect(failures.map((f) => f.account.label)).toEqual(["customer 2"]);
+  });
+
+  it("seed: runs the command in the config's folder first", async () => {
+    app = await startFakeApp();
+    const seed = `  method: seed
+  command: touch seeded.txt
+  accounts:
+    customer: [{ email: a@t, password: p }, { email: b@t, password: p }]
+    staff: [{ email: c@t, password: p }, { email: d@t, password: p }]
+    admin: [{ email: e@t, password: p }, { email: f@t, password: p }]`;
+    const dir = tempDir({ "sentinly.yml": config(app.url, seed) });
+    const accounts = await prepareAccounts(loadConfig("sentinly.yml", dir, {}), http);
+    expect(existsSync(join(dir, "seeded.txt"))).toBe(true);
+    expect(accounts).toHaveLength(6);
+  });
+
+  it("seed: shows the command's output when it fails", async () => {
+    app = await startFakeApp();
+    const seed = `  method: seed
+  command: echo "table users is missing" && exit 3
+  accounts:
+    customer: [{ email: a@t, password: p }, { email: b@t, password: p }]
+    staff: [{ email: c@t, password: p }, { email: d@t, password: p }]
+    admin: [{ email: e@t, password: p }, { email: f@t, password: p }]`;
+    const loaded = loadConfig("sentinly.yml", tempDir({ "sentinly.yml": config(app.url, seed) }), {});
+    await expect(prepareAccounts(loaded, http)).rejects.toThrow(/exited with 3:\ntable users is missing/);
+  });
+
+  it("helper: says helpers come later", async () => {
+    const loaded = loadConfig("sentinly.yml", tempDir({ "sentinly.yml": config("http://localhost:1", "  method: helper") }), {});
+    await expect(prepareAccounts(loaded, http)).rejects.toThrow(AccountsError);
+  });
+});

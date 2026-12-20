@@ -12,7 +12,10 @@ export interface HttpResponse {
 
 export interface RequestOptions {
   headers?: Record<string, string>;
+  /** Sent as JSON. */
   body?: unknown;
+  /** Sent as application/x-www-form-urlencoded instead of JSON. */
+  form?: Record<string, string>;
   timeoutMs?: number;
 }
 
@@ -22,7 +25,10 @@ export class HttpClient {
   async request(method: string, url: string, options: RequestOptions = {}): Promise<HttpResponse> {
     const headers: Record<string, string> = { Accept: "application/json", ...options.headers };
     let body: string | undefined;
-    if (options.body !== undefined) {
+    if (options.form !== undefined) {
+      body = new URLSearchParams(options.form).toString();
+      headers["Content-Type"] ??= "application/x-www-form-urlencoded";
+    } else if (options.body !== undefined) {
       body = JSON.stringify(options.body);
       headers["Content-Type"] ??= "application/json";
     }
