@@ -1,0 +1,277 @@
+// Get two signed-in test accounts for every role, by whichever method the config names.
+import { spawn } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import type { LoadedConfig } from "../config/load.js";
+import type { Config } from "../config/schema.js";
+import { HttpClient, joinUrl } from "../http.js";
+import { rememberSecret, snippet } from "../secrets.js";
+import { signIn, SignInError, type Credentials } from "./signin.js";
+import { fillPath, fillValue, readField, splitAction } from "./template.js";
+
+export interface TestAccount extends Credentials {
+  role: string;
+  /** 1 and 2 for the two accounts of each role, and 3 for the one in the second organisation. */
+  index: number;
+  /** Which test organisation the account is in. Always 1 without tenants. */
+  tenant: 1 | 2;
+  /** "customer 1", "staff 3 (org 2)", used in messages. */
+  label: string;
+  userId?: string | number;
+  orgId?: string | number;
+  /** For an API key role: the label of the account that owns the key. */
+  keyOf?: string;
+}
+
+export interface Session extends TestAccount {
+  /** Headers that make a request come from this account. */
+  headers: Record<string, string>;
+}
+
+export class AccountsError extends Error {}
+
+/** A fresh id so each run's accounts never collide with the last run's. */
+export function newRunId(): string {
+  return randomBytes(3).toString("hex");
+}
+
+/** A random sign-in secret for a throwaway test account, made fresh every run. */
+export function randomSecret(): string {
+  const secret = "Sn-" + randomBytes(9).toString("base64url");
+  rememberSecret(secret);
+  return secret;
+}
+
+/** Run a shell command in the config's folder. Rejects with its last output lines on failure. */
+export function runCommand(command: string, cwd: string, timeoutMs = 120_000): Promise<void> {
+  return new Promise((resolveRun, reject) => {
+    const child = spawn(command, { cwd, shell: true, stdio: ["ignore", "pipe", "pipe"] });
+    let output = "";
+    child.stdout.on("data", (c) => (output += c));
+    child.stderr.on("data", (c) => (output += c));
+    const timer = setTimeout(() => child.kill("SIGTERM"), timeoutMs);
+    child.on("error", (err) => {
+      clearTimeout(timer);
+      reject(new AccountsError(`Couldn't run "${command}": ${err.message}`));
+    });
+    child.on("close", (code) => {
+      clearTimeout(timer);
+      if (code === 0) return resolveRun();
+      const tail = output.trim().split("\n").slice(-5).join("\n");
+      reject(new AccountsError(`"${command}" exited with ${code ?? "a signal"}${tail ? `:\n${tail}` : ""}`));
+    });
+  });
+}
+
+function label(role: string, index: number, tenant: 1 | 2): string {
+  return tenant === 2 ? `${role} ${index} (org 2)` : `${role} ${index}`;
+}
+
+/** The accounts each role gets: two, plus one in the second organisation when tenants is set. */
+function slots(config: Config): Array<{ index: number; tenant: 1 | 2 }> {
+  const base: Array<{ index: number; tenant: 1 | 2 }> = [
+    { index: 1, tenant: 1 },
+    { index: 2, tenant: 1 },
+  ];
+  return config.tenants ? [...base, { index: 3, tenant: 2 }] : base;
+}
+
+/** Roles whose accounts Sentinly makes or lists itself, as opposed to keys it makes from them. */
+function signInRoles(config: Config): string[] {
+  return config.roles.filter((role) => !config.api_keys[role]?.create);
+}
+
+function listed(config: Config, accounts: Record<string, Array<Credentials & { tenant: 1 | 2 }>>): TestAccount[] {
+  return signInRoles(config).flatMap((role) => {
+    const list = accounts[role] ?? [];
+    // Accounts in the first organisation come first, so they get indexes 1 and 2.
+    const ordered = [...list.filter((a) => a.tenant === 1), ...list.filter((a) => a.tenant === 2)];
+    return ordered.map(({ tenant, ...creds }, i) => ({ ...creds, role, index: i + 1, tenant, label: label(role, i + 1, tenant) }));
+  });
+}
+
+function ok(status: number): boolean {
+  return status >= 200 && status <= 299;
+}
+
+async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: string): Promise<TestAccount[]> {
+  const { config } = loaded;
+  if (config.accounts.method !== "signup") throw new Error("unreachable");
+  const acc = config.accounts;
+  rememberSecret(acc.admin.password);
+  const base = config.app.url;
+
+  let adminHeaders: Record<string, string> | undefined;
+  const asAdmin = async () => {
+    if (!adminHeaders) {
+      try {
+        adminHeaders = await signIn(http, base, config.auth, acc.admin);
+      } catch (err) {
+        throw new AccountsError(`The admin account couldn't sign in: ${(err as Error).message}`);
+      }
+    }
+    return adminHeaders;
+  };
+
+  // Two test organisations first, made by the admin, when the app has them.
+  const orgIds: Partial<Record<1 | 2, string | number>> = {};
+  if (config.tenants?.create) {
+    const t = config.tenants;
+    const create = splitAction(t.create!);
+    for (const tenant of [1, 2] as const) {
+      const vars = { marker: `sentinly-org-${tenant}-${runId}`, tenant };
+      const res = await http.request(create.method, joinUrl(base, fillPath(create.path, vars)), {
+        headers: await asAdmin(),
+        body: fillValue(t.body, vars),
+      });
+      if (!ok(res.status)) {
+        throw new AccountsError(`Creating test organisation ${tenant} with ${t.create} answered ${res.status} ${snippet(res.text)}`);
+      }
+      const id = readField(res.json, t.id_field);
+      if (typeof id !== "string" && typeof id !== "number") {
+        throw new AccountsError(`${t.create} answered without a "${t.id_field}" field. Set tenants.id_field`);
+      }
+      orgIds[tenant] = id;
+    }
+  }
+
+  const created: TestAccount[] = [];
+  for (const role of signInRoles(config)) {
+    for (const { index, tenant } of slots(config)) {
+      const email = `sentinly-${role}-${index}-${runId}@sentinly.test`;
+      const orgId = orgIds[tenant];
+      const vars = { email, password: randomSecret(), role, tenant, ...(orgId === undefined ? {} : { org_id: orgId }) };
+      const who = label(role, index, tenant);
+
+      const signup = splitAction(acc.signup);
+      const res = await http.request(signup.method, joinUrl(base, fillPath(signup.path, vars)), {
+        body: fillValue(acc.signup_body, vars),
+      });
+      if (!ok(res.status)) {
+        throw new AccountsError(`Signing up ${who} with ${acc.signup} answered ${res.status} ${snippet(res.text)}`);
+      }
+      const userId = readField(res.json, acc.user_id_field);
+      if (typeof userId !== "string" && typeof userId !== "number") {
+        throw new AccountsError(`${acc.signup} answered without a "${acc.user_id_field}" field. Set accounts.user_id_field`);
+      }
+
+      const roleBody = acc.role_bodies[role];
+      if (role !== acc.signup_role || roleBody) {
+        const setRole = splitAction(acc.set_role);
+        const roleVars = { ...vars, user_id: userId };
+        const roleRes = await http.request(setRole.method, joinUrl(base, fillPath(setRole.path, roleVars)), {
+          headers: await asAdmin(),
+          body: fillValue(roleBody ?? acc.set_role_body, roleVars),
+        });
+        if (!ok(roleRes.status)) {
+          throw new AccountsError(`Giving ${who} its role with ${acc.set_role} answered ${roleRes.status}`);
+        }
+      }
+      created.push({ role, index, tenant, label: who, email, password: vars.password, userId, ...(orgId === undefined ? {} : { orgId }) });
+    }
+  }
+  return created;
+}
+
+/** Make one API key per account of the owning role, for every API key role with a create action. */
+async function makeKeys(loaded: LoadedConfig, http: HttpClient, accounts: TestAccount[]): Promise<TestAccount[]> {
+  const { config } = loaded;
+  const keys: TestAccount[] = [];
+  for (const role of config.roles) {
+    const key = config.api_keys[role];
+    if (!key?.create) continue;
+    const create = splitAction(key.create);
+    for (const owner of accounts.filter((a) => a.role === key.of)) {
+      let headers: Record<string, string>;
+      try {
+        headers = await signIn(http, config.app.url, config.auth, owner);
+      } catch (err) {
+        throw new AccountsError(`${owner.label} couldn't sign in to make a ${role} key: ${(err as Error).message}`);
+      }
+      const vars = { role, user_id: owner.userId ?? "", email: owner.email ?? "" };
+      const res = await http.request(create.method, joinUrl(config.app.url, fillPath(create.path, vars)), {
+        headers,
+        body: fillValue(key.body, vars),
+      });
+      if (!ok(res.status)) {
+        throw new AccountsError(`Making a ${role} key for ${owner.label} with ${key.create} answered ${res.status} ${snippet(res.text)}`);
+      }
+      const token = readField(res.json, key.key_field);
+      if (typeof token !== "string" || token === "") {
+        throw new AccountsError(`${key.create} answered without a "${key.key_field}" field. Set api_keys.${role}.key_field`);
+      }
+      rememberSecret(token);
+      keys.push({
+        role,
+        index: owner.index,
+        tenant: owner.tenant,
+        label: label(role, owner.index, owner.tenant),
+        token,
+        keyOf: owner.label,
+        ...(owner.userId === undefined ? {} : { userId: owner.userId }),
+        ...(owner.orgId === undefined ? {} : { orgId: owner.orgId }),
+      });
+    }
+  }
+  return keys;
+}
+
+async function baseAccounts(loaded: LoadedConfig, http: HttpClient, runId: string): Promise<TestAccount[]> {
+  const { config } = loaded;
+  switch (config.accounts.method) {
+    case "manual":
+      return listed(config, config.accounts.accounts);
+    case "seed":
+      await runCommand(config.accounts.command, loaded.dir);
+      return listed(config, config.accounts.accounts);
+    case "signup":
+      return signupAccounts(loaded, http, runId);
+    case "helper":
+      throw new AccountsError(
+        'accounts.method "helper" needs a framework helper, which arrives in a later version. Use signup, seed or manual for now',
+      );
+  }
+}
+
+/**
+ * Create (or look up) the test accounts: two per role, plus one per role in
+ * the second organisation when tenants is set, plus a key for each account
+ * that owns one. Doesn't sign them in.
+ */
+export async function prepareAccounts(loaded: LoadedConfig, http: HttpClient, runId = newRunId()): Promise<TestAccount[]> {
+  const accounts = await baseAccounts(loaded, http, runId);
+  return [...accounts, ...(await makeKeys(loaded, http, accounts))];
+}
+
+/** The headers for an API key role's account: the key in its header, no login. */
+function keyHeaders(config: Config, account: TestAccount): Record<string, string> | undefined {
+  const key = config.api_keys[account.role];
+  if (!key) return undefined;
+  if (!account.token) throw new SignInError(`${account.label} has no key`);
+  return { [key.header]: key.scheme ? `${key.scheme} ${account.token}` : account.token };
+}
+
+/** Sign every account in. Collects every failure instead of stopping at the first. */
+export async function signInAll(
+  loaded: LoadedConfig,
+  http: HttpClient,
+  accounts: TestAccount[],
+): Promise<{ sessions: Session[]; failures: Array<{ account: TestAccount; reason: string }> }> {
+  const sessions: Session[] = [];
+  const failures: Array<{ account: TestAccount; reason: string }> = [];
+  for (const account of accounts) {
+    try {
+      const headers =
+        keyHeaders(loaded.config, account) ?? (await signIn(http, loaded.config.app.url, loaded.config.auth, account));
+      sessions.push({ ...account, headers });
+    } catch (err) {
+      if (!(err instanceof SignInError)) throw err;
+      failures.push({ account, reason: err.message });
+    }
+  }
+  return { sessions, failures };
+}
+
+/** Does preparing these accounts write to the app's database? */
+export function accountsWrite(config: Config): boolean {
+  return config.accounts.method === "signup" || config.accounts.method === "seed";
+}

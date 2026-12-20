@@ -2,6 +2,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { parse } from "yaml";
+import { AccountsError, accountsWrite, prepareAccounts, runCommand, signInAll } from "../auth/accounts.js";
+import { ensureTestDatabaseConfirmed, NotConfirmedError, type ConfirmOptions } from "../config/confirm.js";
 import { ConfigError, loadConfig, type LoadedConfig } from "../config/load.js";
 import { checkLocalAddress } from "../config/safety.js";
 import { HttpClient, joinUrl, type FetchLike } from "../http.js";
@@ -18,6 +20,8 @@ export interface DoctorOptions {
   cwd?: string;
   env?: NodeJS.ProcessEnv;
   fetchImpl?: FetchLike;
+  /** How to ask "is this a test database?" before creating accounts. */
+  confirm?: ConfirmOptions;
 }
 
 export interface DoctorResult {
@@ -74,11 +78,77 @@ function checkHar(loaded: LoadedConfig, source: string): Check {
   }
 }
 
-/** Checks that need a valid, local config. Later sections add more. */
-export type ExtraCheck = (loaded: LoadedConfig, http: HttpClient) => Promise<Check[]>;
-const extraChecks: ExtraCheck[] = [];
-export function addDoctorCheck(check: ExtraCheck): void {
-  extraChecks.push(check);
+function countByRole(roles: string[]): string {
+  const counts = new Map<string, number>();
+  for (const r of roles) counts.set(r, (counts.get(r) ?? 0) + 1);
+  return [...counts].map(([role, n]) => `${role} ×${n}`).join(", ");
+}
+
+async function checkAccounts(loaded: LoadedConfig, http: HttpClient, confirm: ConfirmOptions): Promise<Check[]> {
+  const { config } = loaded;
+  const method = config.accounts.method;
+
+  if (accountsWrite(config)) {
+    try {
+      await ensureTestDatabaseConfirmed(loaded.dir, config.app.url, confirm);
+    } catch (err) {
+      if (!(err instanceof NotConfirmedError)) throw err;
+      return [{ name: "Test database confirmed", ok: false, detail: err.message }];
+    }
+  }
+
+  const checks: Check[] = [];
+  let made: { accounts: number; orgs: number } | undefined;
+  try {
+    let accounts;
+    try {
+      accounts = await prepareAccounts(loaded, http);
+    } catch (err) {
+      if (!(err instanceof AccountsError)) throw err;
+      checks.push({ name: "Test accounts are ready", ok: false, detail: err.message, fix: `Check the accounts section (method: ${method})` });
+      return checks;
+    }
+    if (method === "signup") {
+      made = { accounts: accounts.filter((a) => !a.keyOf).length, orgs: config.tenants?.create ? 2 : 0 };
+    }
+
+    const { sessions, failures } = await signInAll(loaded, http, accounts);
+    const total = accounts.length;
+    checks.push(
+      failures.length === 0
+        ? {
+            name: "Every account can sign in",
+            ok: true,
+            detail: `${sessions.length} of ${total} signed in (${countByRole(sessions.map((s) => s.role))}), accounts by ${method}`,
+          }
+        : {
+            name: "Every account can sign in",
+            ok: false,
+            detail: `${sessions.length} of ${total} signed in`,
+            fix: failures.map((f) => `${f.account.label}${f.account.email ? ` (${f.account.email})` : ""}: ${f.reason}`).join("; "),
+          },
+    );
+    return checks;
+  } finally {
+    if (accountsWrite(config)) checks.push(await cleanUpAfterCheck(loaded, made));
+  }
+}
+
+/** doctor's account check writes to the app: undo it with reset, or say what was left. */
+async function cleanUpAfterCheck(loaded: LoadedConfig, made: { accounts: number; orgs: number } | undefined): Promise<Check> {
+  const { config } = loaded;
+  if (config.reset) {
+    try {
+      await runCommand(config.reset, loaded.dir);
+      return { name: "Test accounts removed", ok: true, detail: `ran reset: ${config.reset}` };
+    } catch (err) {
+      return { name: "Test accounts removed", ok: false, detail: (err as Error).message, fix: "Check the reset command" };
+    }
+  }
+  const left = made
+    ? [`${made.accounts} test accounts`, ...(made.orgs ? [`${made.orgs} test organisations`] : [])].join(" and ")
+    : "the accounts the seed command made";
+  return { name: "Test accounts removed", ok: true, detail: `left ${left} in the app. Set reset in sentinly.yml to have them removed` };
 }
 
 export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResult> {
@@ -142,7 +212,8 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
     });
   }
 
-  for (const extraCheck of extraChecks) checks.push(...(await extraCheck(loaded, http)));
+  // 5. Two accounts per role exist and can sign in.
+  checks.push(...(await checkAccounts(loaded, http, options.confirm ?? {})));
   return done();
 }
 

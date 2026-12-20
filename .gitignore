@@ -16,6 +16,7 @@ venv/
 sentinly/report.html
 sentinly/runs/
 sentinly/sentinly.lock.new
+e2e/*/sentinly/
 
 # Secrets
 .env

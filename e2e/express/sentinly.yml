@@ -1,0 +1,62 @@
+# Hand-written config for the Express demo, used by e2e/demo-checks.mjs.
+# Section 12's init will write most of this, with blanks for the rest.
+version: 1
+app:
+  url: http://127.0.0.1:3000
+  ready: /health
+actions:
+  extra:
+    - GET /api/bookings
+    - GET /api/me
+    - GET /api/reports/summary
+    - GET /api/search?q=x
+    - GET /api/bookings/{id}/invoice
+    - GET /api/bookings/{id}/summary
+    - PUT /api/bookings/{id}
+    - "GET /api/bookings/{bookingId}/comments/{id}"
+    - "DELETE /api/bookings/{bookingId}/comments/{id}"
+    - GET /admin
+resources:
+  bookings:
+    create: POST /api/bookings
+    body: { date: "2027-01-10", seats: 2, note: "{marker}" }
+    routes:
+      - GET /api/bookings/{id}
+      - PATCH /api/bookings/{id}
+      - DELETE /api/bookings/{id}
+    update_body: { seats: 3 }
+    destructive:
+      - POST /api/bookings/{id}/cancel
+  comments:
+    parent: bookings
+    create: "POST /api/bookings/{booking_id}/comments"
+    body: { text: "{marker}" }
+auth:
+  type: cookie
+  login: POST /api/login
+  body: { email: "{email}", password: "{password}" }
+accounts:
+  method: signup
+  signup: POST /api/signup
+  signup_body: { email: "{email}", password: "{password}" }
+  signup_role: customer
+  set_role: PATCH /api/admin/users/{user_id}
+  set_role_body: { role: "{role}" }
+  role_bodies:
+    pro_customer: { role: customer, plan: pro }
+  admin: { email: "${DEMO_ADMIN_EMAIL}", password: "${DEMO_ADMIN_PASSWORD}" }
+roles: [customer, pro_customer, staff, admin, readonly_key]
+can_access_others: [staff, admin]
+api_keys:
+  readonly_key:
+    of: customer
+    create: POST /api/keys
+    body: { scope: read }
+public:
+  - GET /api/bookings/{id}/public
+only:
+  GET /api/reports/summary: [pro_customer, admin]
+  GET /api/admin/stats: [admin]
+  GET /admin: [admin]
+  PATCH /api/bookings/{id}: [customer, pro_customer, staff, admin]
+reset: cd ../../demos/express && npm run --silent reset
