@@ -9,6 +9,8 @@ import type { LoadedConfig } from "../config/load.js";
 import { assertLocalAddress } from "../config/safety.js";
 import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
+import { signIn } from "../auth/signin.js";
+import { dropLeftJournal, Journal, readLeftJournal, type JournalData } from "./journal.js";
 import { classify, fieldsOf, findLeaks, type Marked, type Try, type TryRequest } from "./results.js";
 
 export const ANONYMOUS = "anonymous";
@@ -17,6 +19,14 @@ const SIGNED_OUT = "signed out";
 const SEEN_LIMIT = 5;
 
 export class RunError extends Error {}
+
+/** Thrown inside a run when Ctrl+C asked it to stop. */
+class RunStopped extends Error {}
+
+/** Set by Ctrl+C; checked before every request. */
+export interface StopFlag {
+  requested: boolean;
+}
 
 export interface RunOptions {
   confirm?: ConfirmOptions;
@@ -105,6 +115,7 @@ class MainPass {
   /** Ids seen in answers, per resource, with who saw them first. */
   private readonly seen = new Map<string, Map<string, string>>();
   private readonly ownerStatus = new Map<string, number | undefined>();
+  private cleaning = false;
 
   constructor(
     private readonly loaded: LoadedConfig,
@@ -113,6 +124,8 @@ class MainPass {
     sessions: Session[],
     private readonly actions: FoundAction[],
     private readonly log: (line: string) => void,
+    private readonly stop: StopFlag = { requested: false },
+    private readonly journal?: Journal,
   ) {
     this.config = loaded.config;
     this.accounts = sessions;
@@ -175,6 +188,7 @@ class MainPass {
     }
     const ref: RecordRef = { resource, id, owner: owner.label, parentIds, copy };
     this.records.push(ref);
+    this.note(ref);
     if (!copy) this.main.set(`${resource}|${owner.label}`, ref);
     return ref;
   }
@@ -191,6 +205,7 @@ class MainPass {
   // ---------- requests ----------
 
   private async send(caller: Caller, method: string, path: string, body?: unknown): Promise<HttpResponse | undefined> {
+    if (this.stop.requested && !this.cleaning) throw new RunStopped();
     try {
       return await this.http.request(method, joinUrl(this.config.app.url, path), {
         headers: caller?.headers ?? {},
@@ -421,7 +436,11 @@ class MainPass {
       const answer = await this.attempt(action, caller, parentIds.length && caller ? "own" : "none", undefined, { method: action.method, path, body });
       // Keep what it made, so it can be cleaned up.
       const id = answer && answer.status >= 200 && answer.status <= 299 ? readField(answer.json, res.id_field) : undefined;
-      if (scalar(id)) this.records.push({ resource: action.resource!, id, owner: labelOf(caller), parentIds, copy: true });
+      if (scalar(id)) {
+        const ref: RecordRef = { resource: action.resource!, id, owner: labelOf(caller), parentIds, copy: true };
+        this.records.push(ref);
+        this.note(ref);
+      }
     }
   }
 
@@ -511,16 +530,48 @@ class MainPass {
 
   // ---------- clean-up ----------
 
-  async cleanUp(): Promise<string[]> {
-    const leftovers: string[] = [];
-    const deleters = new Map<string, FoundAction>();
-    for (const a of this.actions) {
-      if (a.kind === "record" && a.method === "DELETE" && a.resource && !deleters.has(a.resource)) deleters.set(a.resource, a);
+  private deleters?: Map<string, FoundAction>;
+
+  /** The action that deletes one record of a resource, if the app has one. */
+  private deleterFor(resource: string): FoundAction | undefined {
+    if (!this.deleters) {
+      this.deleters = new Map();
+      for (const a of this.actions) {
+        if (a.kind === "record" && a.method === "DELETE" && a.resource && !this.deleters.has(a.resource)) this.deleters.set(a.resource, a);
+      }
     }
+    return this.deleters.get(resource);
+  }
+
+  /** Write a new record to the journal, with how and as whom to delete it. */
+  private note(ref: RecordRef): void {
+    if (!this.journal) return;
+    const del = this.deleterFor(ref.resource);
+    const owner = this.sessions.get(ref.owner);
+    this.journal.add({
+      resource: ref.resource,
+      id: ref.id,
+      ...(del ? { deletePath: this.recordPath(del, ref) } : {}),
+      ...(owner
+        ? {
+            owner: {
+              label: owner.label,
+              ...(owner.email ? { email: owner.email } : {}),
+              ...(owner.password ? { password: owner.password } : {}),
+              ...(owner.token ? { token: owner.token } : {}),
+            },
+          }
+        : {}),
+    });
+  }
+
+  async cleanUp(): Promise<string[]> {
+    this.cleaning = true;
+    const leftovers: string[] = [];
     // Children before parents, newest first.
     const order = resourceOrder(this.config).reverse();
     for (const resource of order) {
-      const del = deleters.get(resource);
+      const del = this.deleterFor(resource);
       for (const rec of [...this.records].reverse().filter((r) => r.resource === resource)) {
         const owner = this.sessions.get(rec.owner);
         if (!del || !owner) {
@@ -531,6 +582,8 @@ class MainPass {
         // 404: already gone, often because a test deleted it.
         if (!answer || ((answer.status < 200 || answer.status > 299) && answer.status !== 404)) {
           leftovers.push(`${resource} ${rec.id} (delete as ${rec.owner} answered ${answer?.status ?? "nothing"})`);
+        } else {
+          this.journal?.remove(resource, rec.id);
         }
       }
     }
@@ -557,6 +610,45 @@ async function waitReady(config: Config, http: HttpClient, timeoutMs: number): P
 
 const KIND_ORDER = { plain: 0, create: 1, record: 2, unmatched: 3 } as const;
 
+/** Reset if set, otherwise delete what this run made. Returns what's left. */
+async function finishCleanUp(loaded: LoadedConfig, pass: MainPass | undefined, journal: Journal | undefined, log: (line: string) => void): Promise<string[]> {
+  if (loaded.config.reset) {
+    log(`Resetting: ${loaded.config.reset}`);
+    await runCommand(loaded.config.reset, loaded.dir);
+    return [];
+  }
+  const left = pass ? await pass.cleanUp() : [];
+  journal?.close();
+  return left;
+}
+
+/** Delete what an interrupted earlier run noted, as each record's owner. Returns what couldn't be removed. */
+async function cleanUpEarlierRun(loaded: LoadedConfig, http: HttpClient, left: JournalData, log: (line: string) => void): Promise<string[]> {
+  const { config } = loaded;
+  log(`Cleaning up after an earlier run that didn't finish (${left.runId}): ${left.records.length} records`);
+  const out: string[] = [];
+  const signedIn = new Map<string, Record<string, string> | undefined>();
+  for (const rec of [...left.records].reverse()) {
+    const what = `${rec.resource} ${rec.id} from run ${left.runId}`;
+    if (!rec.deletePath || !rec.owner) {
+      out.push(`${what} (${rec.owner ? "no delete action" : "made signed out"})`);
+      continue;
+    }
+    if (!signedIn.has(rec.owner.label)) {
+      signedIn.set(rec.owner.label, await signIn(http, config.app.url, config.auth, rec.owner).catch(() => undefined));
+    }
+    const headers = signedIn.get(rec.owner.label);
+    const answer = headers ? await http.request("DELETE", joinUrl(config.app.url, rec.deletePath), { headers }).catch(() => undefined) : undefined;
+    if (!answer || ((answer.status < 200 || answer.status > 299) && answer.status !== 404)) {
+      out.push(`${what} (delete as ${rec.owner.label} answered ${answer?.status ?? (headers ? "nothing" : "no sign-in")})`);
+    }
+  }
+  const made = [...(left.accounts ? [`${left.accounts} test accounts`] : []), ...(left.orgs ? [`${left.orgs} test organisations`] : [])];
+  if (made.length) out.push(`${made.join(" and ")} from run ${left.runId} (set reset to remove them)`);
+  dropLeftJournal(loaded.dir);
+  return out;
+}
+
 /** Run the main pass from start to finish. */
 export async function runMainPass(loaded: LoadedConfig, http: HttpClient, options: RunOptions = {}): Promise<RunResult> {
   const { config } = loaded;
@@ -578,42 +670,90 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
   const map = await collectActions(loaded, http);
   log(`${map.actions.length} actions to try, ${map.skipped.length} skipped`);
 
-  // 3. Accounts.
-  const accounts = await prepareAccounts(loaded, http, runId);
-  const { sessions, failures } = await signInAll(loaded, http, accounts);
-  if (failures.length) {
-    throw new RunError(`These accounts couldn't sign in: ${failures.map((f) => `${f.account.label}: ${f.reason}`).join("; ")}. Run sentinly doctor`);
+  // Without reset, finish what an interrupted earlier run left, then note
+  // everything this run makes as it goes.
+  const earlier: string[] = [];
+  let journal: Journal | undefined;
+  if (!config.reset) {
+    const left = readLeftJournal(loaded.dir);
+    if (left) earlier.push(...(await cleanUpEarlierRun(loaded, http, left, log)));
+    journal = new Journal(loaded.dir, { runId, startedAt, app: config.app.url, orgs: 0, records: [] });
   }
-  log(`${sessions.length} accounts signed in`);
 
-  // 4. Records, then every action.
-  const pass = new MainPass(loaded, http, runId, sessions, map.actions, log);
-  await pass.createAll();
-  await pass.learnProfiles();
+  const stop: StopFlag = { requested: false };
+  const onSignal = () => {
+    if (stop.requested) process.exit(130);
+    stop.requested = true;
+    log("Stopping: cleaning up what this run made. Press Ctrl+C again to quit at once.");
+  };
+  process.on("SIGINT", onSignal);
+  process.on("SIGTERM", onSignal);
 
-  const ordered = [...map.actions].sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || compareActions(a, b));
-  for (const action of ordered) {
-    if (action.needsBody) {
-      pass.skipped.push({ action: action.key, reason: "no body for this edit (see sentinly doctor)" });
-      continue;
+  let pass: MainPass | undefined;
+  let accounts: TestAccount[] = [];
+  let sessions: Session[] = [];
+  const madeByRun = () => {
+    const made = config.accounts.method === "signup" ? accounts.filter((a) => !a.keyOf).length : 0;
+    const orgs = config.accounts.method === "signup" && config.tenants?.create ? 2 : 0;
+    const parts = [...(made ? [`${made} test accounts`] : []), ...(orgs ? [`${orgs} test organisations`] : [])];
+    return parts.length ? [`${parts.join(" and ")} (set reset to remove them)`] : [];
+  };
+  let leftovers: string[] = [];
+  try {
+    // 3. Accounts.
+    accounts = await prepareAccounts(loaded, http, runId);
+    if (journal && config.accounts.method === "signup") {
+      journal.setMade(accounts.filter((a) => !a.keyOf).length, config.tenants?.create ? 2 : 0);
     }
-    if (action.kind === "plain") await pass.tryPlainAction(action);
-    else if (action.kind === "create") await pass.tryCreateAction(action);
-    else if (action.kind === "record") await pass.tryRecordAction(action);
-    else await pass.tryUnmatchedAction(action);
+    if (stop.requested) throw new RunStopped();
+    const signedIn = await signInAll(loaded, http, accounts);
+    sessions = signedIn.sessions;
+    if (signedIn.failures.length) {
+      throw new RunError(
+        `These accounts couldn't sign in: ${signedIn.failures.map((f) => `${f.account.label}: ${f.reason}`).join("; ")}. Run sentinly doctor`,
+      );
+    }
+    log(`${sessions.length} accounts signed in`);
+
+    // 4. Records, then every action.
+    pass = new MainPass(loaded, http, runId, sessions, map.actions, log, stop, journal);
+    await pass.createAll();
+    await pass.learnProfiles();
+
+    const ordered = [...map.actions].sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || compareActions(a, b));
+    for (const action of ordered) {
+      if (action.needsBody) {
+        pass.skipped.push({ action: action.key, reason: "no body for this edit (see sentinly doctor)" });
+        continue;
+      }
+      // Without reset, a write that isn't aimed at a record Sentinly made can't be undone.
+      if (!config.reset && action.kind === "plain" && action.method !== "GET") {
+        pass.skipped.push({ action: action.key, reason: "a write Sentinly can't undo without reset: set reset to have it tried" });
+        continue;
+      }
+      if (action.kind === "plain") await pass.tryPlainAction(action);
+      else if (action.kind === "create") await pass.tryCreateAction(action);
+      else if (action.kind === "record") await pass.tryRecordAction(action);
+      else await pass.tryUnmatchedAction(action);
+    }
+    await pass.trySeen();
+    log(`${pass.tries.length} tries`);
+  } catch (err) {
+    if (!(err instanceof RunStopped)) {
+      await finishCleanUp(loaded, pass, journal, log).catch(() => []);
+      throw err;
+    }
+    const left = await finishCleanUp(loaded, pass, journal, log);
+    const all = [...left, ...madeByRun()];
+    throw new RunError(`Stopped before the end. ${all.length ? `Still in the app: ${all.join("; ")}` : "Everything this run made was removed."}`);
+  } finally {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
   }
-  await pass.trySeen();
-  log(`${pass.tries.length} tries`);
 
   // 5. Clean up.
-  let leftovers: string[] = [];
-  if (config.reset) {
-    log(`Resetting: ${config.reset}`);
-    await runCommand(config.reset, loaded.dir);
-  } else {
-    leftovers = await pass.cleanUp();
-    if (config.accounts.method === "signup") leftovers.push(`${accounts.filter((a) => !a.keyOf).length} test accounts (set reset to remove them)`);
-  }
+  leftovers = [...earlier, ...(await finishCleanUp(loaded, pass, journal, log))];
+  if (!config.reset) leftovers.push(...madeByRun());
 
   const roleRank = new Map([ANONYMOUS, ...config.roles].map((r, i) => [r, i]));
   const tries = [...pass.tries].sort((a, b) => {

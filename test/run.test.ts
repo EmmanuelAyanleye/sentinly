@@ -1,5 +1,6 @@
-import { existsSync, readFileSync, readdirSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { randomBytes } from "node:crypto";
 import { afterEach, describe, expect, it } from "vitest";
 import { formatMap, runMap } from "../src/commands/map.js";
 import { loadConfig } from "../src/config/load.js";
@@ -174,6 +175,55 @@ describe("the main pass", () => {
     const dir = tempDir({ "sentinly.yml": config("https://example.com") });
     await expect(runMainPass(loadConfig("sentinly.yml", dir, {}), counting, { confirm: { yes: true } })).rejects.toThrow(SafetyError);
     expect(calls).toBe(0);
+  });
+});
+
+describe("without reset", () => {
+  it("skips writes that aren't aimed at its own records, and lists them as not tried", async () => {
+    app = await startFakeBookings();
+    const dir = tempDir({ "sentinly.yml": config(app.url).replace("    - GET /api/me\n", "    - GET /api/me\n    - POST /api/purge\n") });
+    const result = await runMainPass(loadConfig("sentinly.yml", dir, {}), http, { confirm: { yes: true }, runId: "t2" });
+    expect(result.skipped).toContainEqual({ action: "POST /api/purge", reason: "a write Sentinly can't undo without reset: set reset to have it tried" });
+    expect(app.requests.some((r) => r.startsWith("POST /api/purge"))).toBe(false);
+  });
+
+  it("finishes the clean-up an interrupted earlier run left in its journal", async () => {
+    app = await startFakeBookings();
+    const secret = randomBytes(6).toString("hex");
+    app.users.push({ id: 50, email: "left@sentinly.test", password: secret, role: "customer" });
+    app.bookings.push({ id: 777, user_id: 50, note: "from a killed run", status: "active" });
+    const dir = tempDir({ "sentinly.yml": config(app.url) });
+    mkdirSync(join(dir, "sentinly", "runs"), { recursive: true });
+    writeFileSync(
+      join(dir, "sentinly", "runs", "journal.json"),
+      JSON.stringify({
+        runId: "old1",
+        startedAt: "2026-12-20T00:00:00.000Z",
+        app: app.url,
+        accounts: 4,
+        orgs: 0,
+        records: [{ resource: "bookings", id: 777, deletePath: "/api/bookings/777", owner: { label: "customer 1", email: "left@sentinly.test", password: secret } }],
+      }),
+    );
+    const result = await runMainPass(loadConfig("sentinly.yml", dir, {}), http, { confirm: { yes: true }, runId: "t3" });
+    expect(app.bookings.some((b) => b.id === 777)).toBe(false);
+    expect(result.leftovers[0]).toBe("4 test accounts from run old1 (set reset to remove them)");
+    expect(existsSync(join(dir, "sentinly", "runs", "journal.json"))).toBe(false);
+  });
+
+  it("stops on Ctrl+C, removes what it made, and says what's left", async () => {
+    app = await startFakeBookings();
+    const dir = tempDir({ "sentinly.yml": config(app.url) });
+    const log = (line: string) => {
+      if (line.endsWith("accounts signed in")) setImmediate(() => process.emit("SIGINT"));
+    };
+    const loaded = loadConfig("sentinly.yml", dir, {});
+    const stopped = runMainPass(loaded, http, { confirm: { yes: true }, runId: "t4", log });
+    await expect(stopped).rejects.toThrow(/^Stopped before the end\. Still in the app: 4 test accounts/);
+    expect(app.bookings.map((b) => b.id)).toEqual([900]);
+    expect(app.comments).toEqual([]);
+    expect(existsSync(join(dir, "sentinly", "runs", "journal.json"))).toBe(false);
+    expect(process.listenerCount("SIGINT")).toBe(0);
   });
 });
 

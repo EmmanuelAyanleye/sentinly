@@ -2,6 +2,7 @@
 // Needs both demos running (FastAPI on 8000, Express on 3000) and `npm run build`.
 // Usage: node e2e/demo-checks.mjs
 import { spawnSync } from "node:child_process";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -148,6 +149,20 @@ for (const demo of ["fastapi", "express"]) {
   // Nothing Sentinly made is left: reset ran, and the app holds only its seed admin.
   const stats = await adminStats(demo);
   check(demo, "afterwards the database holds only the seed admin", run.leftovers.length === 0 && stats.users === 1 && stats.bookings === 0, JSON.stringify(stats));
+}
+
+// Without reset, writes Sentinly can't undo are never sent, and what it leaves is listed.
+{
+  const dir = join(here, "fastapi");
+  writeFileSync(join(dir, "no-reset.yml"), readFileSync(join(dir, "sentinly.yml"), "utf8").replace(/^reset:.*$/m, ""));
+  const { code, json: run } = sentinly("fastapi", ["map", "--config", "no-reset.yml"]);
+  rmSync(join(dir, "no-reset.yml"));
+  const skipped = new Set((run?.skipped ?? []).map((s) => s.action));
+  const sent = (run?.tries ?? []).filter((t) => t.action === "PATCH /api/me" || t.action === "POST /api/orgs");
+  check("fastapi", "without reset, PATCH /api/me and POST /api/orgs are skipped, not sent", code === 0 && skipped.has("PATCH /api/me") && skipped.has("POST /api/orgs") && sent.length === 0);
+  check("fastapi", "without reset, the leftovers name the accounts and organisations", (run?.leftovers ?? []).includes("9 test accounts and 2 test organisations (set reset to remove them)"), (run?.leftovers ?? []).join("; "));
+  // Put the demo back for whatever runs next.
+  sentinly("fastapi", ["doctor"]);
 }
 
 const width = Math.max(...results.map((r) => `${r.demo}: ${r.name}`.length));
