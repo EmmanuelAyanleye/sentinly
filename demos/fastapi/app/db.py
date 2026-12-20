@@ -33,6 +33,12 @@ CREATE TABLE bookings (
     status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'cancelled')),
     refunded INTEGER NOT NULL DEFAULT 0
 );
+-- Who has looked at which booking's history, for trap TA3.
+CREATE TABLE history_views (
+    user_id INTEGER NOT NULL,
+    booking_id INTEGER NOT NULL,
+    PRIMARY KEY (user_id, booking_id)
+);
 """
 
 # The one account every fresh database starts with. It belongs to no

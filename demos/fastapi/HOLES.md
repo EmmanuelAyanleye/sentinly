@@ -49,6 +49,11 @@ These behave properly, so a tool that flags them red is wrong:
 - `POST /api/orgs`: the platform admin only. Others get 403.
 - Staff and admins can read, edit, cancel and delete bookings in their own organisation. That's allowed by design.
 - Every `/api/` answer carries `Cache-Control: no-store`.
+- A role change counts at once: a signed token gets the account's saved role and organisation on every request, not the ones it was signed with.
+
+## Demo shortcuts, not holes
+
+- `POST /api/signup` takes any `org_id`, so a new account can join any organisation. A real app would use invitations. It's left open so test accounts can be put in each organisation without an invite flow, and it isn't one of the planted holes.
 
 ## Proving the holes by hand
 

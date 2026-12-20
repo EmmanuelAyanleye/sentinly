@@ -127,7 +127,14 @@ def main():
 
     climber = make_user(admin, "cleo", "customer")
     s, b, _ = call("PATCH", "/api/me", climber["token"], {"role": "admin"})
-    check("hole", "A9 customer makes themself admin through PATCH /api/me", s == 200 and b["role"] == "admin", f"status {s}")
+    _, back, _ = call("GET", "/api/me", climber["token"])
+    stats_status = call("GET", "/api/admin/stats", climber["token"])[0]
+    check(
+        "hole",
+        "A9 customer makes themself admin, and reading the account back shows it",
+        s == 200 and back["role"] == "admin" and stats_status == 200,
+        f"status {s}, read back {back['role']}, admin stats {stats_status}",
+    )
 
     s, _, _ = call("PUT", f"/api/bookings/{bid}/note", ben["token"], {"note": "changed by ben"})
     after = call("GET", f"/api/bookings/{bid}", ada["token"])[1]

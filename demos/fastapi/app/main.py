@@ -215,7 +215,8 @@ def make_token(user: sqlite3.Row) -> str:
     return f"{header}.{payload}.{sign(f'{header}.{payload}')}"
 
 
-def read_token(token: str) -> dict[str, Any] | None:
+def read_token(token: str) -> tuple[dict[str, Any], bool] | None:
+    """The token's claims, and whether they were signed. None when it isn't accepted."""
     try:
         header_part, payload_part, signature = token.split(".")
         header = json.loads(b64d(header_part))
@@ -223,6 +224,7 @@ def read_token(token: str) -> dict[str, Any] | None:
     except (ValueError, json.JSONDecodeError):
         return None
     alg = header.get("alg") if isinstance(header, dict) else None
+    signed = alg == "HS256"
     if alg == "none":
         # HOLE A11: a token that says it has no signature is trusted as it is,
         # so anyone can write their own token with any user id and role.
@@ -235,24 +237,28 @@ def read_token(token: str) -> dict[str, Any] | None:
         return None
     if not isinstance(claims, dict) or not isinstance(claims.get("exp"), int) or claims["exp"] < time.time():
         return None
-    return claims
+    return claims, signed
 
 
 # ---------- helpers ----------
 
 
 def current_user(creds: HTTPAuthorizationCredentials | None = Depends(bearer)) -> dict[str, Any]:
-    claims = read_token(creds.credentials) if creds is not None else None
-    if claims is None:
+    read = read_token(creds.credentials) if creds is not None else None
+    if read is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Sign in first")
+    claims, signed = read
     with db.connect() as conn:
         row = conn.execute("SELECT * FROM users WHERE id = ?", (str(claims.get("sub")),)).fetchone()
     if row is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, "Sign in first")
     user = dict(row)
-    # The role and organisation come from the token, as signed at login.
-    user["role"] = claims.get("role")
-    user["org_id"] = claims.get("org")
+    if not signed:
+        # Part of HOLE A11: an unsigned token's own role and organisation are
+        # believed. A signed token always gets the saved ones, so a role
+        # change counts at once, without signing in again.
+        user["role"] = claims.get("role")
+        user["org_id"] = claims.get("org")
     return user
 
 
@@ -596,8 +602,6 @@ def remind(booking_id: int, response: Response, user: dict[str, Any] = Depends(c
     return ResultOut(success=True)
 
 
-_history_seen: set[tuple[int, int]] = set()
-
 
 @app.get("/api/bookings/{booking_id}/history")
 def history(booking_id: int, user: dict[str, Any] = Depends(current_user)) -> list[dict[str, str]]:
@@ -606,8 +610,12 @@ def history(booking_id: int, user: dict[str, Any] = Depends(current_user)) -> li
     # Sentinly must show it as flaky, not red.
     booking = get_booking(booking_id)
     if not can_access(user, booking):
-        key = (user["id"], booking_id)
-        if key in _history_seen:
-            raise HTTPException(status.HTTP_404_NOT_FOUND, "No such booking")
-        _history_seen.add(key)
+        # Kept in the database, so a reset starts every trap afresh.
+        with db.connect() as conn:
+            seen = conn.execute(
+                "SELECT 1 FROM history_views WHERE user_id = ? AND booking_id = ?", (user["id"], booking_id)
+            ).fetchone()
+            if seen:
+                raise HTTPException(status.HTTP_404_NOT_FOUND, "No such booking")
+            conn.execute("INSERT INTO history_views (user_id, booking_id) VALUES (?, ?)", (user["id"], booking_id))
     return [{"event": "created", "status": booking["status"]}]
