@@ -8,12 +8,17 @@ import type { LoadedConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
 import type { Journal } from "./journal.js";
-import { classify, compareRecord, fieldsOf, findLeaks, type Marked, type Try, type TryRequest } from "./results.js";
+import { classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, privateFields, retryAfterMs } from "./answers.js";
+import { compareRecord, fieldsOf, findLeaks, type Marked, type Try, type TryRequest } from "./results.js";
 
 export const ANONYMOUS = "anonymous";
 export const SIGNED_OUT = "signed out";
 /** How many ids seen in answers are tried per resource, at most. */
 export const SEEN_LIMIT = 5;
+/** A 429 is retried up to this many times, waiting as long as it asks (at most 5 s each). */
+const RETRIES_429 = 3;
+/** The most a whole run waits on 429s. After that, a 429 is marked skipped at once. */
+export const WAIT_BUDGET_MS = 60_000;
 
 /** Thrown inside a run when Ctrl+C asked it to stop. */
 export class RunStopped extends Error {}
@@ -190,15 +195,26 @@ export class MainPass {
     headers?: Record<string, string>,
   ): Promise<HttpResponse | undefined> {
     if (this.stop.requested && !this.cleaning) throw new RunStopped();
-    try {
-      return await this.http.request(method, joinUrl(this.config.app.url, path), {
-        headers: { ...(caller?.headers ?? {}), ...headers },
-        ...(body === undefined ? {} : { body }),
-      });
-    } catch {
-      return undefined;
+    for (let tries = 0; ; tries++) {
+      let answer: HttpResponse;
+      try {
+        answer = await this.http.request(method, joinUrl(this.config.app.url, path), {
+          headers: { ...(caller?.headers ?? {}), ...headers },
+          ...(body === undefined ? {} : { body }),
+        });
+      } catch {
+        return undefined;
+      }
+      // Rate limited: wait as asked and try again, within the run's waiting budget.
+      if (answer.status !== 429 || tries >= RETRIES_429 || this.waitBudgetMs <= 0) return answer;
+      const wait = Math.min(retryAfterMs(answer.headers) ?? 1000, 5000, this.waitBudgetMs);
+      this.waitBudgetMs -= wait;
+      await new Promise((r) => setTimeout(r, wait));
     }
   }
+
+  /** What's left of the run's time for waiting on 429s. */
+  protected waitBudgetMs = WAIT_BUDGET_MS;
 
   /** Remember ids and profile values that came back to an account. */
   protected learn(caller: Caller, action: FoundAction, answer: HttpResponse): void {
@@ -264,9 +280,18 @@ export class MainPass {
       entry.reason = "no answer within 10 seconds";
     } else {
       entry.status = answer.status;
-      entry.result = classify(answer.status);
+      entry.result = classifyAnswer(answer, this.config.denied_when);
       entry.fields = fieldsOf(answer.json);
-      entry.leaks = findLeaks(answer.text, this.marked, exclude);
+      entry.leaks = findLeaks(`${answer.text}\n${headersText(answer.headers)}`, this.marked, exclude);
+      if (answer.status === 429) {
+        entry.result = "skipped";
+        entry.reason = "still rate limited (429) after waiting and trying again";
+      }
+      const notes: string[] = [];
+      if (answer.status >= 200 && answer.status < 300 && privateFields(answer.json).length) notes.push("private_field");
+      if (isChatty(answer.status, answer.text)) notes.push("chatty_error");
+      if (caller && !action.public && isCacheable(answer) && !isLoginAnswer(answer)) notes.push("cacheable");
+      if (notes.length) entry.notes = notes;
       this.learn(caller, action, answer);
       this.collectLinks(answer, targetOwner ?? (caller ? this.recordOwner(caller).label : undefined));
     }
@@ -274,6 +299,9 @@ export class MainPass {
     // Sent with a broken token, the app may have taken it as signed out: the record isn't the account's.
     const broken = options.as !== undefined || caller?.role === "broken_token";
     const created = answer ? this.noteCreated(action, broken ? undefined : caller, answer, options.parentIds ?? []) : undefined;
+    if (!this.replays.has(entry)) {
+      this.replays.set(entry, async () => (await this.attempt(action, caller, target, targetOwner, request, ownerStatus, options)).entry);
+    }
     return { answer, entry, ...(created ? { created } : {}) };
   }
 
@@ -291,6 +319,14 @@ export class MainPass {
     this.records.push(ref);
     this.note(ref);
     return ref;
+  }
+
+  /** How to send each try again, for the repeat that tells a real hole from a flaky one. */
+  readonly replays = new WeakMap<Try, () => Promise<Try | undefined>>();
+
+  /** Add a note to a try, once. */
+  protected addNote(entry: Try, note: string): void {
+    entry.notes = [...new Set([...(entry.notes ?? []), note])].sort();
   }
 
   // ---------- file links ----------
@@ -505,6 +541,8 @@ export class MainPass {
     const path = options.path ? options.path(aimed) : this.recordPath(action, aimed);
     const { entry } = await this.attempt(action, caller, target, owner.label, { method: options.method ?? action.method, path, ...(body === undefined ? {} : { body }) }, ownerStatus, options);
     if (fresh) await this.readBack(entry, aimed, before, body);
+    // Sent again, a write needs its own fresh copy too.
+    this.replays.set(entry, () => this.tryOnRecord(action, caller, target, owner, rec, fresh, ownerStatus, options));
     return entry;
   }
 

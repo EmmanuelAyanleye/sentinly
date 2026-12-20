@@ -1,0 +1,132 @@
+// The answer checks that need a request of their own, then the repeat that
+// tells a real hole from a flaky one (build spec, "How a run works").
+import type { FoundAction } from "../actions/collect.js";
+import { readField } from "../auth/template.js";
+import { FullRun } from "./passes.js";
+import type { Try } from "./results.js";
+import { looksLikeHole } from "./suspect.js";
+
+/** Sent as the Origin of a cross-site request. A reserved name, so it's never a real site. */
+export const PROBE_ORIGIN = "https://sentinly-cors-check.invalid";
+const TOTAL_FIELDS = ["total", "count", "total_count", "totalCount"];
+
+function splitQuery(path: string): [string, string] {
+  const q = path.indexOf("?");
+  return q === -1 ? [path, ""] : [path.slice(0, q), path.slice(q)];
+}
+
+/** Replace the record id where it stands as a whole segment of the path. */
+function replaceId(path: string, id: string | number, by: string): string {
+  const [bare, query] = splitQuery(path);
+  const segs = bare.split("/");
+  const at = segs.lastIndexOf(encodeURIComponent(String(id)));
+  if (at === -1) return path;
+  segs[at] = by;
+  return segs.join("/") + query;
+}
+
+export class CheckedRun extends FullRun {
+  private byKey(): Map<string, FoundAction> {
+    return new Map(this.actions.map((a) => [a.key, a]));
+  }
+
+  private mainTries(pred: (t: Try) => boolean): Try[] {
+    return this.tries.filter((t) => t.pass === "main" && pred(t));
+  }
+
+  /** CORS: each read sent again from another website. Any origin let in with the user's credentials is a hole. */
+  async corsCheck(): Promise<void> {
+    const done = new Set<string>();
+    for (const t of this.mainTries((x) => x.result === "allowed" && x.request.method === "GET" && x.caller !== "signed out")) {
+      if (done.has(t.action)) continue;
+      done.add(t.action);
+      const caller = this.sessions.get(t.caller);
+      const answer = await this.send(caller, "GET", t.request.path, undefined, { Origin: PROBE_ORIGIN });
+      if (!answer) continue;
+      const allowed = answer.headers.get("access-control-allow-origin");
+      const withCredentials = answer.headers.get("access-control-allow-credentials") === "true";
+      if ((allowed === PROBE_ORIGIN || allowed === "*") && withCredentials) this.addNote(t, "cors_any_origin");
+    }
+  }
+
+  /** Telling who exists: another account's real record should answer like a made-up one. */
+  async existsCheck(): Promise<void> {
+    const byKey = this.byKey();
+    for (const t of this.mainTries((x) => /^other(:|$)/.test(x.target) && x.result === "denied" && x.request.method === "GET")) {
+      const action = byKey.get(t.action);
+      if (!action || action.kind !== "record" || !t.targetOwner) continue;
+      const rec = this.mainRecord(action.resource!, t.targetOwner);
+      if (!rec) continue;
+      const madeUp = /^\d+$/.test(String(rec.id)) ? "999999999" : "sentinly-made-up-id";
+      const path = replaceId(t.request.path, rec.id, madeUp);
+      if (path === t.request.path) continue;
+      const answer = await this.send(this.sessions.get(t.caller), "GET", path);
+      if (answer && answer.status !== t.status) this.addNote(t, "exists_differs");
+    }
+  }
+
+  /** Totals that count other accounts: does a caller's total go up when someone else adds a record? */
+  async countsCheck(): Promise<void> {
+    const mayCross = new Set(this.config.can_access_others ?? []);
+    for (const action of this.actions) {
+      if (action.kind !== "plain" || action.method !== "GET") continue;
+      // The resource this list shows, by its create path.
+      const resource = Object.entries(this.config.resources).find(([, r]) => {
+        const create = r.create.slice(r.create.indexOf(" ") + 1);
+        return splitQuery(action.path)[0] === create;
+      })?.[0];
+      if (!resource || this.config.resources[resource]?.parent) continue;
+      for (const t of this.mainTries((x) => x.action === action.key && x.result === "allowed" && x.caller !== "signed out" && !mayCross.has(x.role))) {
+        const caller = this.sessions.get(t.caller);
+        const other = caller ? this.targetsFor(caller).find((x) => x.target === "other")?.owner : undefined;
+        if (!caller || !other) continue;
+        const total = async () => {
+          const answer = await this.send(caller, "GET", t.request.path);
+          for (const f of TOTAL_FIELDS) {
+            const v = readField(answer?.json, f);
+            if (typeof v === "number") return v;
+          }
+          return undefined;
+        };
+        const before = await total();
+        if (before === undefined) continue;
+        await this.createRecord(resource, this.sessions.get(other.label)!, true);
+        const after = await total();
+        if (after !== undefined && after > before) this.addNote(t, "counts_others");
+      }
+    }
+  }
+
+  /** Guessable ids: records made one after another got ids that count up. */
+  guessableCheck(): void {
+    for (const resource of Object.keys(this.config.resources)) {
+      const ids = this.records.filter((r) => r.resource === resource && !r.copy).map((r) => Number(r.id));
+      if (ids.length < 2 || ids.some((n) => !Number.isInteger(n))) continue;
+      const span = Math.max(...ids) - Math.min(...ids);
+      if (span > ids.length * 3) continue;
+      for (const t of this.mainTries((x) => this.actions.some((a) => a.key === x.action && a.kind === "create" && a.resource === resource))) {
+        this.addNote(t, "guessable_ids");
+      }
+    }
+  }
+
+  /** Every try that looks like a hole runs once more. One that doesn't happen again is flaky. */
+  async repeatPass(): Promise<void> {
+    const byKey = this.byKey();
+    const suspects = this.tries.filter((t) => t.pass !== "extra_fields" && looksLikeHole(t, this.config, byKey.get(t.action)));
+    for (const t of suspects) {
+      const replay = this.replays.get(t);
+      if (!replay) continue;
+      const before = this.tries.length;
+      const again = await replay();
+      // The second try is only for comparing: it isn't kept.
+      this.tries.splice(before);
+      if (!again) continue;
+      const same =
+        again.result === t.result &&
+        again.leaks.length > 0 === t.leaks.length > 0 &&
+        (again.stuck ?? []).join() === (t.stuck ?? []).join();
+      if (!same) t.flaky = true;
+    }
+  }
+}

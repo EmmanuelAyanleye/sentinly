@@ -46,6 +46,8 @@ export async function startFakeBookings(): Promise<FakeBookings> {
   const bookings: Booking[] = [{ id: 900, user_id: 1, note: "seeded", status: "active" }];
   const comments: Comment[] = [];
   const tokens = new Map<string, number>();
+  const remindersSeen = new Set<number>();
+  const historySeen = new Set<string>();
   const requests: string[] = [];
   let next = 1;
 
@@ -117,6 +119,31 @@ export async function startFakeBookings(): Promise<FakeBookings> {
       const b = { id: next++, user_id: me.id, note: String(body.note ?? ""), status: "active" };
       bookings.push(b);
       return sendJson(res, 201, b);
+    }
+    if ((m = /^\/api\/bookings\/(\d+)\/(remind|refund|history|peek)$/.exec(path))) {
+      const b = bookings.find((x) => x.id === Number(m![1]));
+      if (!b) return sendJson(res, 404, {});
+      const mine = canSee(b);
+      if (m[2] === "remind") {
+        // Correct, but rate limited: each user's first reminder gets a 429.
+        if (!remindersSeen.has(me.id)) {
+          remindersSeen.add(me.id);
+          return sendJson(res, 429, { error: "slow down" }, { "Retry-After": "0" });
+        }
+        return mine ? sendJson(res, 200, { sent: true }) : sendJson(res, 404, {});
+      }
+      // Correct: a refusal answered as 200.
+      if (m[2] === "refund") return sendJson(res, 200, mine ? { success: true } : { success: false });
+      if (m[2] === "history") {
+        // Flaky: a stranger's first look gets through, the next doesn't.
+        const key = `${me.id}:${b.id}`;
+        if (!mine && historySeen.has(key)) return sendJson(res, 404, {});
+        historySeen.add(key);
+        return sendJson(res, 200, [{ status: b.status }]);
+      }
+      // HOLE: a refused peek still carries the note in a header.
+      res.setHeader("X-Note", encodeURIComponent(b.note));
+      return mine ? sendJson(res, 200, { id: b.id }) : sendJson(res, 404, {});
     }
     if ((m = /^\/api\/bookings\/(\d+)\/note$/.exec(path)) && method === "PUT") {
       const b = bookings.find((x) => x.id === Number(m![1]));

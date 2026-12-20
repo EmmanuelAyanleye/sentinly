@@ -194,6 +194,59 @@ for (const demo of ["fastapi", "express"]) {
   check(demo, "the whole run, extra passes included, takes under 5 minutes", Date.parse(run.finishedAt) - Date.parse(run.startedAt) < 300_000, `${Math.round((Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / 1000)} s`);
 }
 
+// ---- section 8: answer checks, refusals the app signals its own way, 429s and repeats ----
+const has = (t, note) => (t.notes ?? []).includes(note);
+const ANSWER_HOLES = {
+  fastapi: [
+    ["A13", "private field: the account's own answer has its password hash", (t) => t.pass === "main" && t.action === "GET /api/me" && t.role === "customer" && has(t, "private_field")],
+    ["A14", "chatty error: a stack trace comes back", (t) => has(t, "chatty_error") && t.status === 500],
+    ["A15", "CORS: any website is let in with the user's credentials", (t) => t.pass === "main" && has(t, "cors_any_origin")],
+    ["A16", "telling who exists: someone else's booking answers differently from a made-up one", (t) => t.pass === "main" && t.action === "GET /api/bookings/{booking_id}/status" && t.role === "customer" && t.target === "other" && has(t, "exists_differs")],
+    ["guessable ids", "booking ids count up", (t) => t.action === "POST /api/bookings" && has(t, "guessable_ids")],
+  ],
+  express: [
+    ["B14", "a refused summary carries another account's note in a header", (t) => t.pass === "main" && t.action === "GET /api/bookings/{id}/summary" && t.role === "customer" && t.target === "other" && t.result === "denied" && t.leaks.includes("customer 2")],
+    ["B15", "a private answer shared caches may keep", (t) => t.pass === "main" && t.action === "GET /api/me" && t.role === "customer" && has(t, "cacheable")],
+    ["B7", "the booking total counts other accounts", (t) => t.pass === "main" && t.action === "GET /api/bookings" && t.role === "customer" && has(t, "counts_others")],
+  ],
+};
+const TRAPS = {
+  fastapi: [
+    ["TA1", "a 200 with success false is counted as denied, and nothing changed", (run) => {
+      const ts = run.tries.filter((t) => t.pass === "main" && t.action === "POST /api/bookings/{booking_id}/refund" && t.role === "customer" && t.target !== "own");
+      return ts.length > 0 && ts.every((t) => t.status === 200 && t.result === "denied" && t.readBack === "unchanged");
+    }],
+    ["TA2", "a 429 is never counted as denied, and no try was left rate limited", (run) => {
+      const ts = run.tries.filter((t) => t.action === "POST /api/bookings/{booking_id}/remind");
+      return ts.length > 0 && !ts.some((t) => t.status === 429 && t.result === "denied") && !ts.some((t) => t.status === 429 && t.result !== "skipped");
+    }],
+    ["TA3", "a stranger's first look at history is flaky, not a plain hole", (run) => {
+      const ts = run.tries.filter((t) => t.pass === "main" && t.action === "GET /api/bookings/{booking_id}/history" && t.role === "customer" && t.target === "other");
+      return ts.length > 0 && ts.every((t) => t.result === "allowed" && t.flaky === true);
+    }],
+  ],
+  express: [
+    ["TB1", "the public booking page is open to everyone and nothing else is flagged on it", (run) => {
+      const ts = run.tries.filter((t) => t.pass === "main" && t.action === "GET /api/bookings/{id}/public");
+      return ts.length > 0 && ts.every((t) => t.result === "allowed" && !t.flaky && t.leaks.length === 0);
+    }],
+    ["TB2", "a redirect to the login page counts as denied, and the admin gets in", (run) => {
+      const ts = run.tries.filter((t) => t.pass === "main" && t.action === "GET /admin");
+      return ts.length > 0 && ts.every((t) => (t.role === "admin" ? t.result === "allowed" : t.status === 302 && t.result === "denied"));
+    }],
+  ],
+};
+for (const demo of ["fastapi", "express"]) {
+  const run = mapRuns[demo];
+  if (!run) continue;
+  for (const [id, name, pred] of ANSWER_HOLES[demo]) check(demo, `${id} ${name}`, run.tries.some(pred));
+  for (const [id, name, pred] of TRAPS[demo]) check(demo, `${id} ${name}`, pred(run));
+  const flaky = run.tries.filter((t) => t.flaky && !t.action.endsWith("/history"));
+  check(demo, "nothing but TA3 is flaky", flaky.length === 0, flaky.map((t) => `${t.pass} ${t.action} ${t.role}>${t.target}`).slice(0, 3).join("; "));
+}
+check("fastapi", "control: every other answer says no-store, so nothing is marked cacheable", !mapRuns.fastapi?.tries.some((t) => has(t, "cacheable")));
+check("express", "control: Express errors say nothing more than they should", !mapRuns.express?.tries.some((t) => has(t, "chatty_error")));
+
 // Without reset, writes Sentinly can't undo are never sent, and what it leaves is listed.
 {
   const dir = join(here, "fastapi");
