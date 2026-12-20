@@ -63,6 +63,27 @@ describe("OpenAPI", () => {
   });
 });
 
+describe("OpenAPI size limits", () => {
+  it("stays small and quick when each schema points twice at the next, 40 deep", () => {
+    const schemas: Record<string, unknown> = {};
+    for (let i = 0; i < 40; i++) {
+      const next = { $ref: `#/components/schemas/S${i + 1}` };
+      schemas[`S${i}`] = { type: "object", properties: { a: next, b: next } };
+    }
+    schemas.S40 = { type: "string" };
+    const doc = {
+      openapi: "3.0.0",
+      paths: { "/api/x": { post: { requestBody: { content: { "application/json": { schema: { $ref: "#/components/schemas/S0" } } } } } } },
+      components: { schemas },
+    };
+    const started = Date.now();
+    const [action] = actionsFromOpenApi(doc as never);
+    expect(Date.now() - started).toBeLessThan(1000);
+    expect(JSON.stringify(action?.bodySchema).length).toBeLessThan(200_000);
+    expect(action?.bodySchema?.properties?.a?.type).toBe("object");
+  });
+});
+
 describe("browser recordings", () => {
   it.each([
     ["42", true],

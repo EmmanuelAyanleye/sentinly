@@ -55,22 +55,42 @@ function follow(doc: OpenApiDoc, ref: string): unknown {
 }
 
 /** Replace $refs inside a schema with what they point to. Stops at cycles. */
-export function resolveSchema(doc: OpenApiDoc, schema: Schema | undefined, seen = new Set<string>()): Schema | undefined {
+/** How deep a body schema is followed, and how many parts it may have in all. Beyond either, a part is left as {}. */
+export const SCHEMA_LIMITS = { depth: 8, parts: 2000 };
+
+/**
+ * Resolve $refs in a body schema, cutting loops. A schema that refers to the
+ * same part many times can grow without looping (each level pointing twice at
+ * the next doubles it), so depth and total size are capped too.
+ */
+export function resolveSchema(doc: OpenApiDoc, schema: Schema | undefined): Schema | undefined {
+  const budget = { parts: SCHEMA_LIMITS.parts };
+  return resolveWithin(doc, schema, new Set<string>(), 0, budget);
+}
+
+function resolveWithin(
+  doc: OpenApiDoc,
+  schema: Schema | undefined,
+  seen: Set<string>,
+  depth: number,
+  budget: { parts: number },
+): Schema | undefined {
   if (!schema || typeof schema !== "object") return schema;
+  if (depth > SCHEMA_LIMITS.depth || budget.parts <= 0) return {};
+  budget.parts--;
   if (schema.$ref) {
     if (seen.has(schema.$ref)) return {};
     const target = follow(doc, schema.$ref) as Schema | undefined;
-    return resolveSchema(doc, target, new Set([...seen, schema.$ref]));
+    return resolveWithin(doc, target, new Set([...seen, schema.$ref]), depth, budget);
   }
   const out: Schema = { ...schema };
+  const inner = (s: Schema | undefined) => resolveWithin(doc, s, seen, depth + 1, budget);
   if (schema.properties) {
-    out.properties = Object.fromEntries(
-      Object.entries(schema.properties).map(([k, v]) => [k, resolveSchema(doc, v, seen) ?? {}]),
-    );
+    out.properties = Object.fromEntries(Object.entries(schema.properties).map(([k, v]) => [k, inner(v) ?? {}]));
   }
-  if (schema.items) out.items = resolveSchema(doc, schema.items, seen);
+  if (schema.items) out.items = inner(schema.items);
   for (const key of ["anyOf", "oneOf", "allOf"] as const) {
-    if (schema[key]) out[key] = schema[key]!.map((s) => resolveSchema(doc, s, seen) ?? {});
+    if (schema[key]) out[key] = schema[key]!.map((s) => inner(s) ?? {});
   }
   return out;
 }

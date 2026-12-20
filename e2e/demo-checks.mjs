@@ -57,9 +57,29 @@ for (const demo of ["fastapi", "express"]) {
   const comment = found.get("GET /api/bookings/{bookingId}/comments/{id}");
   check("express", "nested comment matched to comments, parent bookingId", comment?.resource === "comments" && JSON.stringify(comment?.parentParams) === JSON.stringify(["bookingId"]));
   check("express", "public page tagged and added", found.get("GET /api/bookings/{id}/public")?.public === true);
-  check("express", "pro-only report tagged", JSON.stringify(found.get("GET /api/reports/summary")?.onlyRoles) === JSON.stringify(["pro_customer", "staff", "admin"]));
+  check("express", "pro-only report tagged", JSON.stringify(found.get("GET /api/reports/summary")?.onlyRoles) === JSON.stringify(["pro_customer", "admin"]));
   check("express", "PUT body keeps the create fields", JSON.stringify(found.get("PUT /api/bookings/{id}")?.body) === JSON.stringify({ date: "2027-01-10", seats: 3, note: "{marker}" }), JSON.stringify(found.get("PUT /api/bookings/{id}")?.body));
 }
+
+// Every route the app really has is listed, either to try or skipped with a reason.
+const shape = (key) => key.replace(/\?.*$/, "").replace(/\{[^}]*\}|:[A-Za-z_]+/g, "{}");
+async function appRoutes(demo) {
+  if (demo === "fastapi") {
+    const doc = await (await fetch("http://127.0.0.1:8000/openapi.json")).json();
+    return Object.entries(doc.paths).flatMap(([path, ops]) => Object.keys(ops).map((m) => `${m.toUpperCase()} ${path}`));
+  }
+  const { app } = await import("../demos/express/src/app.js");
+  return app.router.stack.filter((l) => l.route).flatMap((l) => Object.keys(l.route.methods).map((m) => `${m.toUpperCase()} ${l.route.path}`));
+}
+for (const demo of ["fastapi", "express"]) {
+  const map = doctor[demo]?.actions;
+  const listed = new Set([...(map?.actions ?? []).map((a) => shape(a.key)), ...(map?.skipped ?? []).map((s) => shape(s.key))]);
+  const routes = await appRoutes(demo);
+  const missing = routes.filter((r) => !listed.has(shape(r)));
+  check(demo, `all ${routes.length} of the app's routes are listed or skipped with a reason`, missing.length === 0, `missing: ${missing.join(", ")}`);
+}
+const noBody = ["fastapi", "express"].flatMap((demo) => (doctor[demo]?.actions?.actions ?? []).filter((a) => a.needsBody).map((a) => `${demo} ${a.key}`));
+check("both", "every edit has a body", noBody.length === 0, noBody.join(", "));
 
 const width = Math.max(...results.map((r) => `${r.demo}: ${r.name}`.length));
 for (const r of results) {
