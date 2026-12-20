@@ -45,3 +45,24 @@ jobs:
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8000/health && exit 0; sleep 1; done
           cat uvicorn.log; exit 1
       - run: python scripts/check_holes.py http://127.0.0.1:8000
+
+  demo-express:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: demos/express
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: demos/express/package-lock.json
+      - run: npm ci
+      - run: npm run reset
+      - name: Start the demo app
+        run: |
+          npm start > server.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:3000/health && exit 0; sleep 1; done
+          cat server.log; exit 1
+      - run: npm run check-holes -- http://127.0.0.1:3000
