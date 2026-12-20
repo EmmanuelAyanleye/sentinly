@@ -25,6 +25,12 @@ export interface FoundAction extends Action {
   resourceGuessed?: boolean;
   /** The placeholder that holds the record id. */
   idParam?: string;
+  /** Placeholders that hold the ids of the record's parents, outermost first, like post_id for a comment. */
+  parentParams?: string[];
+  /** Listed under public: meant for anyone, so never flagged. */
+  public?: boolean;
+  /** Listed under only: the roles allowed to use it. */
+  onlyRoles?: string[];
   body?: unknown;
   bodyFrom?: BodySource;
   /** A write with no body Sentinly can trust. It can't be tried until the config gives one. */
@@ -44,6 +50,8 @@ function configActions(config: Config): Action[] {
   const listed = [
     ...config.actions.extra,
     ...Object.values(config.resources).flatMap((r) => [r.create, ...r.routes, ...r.destructive]),
+    ...config.public,
+    ...Object.keys(config.only),
   ];
   return listed.map((text) => {
     const { method, path } = splitAction(text);
@@ -87,28 +95,64 @@ function parts(text: string): [string, string] {
   return [method, path];
 }
 
-function classify(action: Action, config: Config): Pick<FoundAction, "kind" | "resource" | "resourceGuessed" | "idParam"> {
+type Classified = Pick<FoundAction, "kind" | "resource" | "resourceGuessed" | "idParam" | "parentParams">;
+
+/** The path with every placeholder written as {}, so different spellings compare equal. */
+function pathShape(path: string): string {
+  return path.replace(/\{[^}]*\}/g, "{}").replace(/\/+$/, "");
+}
+
+function classify(action: Action, config: Config): Classified {
   const shape = shapeOf(action.method, action.path);
   const entries = Object.entries(config.resources);
 
   for (const [name, r] of entries) {
-    if (shape === shapeOf(...parts(r.create))) return { kind: "create", resource: name };
+    if (shape === shapeOf(...parts(r.create))) {
+      // A child's create path carries its parents' ids, like /api/posts/{post_id}/comments.
+      return action.params.length > 0
+        ? { kind: "create", resource: name, parentParams: action.params }
+        : { kind: "create", resource: name };
+    }
   }
   if (action.params.length === 0) return { kind: "plain" };
 
   const idParam = action.params.at(-1)!;
+  const record = (resource: string, guessed: boolean): Classified => ({
+    kind: "record",
+    resource,
+    idParam,
+    ...(guessed ? { resourceGuessed: true } : {}),
+    ...(action.params.length > 1 ? { parentParams: action.params.slice(0, -1) } : {}),
+  });
+
   for (const [name, r] of entries) {
     const listed = [...r.routes, ...r.destructive].map((t) => shapeOf(...parts(t)));
-    if (listed.includes(shape)) return { kind: "record", resource: name, idParam };
+    if (listed.includes(shape)) return record(name, false);
   }
-  // First guess: the action sits right under a resource's create path, like /api/bookings/{id}/cancel.
+  // First guess: the action sits right under a resource's create path, like
+  // /api/bookings/{id}/cancel or /api/posts/{post_id}/comments/{id}. The
+  // longest create path wins, so a comment route isn't taken for a post's.
+  const actionShape = pathShape(action.path);
+  let best: { name: string; length: number } | undefined;
   for (const [name, r] of entries) {
-    const base = splitAction(r.create).path.replace(/\/+$/, "");
-    if (action.path.startsWith(`${base}/{`) && action.path.indexOf("{", base.length + 2) === -1) {
-      return { kind: "record", resource: name, resourceGuessed: true, idParam };
-    }
+    const base = pathShape(splitAction(r.create).path);
+    if (!actionShape.startsWith(`${base}/{}`)) continue;
+    if (actionShape.indexOf("{}", base.length + 3) !== -1) continue;
+    if (!best || base.length > best.length) best = { name, length: base.length };
   }
+  if (best) return record(best.name, true);
   return { kind: "unmatched", idParam };
+}
+
+/** Tag actions listed under public and only. */
+function settingsFor(action: Action, config: Config): Pick<FoundAction, "public" | "onlyRoles"> {
+  const shape = shapeOf(action.method, action.path);
+  const out: Pick<FoundAction, "public" | "onlyRoles"> = {};
+  if (config.public.some((t) => shapeOf(...parts(t)) === shape)) out.public = true;
+  for (const [text, roles] of Object.entries(config.only)) {
+    if (shapeOf(...parts(text)) === shape) out.onlyRoles = roles;
+  }
+  return out;
 }
 
 function bodyFor(action: FoundAction, config: Config): Pick<FoundAction, "body" | "bodyFrom" | "needsBody"> {
@@ -145,7 +189,7 @@ export async function collectActions(loaded: LoadedConfig, http: HttpClient): Pr
       skipped.push({ key: action.key, reason });
       continue;
     }
-    const found: FoundAction = { ...action, ...classify(action, config) };
+    const found: FoundAction = { ...action, ...classify(action, config), ...settingsFor(action, config) };
     Object.assign(found, bodyFor(found, config));
     actions.push(found);
   }

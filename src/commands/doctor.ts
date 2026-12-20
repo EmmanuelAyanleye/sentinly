@@ -90,7 +90,7 @@ async function checkActions(loaded: LoadedConfig, http: HttpClient, checks: Chec
       name: "Every edit has a body",
       ok: false,
       detail: `No body for ${noBody.map((a) => a.key).join(", ")}`,
-      fix: "Without an OpenAPI file, set resources.<name>.update_body, or list the action in actions.ignore",
+      fix: "Record the edit in the browser so its body is saved (actions.har), set resources.<name>.update_body for a record's edit, or list the action in actions.ignore",
     });
   }
   return map;
@@ -106,7 +106,9 @@ export function formatActions(map: ActionMap): string {
       a.kind === "record" ? `record of ${a.resource}${a.resourceGuessed ? " (guessed from path)" : ""}` :
       a.kind === "unmatched" ? "has an id, no resource" : "no record";
     const body = a.needsBody ? ", needs a body" : a.bodyFrom ? `, body from ${a.bodyFrom.replace("_", " ")}` : "";
-    lines.push(`  ${a.key.padEnd(width)}  ${what}${body}  [${a.sources.join(", ")}]`);
+    const tags = [a.public ? "public" : "", a.onlyRoles ? `only ${a.onlyRoles.join(", ")}` : ""].filter(Boolean);
+    const tagText = tags.length ? `, ${tags.join(", ")}` : "";
+    lines.push(`  ${a.key.padEnd(width)}  ${what}${body}${tagText}  [${a.sources.join(", ")}]`);
   }
   if (map.skipped.length) {
     lines.push("Skipped:");
@@ -236,7 +238,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
   // 4. Every action source can be read, and the actions make sense.
   const actions = await checkActions(loaded, http, checks);
 
-    // 5. Two accounts per role exist and can sign in.
+  // 5. Two accounts per role exist and can sign in.
   checks.push(...(await checkAccounts(loaded, http, options.confirm ?? {})));
   return { ...done(), actions };
 }

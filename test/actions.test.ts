@@ -20,16 +20,26 @@ describe("OpenAPI", () => {
       "GET /api/admin/stats",
       "GET /api/bookings",
       "GET /api/bookings/{booking_id}",
+      "GET /api/bookings/{booking_id}/history",
+      "GET /api/bookings/{booking_id}/receipt",
+      "GET /api/bookings/{booking_id}/status",
+      "GET /api/exports/bookings.csv",
       "GET /api/me",
+      "GET /api/users/by-username/{username}/bookings",
       "GET /api/users/{user_id}",
       "GET /health",
       "PATCH /api/admin/users/{user_id}",
       "PATCH /api/bookings/{booking_id}",
+      "PATCH /api/me",
       "POST /api/bookings",
       "POST /api/bookings/{booking_id}/cancel",
+      "POST /api/bookings/{booking_id}/refund",
+      "POST /api/bookings/{booking_id}/remind",
       "POST /api/login",
       "POST /api/logout",
+      "POST /api/orgs",
       "POST /api/signup",
+      "PUT /api/bookings/{booking_id}/note",
     ]);
   });
 
@@ -174,7 +184,17 @@ describe("collecting actions", () => {
       "PATCH /api/bookings/{booking_id}": ["record", "bookings", false],
       "DELETE /api/bookings/{booking_id}": ["record", "bookings", false],
       "POST /api/bookings/{booking_id}/cancel": ["record", "bookings", true],
+      "GET /api/bookings/{booking_id}/history": ["record", "bookings", true],
+      "PUT /api/bookings/{booking_id}/note": ["record", "bookings", true],
+      "GET /api/bookings/{booking_id}/receipt": ["record", "bookings", true],
+      "POST /api/bookings/{booking_id}/refund": ["record", "bookings", true],
+      "POST /api/bookings/{booking_id}/remind": ["record", "bookings", true],
+      "GET /api/bookings/{booking_id}/status": ["record", "bookings", true],
+      "GET /api/exports/bookings.csv": ["plain", null, false],
       "GET /api/me": ["plain", null, false],
+      "PATCH /api/me": ["plain", null, false],
+      "POST /api/orgs": ["plain", null, false],
+      "GET /api/users/by-username/{username}/bookings": ["unmatched", null, false],
       "GET /api/users/{user_id}": ["unmatched", null, false],
     });
     expect(map.skipped).toEqual([
@@ -207,7 +227,7 @@ describe("collecting actions", () => {
     const read = map.actions.find((a) => shapeOf(a.method, a.path) === "GET /api/bookings/{}");
     expect(read).toMatchObject({ key: "GET /api/bookings/{booking_id}", sources: ["openapi", "har", "extra"] });
     expect(map.actions.some((a) => a.key === "GET /api/reports/{id}")).toBe(true);
-    expect(map.counts).toEqual({ openapi: 14, har: 2, extra: 4 });
+    expect(map.counts).toEqual({ openapi: 24, har: 2, extra: 4 });
   });
 
   it("uses update_body over everything, and flags edits with no body source", async () => {
@@ -232,6 +252,69 @@ roles: [user]
     const map = await collect(config);
     expect(map.actions.find((a) => a.key === "PATCH /api/bookings/{id}")).toMatchObject({ body: { seats: 3 }, bodyFrom: "update_body" });
     expect(map.actions.find((a) => a.key === "PUT /api/notes/{id}")).toMatchObject({ kind: "unmatched", needsBody: true });
+  });
+
+  it("matches nested records to the child resource and names the parent's placeholder", async () => {
+    const config = `version: 1
+app:
+  url: http://localhost:3000
+actions:
+  extra:
+    - "GET /api/bookings/{bookingId}/comments/{id}"
+    - "DELETE /api/bookings/{bookingId}/comments/{id}"
+    - "POST /api/bookings/{bookingId}/comments/{id}/flag"
+resources:
+  bookings:
+    create: POST /api/bookings
+    body: { date: "2027-01-10", seats: 2 }
+  comments:
+    parent: bookings
+    create: "POST /api/bookings/{booking_id}/comments"
+    body: { text: "{marker}" }
+auth:
+  type: cookie
+  login: POST /api/login
+  body: { email: "{email}", password: "{password}" }
+accounts:
+  method: manual
+  accounts:
+    customer: [{ email: a@t, password: p }, { email: b@t, password: p }]
+roles: [customer]
+`;
+    const map = await collectActions(loadConfig("sentinly.yml", tempDir({ "sentinly.yml": config }), {}), http);
+    const pick = (key: string) => {
+      const a = map.actions.find((x) => x.key === key);
+      return a && { kind: a.kind, resource: a.resource, idParam: a.idParam, parentParams: a.parentParams, guessed: a.resourceGuessed ?? false };
+    };
+    expect(pick("POST /api/bookings/{booking_id}/comments")).toEqual({
+      kind: "create",
+      resource: "comments",
+      idParam: undefined,
+      parentParams: ["booking_id"],
+      guessed: false,
+    });
+    expect(pick("GET /api/bookings/{bookingId}/comments/{id}")).toEqual({
+      kind: "record",
+      resource: "comments",
+      idParam: "id",
+      parentParams: ["bookingId"],
+      guessed: true,
+    });
+    // Deeper than one record under the create path: not guessed.
+    expect(pick("POST /api/bookings/{bookingId}/comments/{id}/flag")?.kind).toBe("record");
+    expect(pick("POST /api/bookings/{bookingId}/comments/{id}/flag")?.resource).toBe("comments");
+  });
+
+  it("tags public actions and actions limited by only, adding them if no source listed them", async () => {
+    const extra = `public:
+  - GET /api/bookings/{id}/public
+only:
+  GET /api/admin/stats: [admin]`;
+    const map = await collect(FASTAPI_CONFIG().replace("roles: [customer, staff, admin]", `roles: [customer, staff, admin]\n${extra}`));
+    const pub = map.actions.find((a) => a.key === "GET /api/bookings/{id}/public");
+    expect(pub).toMatchObject({ public: true, sources: ["extra"], kind: "record", resource: "bookings" });
+    expect(map.actions.find((a) => a.key === "GET /api/admin/stats")?.onlyRoles).toEqual(["admin"]);
+    expect(map.actions.find((a) => a.key === "GET /api/me")?.public).toBeUndefined();
   });
 
   it("gives the same order every time", async () => {
