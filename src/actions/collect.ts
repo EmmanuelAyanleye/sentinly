@@ -160,8 +160,12 @@ function bodyFor(action: FoundAction, config: Config): Pick<FoundAction, "body" 
   const resource = action.resource ? config.resources[action.resource] : undefined;
   const createBody = (resource?.body ?? {}) as Record<string, unknown>;
 
-  if (resource?.update_body && (action.method === "PATCH" || action.method === "PUT")) {
+  if (resource?.update_body && action.method === "PATCH") {
     return { body: resource.update_body, bodyFrom: "update_body" };
+  }
+  // PUT replaces the whole record, so it needs every field: the create body with update_body on top.
+  if (resource?.update_body && action.method === "PUT") {
+    return { body: { ...createBody, ...resource.update_body }, bodyFrom: "update_body" };
   }
   if (action.exampleBody !== undefined) return { body: action.exampleBody, bodyFrom: "recording" };
   if (action.bodySchema) return { body: sampleObject(action.bodySchema, createBody), bodyFrom: "openapi" };

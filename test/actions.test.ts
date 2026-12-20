@@ -239,9 +239,9 @@ actions:
 resources:
   bookings:
     create: POST /api/bookings
-    body: { seats: 2 }
+    body: { date: "2027-01-10", seats: 2 }
     update_body: { seats: 3 }
-    routes: ["PATCH /api/bookings/{id}"]
+    routes: ["PATCH /api/bookings/{id}", "PUT /api/bookings/{id}"]
 auth: { type: header }
 accounts:
   method: manual
@@ -251,6 +251,11 @@ roles: [user]
 `;
     const map = await collect(config);
     expect(map.actions.find((a) => a.key === "PATCH /api/bookings/{id}")).toMatchObject({ body: { seats: 3 }, bodyFrom: "update_body" });
+    // PUT replaces the whole record, so it keeps the create body's other fields.
+    expect(map.actions.find((a) => a.key === "PUT /api/bookings/{id}")).toMatchObject({
+      body: { date: "2027-01-10", seats: 3 },
+      bodyFrom: "update_body",
+    });
     expect(map.actions.find((a) => a.key === "PUT /api/notes/{id}")).toMatchObject({ kind: "unmatched", needsBody: true });
   });
 
