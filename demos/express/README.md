@@ -29,7 +29,7 @@ npm run check-holes -- http://127.0.0.1:3000
 
 ## Reset
 
-`npm run reset` deletes `demo.db` and starts again with only the seed admin. The database lives in `demo.db` next to this file, or wherever `DEMO_DB` points.
+`npm run reset` deletes `demo.db` and starts again with only the seed admin. It works while the app is running: the app opens the new file on its next request. The database lives in `demo.db` next to this file, or wherever `DEMO_DB` points.
 
 ## Test accounts
 

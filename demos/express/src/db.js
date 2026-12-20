@@ -1,6 +1,6 @@
 // SQLite storage for the demo booking app, using Node's built-in node:sqlite.
 import { pbkdf2Sync, randomBytes, timingSafeEqual } from "node:crypto";
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, rmSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { fileURLToPath } from "node:url";
@@ -59,11 +59,28 @@ CREATE TABLE attachments (
 `;
 
 let db;
+let openedInode;
 
+const inode = () => {
+  try {
+    return statSync(DB_PATH).ino;
+  } catch {
+    return undefined;
+  }
+};
+
+// Opens the database, and opens it again if `npm run reset` replaced the
+// file while the app was running, so a reset never needs a restart.
 export function open() {
+  const current = inode();
+  if (db && current !== undefined && current !== openedInode) {
+    db.close();
+    db = undefined;
+  }
   if (!db) {
     db = new DatabaseSync(DB_PATH);
     db.exec("PRAGMA foreign_keys = ON");
+    openedInode = inode();
   }
   return db;
 }
