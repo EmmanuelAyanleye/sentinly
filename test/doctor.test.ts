@@ -43,6 +43,7 @@ roles: [customer, staff]`,
       ["Address is local", true],
       ["App is reachable", true],
       ["OpenAPI file can be read", true],
+      ["Actions found", true],
       ["Every account can sign in", true],
       ["Test accounts removed", true],
     ]);
@@ -130,12 +131,21 @@ roles: [customer]`,
     const config = minimalConfig(url).replace("openapi: /openapi.json", "openapi: ./api.yaml\n  har: ./rec.har");
     const dir = tempDir({
       "sentinly.yml": config,
-      "api.yaml": "openapi: 3.1.0\npaths:\n  /x: {}\n",
-      "rec.har": JSON.stringify({ log: { entries: [{}, {}, {}] } }),
+      "api.yaml": "openapi: 3.1.0\npaths:\n  /x:\n    get: {}\n",
+      "rec.har": JSON.stringify({
+        log: {
+          entries: [
+            { request: { method: "GET", url: `${url}/api/things/12` } },
+            { request: { method: "GET", url: `${url}/api/things/13` } },
+            { request: { method: "DELETE", url: `${url}/api/things/12` } },
+          ],
+        },
+      }),
     });
     const result = await runDoctor({ cwd: dir, env: {} });
-    expect(result.checks.find((c) => c.name.startsWith("OpenAPI"))?.detail).toContain("1 paths");
-    expect(result.checks.find((c) => c.name.startsWith("Browser"))?.detail).toContain("3 requests");
+    expect(result.checks.find((c) => c.name.startsWith("OpenAPI"))?.detail).toBe("./api.yaml: 1 actions");
+    expect(result.checks.find((c) => c.name.startsWith("Browser"))?.detail).toBe("./rec.har: 2 actions");
+    expect(result.actions?.actions.map((a) => a.key)).toEqual(["GET /api/things/{id}", "DELETE /api/things/{id}", "GET /x"]);
   });
 
   it("fails an OpenAPI file with no paths", async () => {

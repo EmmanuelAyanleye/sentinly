@@ -1,0 +1,244 @@
+import { describe, expect, it } from "vitest";
+import { readFileSync } from "node:fs";
+import { sampleObject, sampleValue } from "../src/actions/bodies.js";
+import { collectActions } from "../src/actions/collect.js";
+import { actionsFromHar, looksLikeId, templatePath } from "../src/actions/har.js";
+import { actionsFromOpenApi } from "../src/actions/openapi.js";
+import { compareActions, shapeOf } from "../src/actions/types.js";
+import { loadConfig } from "../src/config/load.js";
+import { HttpClient } from "../src/http.js";
+import { tempDir } from "./helpers.js";
+
+const fastapiDoc = JSON.parse(readFileSync(new URL("./fixtures/fastapi-demo.openapi.json", import.meta.url), "utf8"));
+const http = new HttpClient();
+
+describe("OpenAPI", () => {
+  it("lists every operation of the FastAPI demo", () => {
+    const keys = actionsFromOpenApi(fastapiDoc).map((a) => a.key).sort();
+    expect(keys).toEqual([
+      "DELETE /api/bookings/{booking_id}",
+      "GET /api/admin/stats",
+      "GET /api/bookings",
+      "GET /api/bookings/{booking_id}",
+      "GET /api/me",
+      "GET /api/users/{user_id}",
+      "GET /health",
+      "PATCH /api/admin/users/{user_id}",
+      "PATCH /api/bookings/{booking_id}",
+      "POST /api/bookings",
+      "POST /api/bookings/{booking_id}/cancel",
+      "POST /api/login",
+      "POST /api/logout",
+      "POST /api/signup",
+    ]);
+  });
+
+  it("resolves body schemas through $ref", () => {
+    const patch = actionsFromOpenApi(fastapiDoc).find((a) => a.key === "PATCH /api/bookings/{booking_id}");
+    expect(Object.keys(patch?.bodySchema?.properties ?? {})).toEqual(["date", "seats", "note"]);
+    expect(patch?.params).toEqual(["booking_id"]);
+  });
+
+  it("reads required query parameters and survives circular refs", () => {
+    const doc = {
+      paths: {
+        "/search": { get: { parameters: [{ name: "q", in: "query", required: true }, { name: "page", in: "query" }] } },
+        "/tree": { post: { requestBody: { content: { "application/json": { schema: { $ref: "#/components/schemas/Node" } } } } } },
+      },
+      components: { schemas: { Node: { type: "object", properties: { child: { $ref: "#/components/schemas/Node" } } } } },
+    };
+    const [search, tree] = actionsFromOpenApi(doc);
+    expect(search?.requiredQuery).toEqual(["q"]);
+    expect(tree?.bodySchema?.properties?.child).toBeDefined();
+  });
+});
+
+describe("browser recordings", () => {
+  it.each([
+    ["42", true],
+    ["0f8fad5b-d9cb-469f-a165-70867728950e", true],
+    ["507f1f77bcf86cd799439011", true],
+    ["ckl3x9qz80000abcd1234efgh", true],
+    ["bookings", false],
+    ["v2", false],
+    ["new", false],
+  ])("treats %s as an id: %s", (segment, expected) => expect(looksLikeId(segment)).toBe(expected));
+
+  it("turns real ids into placeholders named after the resource", () => {
+    expect(templatePath("/api/bookings/42")).toBe("/api/bookings/{id}");
+    expect(templatePath("/api/bookings/42/items/7")).toBe("/api/bookings/{booking_id}/items/{id}");
+    expect(templatePath("/api/companies/9/invoices")).toBe("/api/companies/{id}/invoices");
+    expect(templatePath("/api/companies/9/invoices/3")).toBe("/api/companies/{company_id}/invoices/{id}");
+    expect(templatePath("/api/bookings/42/cancel")).toBe("/api/bookings/{id}/cancel");
+  });
+
+  it("keeps only the app's own requests, merges repeats and keeps a JSON body", () => {
+    const app = "http://localhost:3000";
+    const entries = [
+      { request: { method: "GET", url: "http://127.0.0.1:3000/api/bookings/12?expand=1" } },
+      { request: { method: "GET", url: "http://localhost:3000/api/bookings/13" } },
+      { request: { method: "PATCH", url: "http://localhost:3000/api/bookings/13", postData: { mimeType: "application/json", text: '{"seats":4}' } } },
+      { request: { method: "GET", url: "http://localhost:3000/assets/app.js" } },
+      { _resourceType: "image", request: { method: "GET", url: "http://localhost:3000/logo" } },
+      { request: { method: "GET", url: "https://fonts.example.com/css" } },
+      { request: { method: "GET", url: "http://localhost:4000/api/other" } },
+      { request: { method: "OPTIONS", url: "http://localhost:3000/api/bookings" } },
+    ];
+    const actions = actionsFromHar(entries, app);
+    expect(actions.map((a) => a.key)).toEqual(["GET /api/bookings/{id}", "PATCH /api/bookings/{id}"]);
+    expect(actions[1]?.exampleBody).toEqual({ seats: 4 });
+  });
+
+  it("drops the app's base path", () => {
+    const actions = actionsFromHar([{ request: { method: "GET", url: "http://localhost:3000/v1/things/5" } }], "http://localhost:3000/v1");
+    expect(actions[0]?.key).toBe("GET /things/{id}");
+  });
+});
+
+describe("sample bodies", () => {
+  it("fills required fields and respects limits and formats", () => {
+    expect(
+      sampleObject(
+        {
+          type: "object",
+          required: ["date", "seats", "code", "email"],
+          properties: {
+            date: { type: "string", format: "date" },
+            seats: { type: "integer", minimum: 1, maximum: 20 },
+            code: { type: "string", minLength: 12 },
+            email: { type: "string", format: "email" },
+            nickname: { type: "string" },
+          },
+        },
+        {},
+      ),
+    ).toEqual({ code: "sentinlyxxxx", date: "2027-01-10", email: "sentinly@sentinly.test", seats: 1 });
+  });
+
+  it("prefers the owner's create values and the schema's own suggestions", () => {
+    const schema = {
+      type: "object",
+      required: ["status"],
+      properties: { status: { enum: ["active", "cancelled"] }, seats: { anyOf: [{ type: "integer" }, { type: "null" }] } },
+    };
+    expect(sampleObject(schema, { seats: 2, unrelated: "x" })).toEqual({ seats: 2, status: "active" });
+    expect(sampleValue({ type: "string", example: "hello" })).toBe("hello");
+  });
+
+  it("sends at least one field for an edit with nothing required", () => {
+    expect(sampleObject({ type: "object", properties: { note: { type: "string" } } }, {})).toEqual({ note: "sentinly" });
+  });
+});
+
+const FASTAPI_CONFIG = (extra = "") => `version: 1
+app:
+  url: http://localhost:8000
+actions:
+  openapi: ./openapi.json
+  ignore: [GET /health]
+${extra}
+resources:
+  bookings:
+    create: POST /api/bookings
+    body: { date: "2027-01-10", seats: 2, note: "{marker}" }
+    routes: ["GET /api/bookings/{id}", "PATCH /api/bookings/{id}", "DELETE /api/bookings/{id}"]
+auth:
+  type: token
+  login: POST /api/login
+  body: { email: "{email}", password: "{password}" }
+accounts:
+  method: signup
+  signup: POST /api/signup
+  signup_body: { email: "{email}", password: "{password}" }
+  set_role: PATCH /api/admin/users/{user_id}
+  set_role_body: { role: "{role}" }
+  admin: { email: a@t, password: p }
+roles: [customer, staff, admin]
+`;
+
+describe("collecting actions", () => {
+  async function collect(config: string, files: Record<string, string> = {}) {
+    const dir = tempDir({ "sentinly.yml": config, "openapi.json": JSON.stringify(fastapiDoc), ...files });
+    return collectActions(loadConfig("sentinly.yml", dir, {}), http);
+  }
+
+  it("matches the FastAPI demo's actions to resources and skips Sentinly's own actions", async () => {
+    const map = await collect(FASTAPI_CONFIG());
+    const summary = Object.fromEntries(map.actions.map((a) => [a.key, [a.kind, a.resource ?? null, a.resourceGuessed ?? false]]));
+    expect(summary).toEqual({
+      "GET /api/admin/stats": ["plain", null, false],
+      "PATCH /api/admin/users/{user_id}": ["unmatched", null, false],
+      "GET /api/bookings": ["plain", null, false],
+      "POST /api/bookings": ["create", "bookings", false],
+      "GET /api/bookings/{booking_id}": ["record", "bookings", false],
+      "PATCH /api/bookings/{booking_id}": ["record", "bookings", false],
+      "DELETE /api/bookings/{booking_id}": ["record", "bookings", false],
+      "POST /api/bookings/{booking_id}/cancel": ["record", "bookings", true],
+      "GET /api/me": ["plain", null, false],
+      "GET /api/users/{user_id}": ["unmatched", null, false],
+    });
+    expect(map.skipped).toEqual([
+      { key: "GET /health", reason: "listed in actions.ignore" },
+      { key: "POST /api/login", reason: "Sentinly's own sign-in action" },
+      { key: "POST /api/logout", reason: "would sign the test account out" },
+      { key: "POST /api/signup", reason: "Sentinly's own sign-up action" },
+    ]);
+  });
+
+  it("builds an edit body valid for the owner from the schema and the create body", async () => {
+    const map = await collect(FASTAPI_CONFIG());
+    const patch = map.actions.find((a) => a.key === "PATCH /api/bookings/{booking_id}");
+    expect(patch).toMatchObject({ bodyFrom: "openapi", body: { date: "2027-01-10", note: "{marker}", seats: 2 } });
+    const setRole = map.actions.find((a) => a.key === "PATCH /api/admin/users/{user_id}");
+    expect(setRole?.body).toEqual({ role: "customer" });
+    expect(map.actions.find((a) => a.key === "POST /api/bookings")?.body).toBeUndefined();
+  });
+
+  it("merges a recording with OpenAPI without duplicates, keeping OpenAPI's spelling", async () => {
+    const har = JSON.stringify({
+      log: {
+        entries: [
+          { request: { method: "GET", url: "http://localhost:8000/api/bookings/7" } },
+          { request: { method: "GET", url: "http://localhost:8000/api/reports/7" } },
+        ],
+      },
+    });
+    const map = await collect(FASTAPI_CONFIG().replace("openapi: ./openapi.json", "openapi: ./openapi.json\n  har: ./rec.har"), { "rec.har": har });
+    const read = map.actions.find((a) => shapeOf(a.method, a.path) === "GET /api/bookings/{}");
+    expect(read).toMatchObject({ key: "GET /api/bookings/{booking_id}", sources: ["openapi", "har", "extra"] });
+    expect(map.actions.some((a) => a.key === "GET /api/reports/{id}")).toBe(true);
+    expect(map.counts).toEqual({ openapi: 14, har: 2, extra: 4 });
+  });
+
+  it("uses update_body over everything, and flags edits with no body source", async () => {
+    const config = `version: 1
+app:
+  url: http://localhost:3000
+actions:
+  extra: ["PUT /api/notes/{id}"]
+resources:
+  bookings:
+    create: POST /api/bookings
+    body: { seats: 2 }
+    update_body: { seats: 3 }
+    routes: ["PATCH /api/bookings/{id}"]
+auth: { type: header }
+accounts:
+  method: manual
+  accounts:
+    user: [{ token: a }, { token: b }]
+roles: [user]
+`;
+    const map = await collect(config);
+    expect(map.actions.find((a) => a.key === "PATCH /api/bookings/{id}")).toMatchObject({ body: { seats: 3 }, bodyFrom: "update_body" });
+    expect(map.actions.find((a) => a.key === "PUT /api/notes/{id}")).toMatchObject({ kind: "unmatched", needsBody: true });
+  });
+
+  it("gives the same order every time", async () => {
+    const a = await collect(FASTAPI_CONFIG());
+    const b = await collect(FASTAPI_CONFIG());
+    expect(a).toEqual(b);
+    const sorted = [...a.actions].sort(compareActions);
+    expect(sorted.map((x) => x.key)).toEqual(a.actions.map((x) => x.key));
+  });
+});

@@ -1,11 +1,11 @@
 // `sentinly doctor`: check the config before a run, one line per check.
-import { readFileSync } from "node:fs";
-import { resolve } from "node:path";
-import { parse } from "yaml";
+import { collectActions, type ActionMap } from "../actions/collect.js";
+import { HarError } from "../actions/har.js";
+import { OpenApiError } from "../actions/openapi.js";
 import { AccountsError, accountsWrite, prepareAccounts, runCommand, signInAll } from "../auth/accounts.js";
 import { ensureTestDatabaseConfirmed, NotConfirmedError, type ConfirmOptions } from "../config/confirm.js";
 import { ConfigError, loadConfig, type LoadedConfig } from "../config/load.js";
-import { checkLocalAddress } from "../config/safety.js";
+import { checkLocalAddress, SafetyError } from "../config/safety.js";
 import { HttpClient, joinUrl, type FetchLike } from "../http.js";
 
 export interface Check {
@@ -27,6 +27,8 @@ export interface DoctorOptions {
 export interface DoctorResult {
   ok: boolean;
   checks: Check[];
+  /** Every action found, when the sources could be read. */
+  actions?: ActionMap;
 }
 
 function describeError(err: unknown): string {
@@ -36,46 +38,81 @@ function describeError(err: unknown): string {
   return e.message ?? String(err);
 }
 
-function hasPaths(doc: unknown): doc is { paths: Record<string, unknown> } {
-  return typeof doc === "object" && doc !== null && typeof (doc as { paths?: unknown }).paths === "object";
+async function checkActions(loaded: LoadedConfig, http: HttpClient, checks: Check[]): Promise<ActionMap | undefined> {
+  const { openapi, har } = loaded.config.actions;
+  let map: ActionMap;
+  try {
+    map = await collectActions(loaded, http);
+  } catch (err) {
+    if (err instanceof OpenApiError || err instanceof SafetyError) {
+      checks.push({ name: "OpenAPI file can be read", ok: false, detail: `${openapi}: ${describeError(err)}`, fix: "Check actions.openapi" });
+      return undefined;
+    }
+    if (err instanceof HarError) {
+      checks.push({ name: "Browser recording can be read", ok: false, detail: err.message, fix: "Save it again from the browser's Network tab, or check actions.har" });
+      return undefined;
+    }
+    checks.push({ name: "Action sources can be read", ok: false, detail: describeError(err) });
+    return undefined;
+  }
+
+  if (openapi) checks.push({ name: "OpenAPI file can be read", ok: true, detail: `${openapi}: ${map.counts.openapi} actions` });
+  if (har) checks.push({ name: "Browser recording can be read", ok: true, detail: `${har}: ${map.counts.har} actions` });
+  if (map.actions.length === 0) {
+    checks.push({
+      name: "Actions have a source",
+      ok: false,
+      detail: "No actions found in the OpenAPI file, the recording or the config",
+      fix: "Set actions.openapi, actions.har or actions.extra, or list routes under resources",
+    });
+    return map;
+  }
+
+  const records = map.actions.filter((a) => a.kind === "record").length;
+  const unmatched = map.actions.filter((a) => a.kind === "unmatched");
+  const guessed = map.actions.filter((a) => a.resourceGuessed).length;
+  const parts = [`${map.actions.length} to try`, `${records} on a record`];
+  if (guessed) parts.push(`${guessed} matched to a resource by path only`);
+  if (map.skipped.length) parts.push(`${map.skipped.length} skipped`);
+  checks.push({ name: "Actions found", ok: true, detail: parts.join(", ") });
+
+  if (unmatched.length > 0) {
+    checks.push({
+      name: "Record actions have a resource",
+      ok: true,
+      detail: `${unmatched.length} not matched, tried only with ids seen in answers: ${unmatched.map((a) => a.key).join(", ")}`,
+    });
+  }
+
+  const noBody = map.actions.filter((a) => a.needsBody);
+  if (noBody.length > 0) {
+    checks.push({
+      name: "Every edit has a body",
+      ok: false,
+      detail: `No body for ${noBody.map((a) => a.key).join(", ")}`,
+      fix: "Without an OpenAPI file, set resources.<name>.update_body, or list the action in actions.ignore",
+    });
+  }
+  return map;
 }
 
-async function checkOpenApi(loaded: LoadedConfig, http: HttpClient, source: string): Promise<Check> {
-  const name = "OpenAPI file can be read";
-  try {
-    let doc: unknown;
-    if (source.startsWith("/") || /^https?:\/\//.test(source)) {
-      const url = source.startsWith("/") ? joinUrl(loaded.config.app.url, source) : source;
-      const local = checkLocalAddress(url);
-      if (!local.ok) return { name, ok: false, detail: local.reason };
-      const res = await http.request("GET", url);
-      if (res.status < 200 || res.status > 299) {
-        return { name, ok: false, detail: `${url} answered ${res.status}`, fix: "Check actions.openapi" };
-      }
-      doc = res.json ?? parse(res.text);
-    } else {
-      doc = parse(readFileSync(resolve(loaded.dir, source), "utf8"));
-    }
-    if (!hasPaths(doc)) {
-      return { name, ok: false, detail: `${source} has no "paths"`, fix: "Point actions.openapi at an OpenAPI file" };
-    }
-    return { name, ok: true, detail: `${source}: ${Object.keys(doc.paths).length} paths` };
-  } catch (err) {
-    return { name, ok: false, detail: `${source}: ${describeError(err)}`, fix: "Check actions.openapi" };
+/** One line per action, for `doctor --actions`. */
+export function formatActions(map: ActionMap): string {
+  const width = Math.max(...map.actions.map((a) => a.key.length), ...map.skipped.map((s) => s.key.length), 10);
+  const lines = ["Actions:"];
+  for (const a of map.actions) {
+    const what =
+      a.kind === "create" ? `creates ${a.resource}` :
+      a.kind === "record" ? `record of ${a.resource}${a.resourceGuessed ? " (guessed from path)" : ""}` :
+      a.kind === "unmatched" ? "has an id, no resource" : "no record";
+    const body = a.needsBody ? ", needs a body" : a.bodyFrom ? `, body from ${a.bodyFrom.replace("_", " ")}` : "";
+    lines.push(`  ${a.key.padEnd(width)}  ${what}${body}  [${a.sources.join(", ")}]`);
   }
-}
-
-function checkHar(loaded: LoadedConfig, source: string): Check {
-  const name = "Browser recording can be read";
-  try {
-    const doc = JSON.parse(readFileSync(resolve(loaded.dir, source), "utf8")) as { log?: { entries?: unknown[] } };
-    if (!Array.isArray(doc.log?.entries)) {
-      return { name, ok: false, detail: `${source} isn't a HAR file`, fix: "Save it from the browser's Network tab" };
-    }
-    return { name, ok: true, detail: `${source}: ${doc.log.entries.length} requests` };
-  } catch (err) {
-    return { name, ok: false, detail: `${source}: ${describeError(err)}`, fix: "Check actions.har" };
+  if (map.skipped.length) {
+    lines.push("Skipped:");
+    for (const s of map.skipped) lines.push(`  ${s.key.padEnd(width)}  ${s.reason}`);
   }
+  return lines.join("\n");
 }
 
 function countByRole(roles: string[]): string {
@@ -196,25 +233,12 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
     return done();
   }
 
-  // 4. Every action source can be read.
-  const { openapi, har, extra } = config.actions;
-  if (openapi) checks.push(await checkOpenApi(loaded, http, openapi));
-  if (har) checks.push(checkHar(loaded, har));
-  if (extra.length > 0) {
-    checks.push({ name: "Extra actions are listed", ok: true, detail: `${extra.length} in actions.extra` });
-  }
-  if (!openapi && !har && extra.length === 0) {
-    checks.push({
-      name: "Actions have a source",
-      ok: false,
-      detail: "No OpenAPI file, browser recording or extra actions",
-      fix: "Set actions.openapi, actions.har or actions.extra",
-    });
-  }
+  // 4. Every action source can be read, and the actions make sense.
+  const actions = await checkActions(loaded, http, checks);
 
-  // 5. Two accounts per role exist and can sign in.
+    // 5. Two accounts per role exist and can sign in.
   checks.push(...(await checkAccounts(loaded, http, options.confirm ?? {})));
-  return done();
+  return { ...done(), actions };
 }
 
 export function formatDoctor(result: DoctorResult): string {

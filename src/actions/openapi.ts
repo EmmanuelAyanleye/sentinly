@@ -1,0 +1,106 @@
+// Read actions from an OpenAPI description: a path on the running app, a local URL, or a file.
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { parse } from "yaml";
+import type { LoadedConfig } from "../config/load.js";
+import { assertLocalAddress } from "../config/safety.js";
+import { HttpClient, joinUrl } from "../http.js";
+import { makeAction, METHODS, type Action, type Method, type Schema } from "./types.js";
+
+export class OpenApiError extends Error {}
+
+interface Operation {
+  parameters?: Array<{ name: string; in: string; required?: boolean } | { $ref: string }>;
+  requestBody?: { content?: Record<string, { schema?: Schema }> } | { $ref: string };
+}
+
+interface OpenApiDoc {
+  paths: Record<string, Record<string, Operation> & { parameters?: Operation["parameters"] }>;
+  components?: Record<string, Record<string, unknown>>;
+  /** Swagger 2.0 */
+  definitions?: Record<string, unknown>;
+}
+
+/** Fetch or read the OpenAPI document named by actions.openapi. */
+export async function loadOpenApi(loaded: LoadedConfig, http: HttpClient, source: string): Promise<OpenApiDoc> {
+  let doc: unknown;
+  if (source.startsWith("/") || /^https?:\/\//.test(source)) {
+    const url = source.startsWith("/") ? joinUrl(loaded.config.app.url, source) : source;
+    assertLocalAddress(url);
+    const res = await http.request("GET", url);
+    if (res.status < 200 || res.status > 299) throw new OpenApiError(`${url} answered ${res.status}`);
+    doc = res.json ?? parse(res.text);
+  } else {
+    try {
+      doc = parse(readFileSync(resolve(loaded.dir, source), "utf8"));
+    } catch (err) {
+      throw new OpenApiError(`${source}: ${(err as Error).message.split("\n")[0]}`);
+    }
+  }
+  if (typeof doc !== "object" || doc === null || typeof (doc as OpenApiDoc).paths !== "object") {
+    throw new OpenApiError(`${source} has no "paths"`);
+  }
+  return doc as OpenApiDoc;
+}
+
+/** Follow a local "#/a/b/c" reference. */
+function follow(doc: OpenApiDoc, ref: string): unknown {
+  if (!ref.startsWith("#/")) return undefined;
+  let node: unknown = doc;
+  for (const part of ref.slice(2).split("/")) {
+    if (typeof node !== "object" || node === null) return undefined;
+    node = (node as Record<string, unknown>)[part.replace(/~1/g, "/").replace(/~0/g, "~")];
+  }
+  return node;
+}
+
+/** Replace $refs inside a schema with what they point to. Stops at cycles. */
+export function resolveSchema(doc: OpenApiDoc, schema: Schema | undefined, seen = new Set<string>()): Schema | undefined {
+  if (!schema || typeof schema !== "object") return schema;
+  if (schema.$ref) {
+    if (seen.has(schema.$ref)) return {};
+    const target = follow(doc, schema.$ref) as Schema | undefined;
+    return resolveSchema(doc, target, new Set([...seen, schema.$ref]));
+  }
+  const out: Schema = { ...schema };
+  if (schema.properties) {
+    out.properties = Object.fromEntries(
+      Object.entries(schema.properties).map(([k, v]) => [k, resolveSchema(doc, v, seen) ?? {}]),
+    );
+  }
+  if (schema.items) out.items = resolveSchema(doc, schema.items, seen);
+  for (const key of ["anyOf", "oneOf", "allOf"] as const) {
+    if (schema[key]) out[key] = schema[key]!.map((s) => resolveSchema(doc, s, seen) ?? {});
+  }
+  return out;
+}
+
+function jsonBodySchema(doc: OpenApiDoc, op: Operation): Schema | undefined {
+  let body = op.requestBody;
+  if (body && "$ref" in body) body = follow(doc, body.$ref) as Operation["requestBody"];
+  if (!body || "$ref" in body || !body.content) return undefined;
+  const entry = Object.entries(body.content).find(([type]) => type.includes("json")) ?? Object.entries(body.content)[0];
+  return resolveSchema(doc, entry?.[1].schema);
+}
+
+/** Every operation in the document as an action. */
+export function actionsFromOpenApi(doc: OpenApiDoc): Action[] {
+  const actions: Action[] = [];
+  for (const [path, item] of Object.entries(doc.paths)) {
+    for (const [verb, op] of Object.entries(item)) {
+      const method = verb.toUpperCase() as Method;
+      if (!METHODS.includes(method) || typeof op !== "object" || Array.isArray(op)) continue;
+      const action = makeAction(method, path, "openapi");
+      const operation = op as Operation;
+      const bodySchema = jsonBodySchema(doc, operation);
+      if (bodySchema) action.bodySchema = bodySchema;
+      const params = [...(item.parameters ?? []), ...(operation.parameters ?? [])].map((p) =>
+        "$ref" in p ? (follow(doc, p.$ref) as { name: string; in: string; required?: boolean }) : p,
+      );
+      const requiredQuery = params.filter((p) => p?.in === "query" && p.required).map((p) => p.name);
+      if (requiredQuery.length > 0) action.requiredQuery = requiredQuery;
+      actions.push(action);
+    }
+  }
+  return actions;
+}
