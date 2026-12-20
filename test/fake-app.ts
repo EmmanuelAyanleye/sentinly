@@ -46,7 +46,7 @@ export async function startFakeApp(): Promise<FakeApp> {
         : undefined;
 
     if (url === "/health" || url === "/") return sendJson(res, 200, { status: "ok" });
-    if (url === "/openapi.json") return sendJson(res, 200, { openapi: "3.1.0", paths: { "/api/x": {} } });
+    if (url === "/openapi.json") return sendJson(res, 200, { openapi: "3.1.0", paths: { "/api/x": { get: {} } } });
 
     if (url === "/api/signup" && req.method === "POST") {
       const user: User = { id: users.length + 1, email: body.email!, password: body.password!, role: "customer" };

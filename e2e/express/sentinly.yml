@@ -5,7 +5,18 @@ app:
   url: http://127.0.0.1:3000
   ready: /health
 actions:
+  # The edits with bodies, as a browser recording would give them.
+  har: ./recording.har
+  ignore:
+    - GET /health
   extra:
+    - GET /health
+    - POST /api/signup
+    - POST /api/login
+    - POST /api/logout
+    - GET /api/users/{id}
+    - GET /files/{name}
+    - GET /login
     - GET /api/bookings
     - GET /api/me
     - GET /api/reports/summary

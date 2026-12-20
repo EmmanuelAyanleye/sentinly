@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { Command } from "commander";
-import { formatDoctor, runDoctor } from "./commands/doctor.js";
+import { formatActions, formatDoctor, runDoctor } from "./commands/doctor.js";
 import { redact } from "./secrets.js";
 import { version } from "./version.js";
 
@@ -17,12 +17,18 @@ program
   .option("--config <path>", "config file", "sentinly.yml")
   .option("--json", "print JSON for CI or an AI coding tool")
   .option("--yes", "confirm the app runs against a test database without asking")
-  .action(async (opts: { config: string; json?: boolean; yes?: boolean }) => {
+  .option("--actions", "also list every action found and what it was matched to")
+  .action(async (opts: { config: string; json?: boolean; yes?: boolean; actions?: boolean }) => {
     const result = await runDoctor({
       configPath: opts.config,
       confirm: { yes: opts.yes, interactive: opts.json ? false : undefined },
     });
-    console.log(redact(opts.json ? JSON.stringify(result, null, 2) : formatDoctor(result)));
+    if (opts.json) {
+      console.log(redact(JSON.stringify(result, null, 2)));
+    } else {
+      if (opts.actions && result.actions) console.log(redact(formatActions(result.actions) + "\n"));
+      console.log(redact(formatDoctor(result)));
+    }
     process.exitCode = result.ok ? EXIT.ok : EXIT.error;
   });
 
