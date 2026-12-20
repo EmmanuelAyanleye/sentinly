@@ -101,6 +101,14 @@ describe("the lock file", () => {
     t({ action: "DELETE /api/bookings/{id}", request: { method: "DELETE", path: "/x" } }),
   ];
 
+  it("never gives two entries the same id", () => {
+    // About 2,000 entries made 6-character ids collide on the Express demo.
+    const many = Array.from({ length: 5000 }, (_, i) => t({ action: `GET /api/thing${i}/{id}` }));
+    const entries = buildEntries(many, config());
+    expect(new Set(entries.map((e) => e.id)).size).toBe(entries.length);
+    expect(entries[0]!.id).toMatch(/^e[0-9a-f]{8}$/);
+  });
+
   it("has stable ids, a fixed order and one entry per line", () => {
     const lock = makeLock(config(), buildEntries(tries, config()));
     const text = formatLock(lock);

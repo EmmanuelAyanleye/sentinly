@@ -31,9 +31,16 @@ export interface LockEntry {
   approved: boolean;
 }
 
-/** The id of an entry: "e" and 6 hex characters of a hash of what it is about. */
-export function entryId(action: string, role: string, target: string, pass: string): string {
-  return "e" + createHash("sha256").update(`${action}\n${role}\n${target}\n${pass}`).digest("hex").slice(0, 6);
+/** The id of an entry: "e" and 8 hex characters of a hash of what it is about (more when two would collide). */
+export function entryId(action: string, role: string, target: string, pass: string, length = 8): string {
+  return "e" + createHash("sha256").update(`${action}\n${role}\n${target}\n${pass}`).digest("hex").slice(0, length);
+}
+
+/** Give entries that share an id a longer one. The same entries always get the same ids. */
+function uniqueIds(entries: LockEntry[]): LockEntry[] {
+  const count = new Map<string, number>();
+  for (const e of entries) count.set(e.id, (count.get(e.id) ?? 0) + 1);
+  return entries.map((e) => ((count.get(e.id) ?? 0) > 1 ? { ...e, id: entryId(e.action, e.role, e.target, e.pass, 16) } : e));
 }
 
 // Worst first: when several tries make one entry, the entry takes the worst result.
@@ -155,7 +162,7 @@ export function buildEntries(tries: Try[], config: Config): LockEntry[] {
     entries.push({ id: entryId(base.action, base.role, base.target, base.pass), ...base, colour, why, verdict: "unreviewed", approved: false });
   }
   const roleRank = new Map(["anonymous", ...config.roles, "broken_token"].map((r, i) => [r, i]));
-  return entries.sort((a, b) => {
+  return uniqueIds(entries).sort((a, b) => {
     const [am, ap] = [splitAction(a.action).method, splitAction(a.action).path];
     const [bm, bp] = [splitAction(b.action).method, splitAction(b.action).path];
     return (
