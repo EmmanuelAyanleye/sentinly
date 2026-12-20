@@ -7,11 +7,14 @@ interface User {
   email: string;
   password: string;
   role: string;
+  plan?: string;
+  org_id?: number;
 }
 
 export interface FakeApp {
   url: string;
   users: User[];
+  orgs: Array<{ id: number; name: string }>;
   requests: string[];
   close: () => Promise<void>;
 }
@@ -19,6 +22,8 @@ export interface FakeApp {
 export async function startFakeApp(): Promise<FakeApp> {
   const users: User[] = [{ id: 1, email: "admin@demo.local", password: "admin-pass", role: "admin" }];
   const tokens = new Map<string, number>();
+  const keys = new Map<string, { userId: number; scope: string }>();
+  const orgs: Array<{ id: number; name: string }> = [];
   const requests: string[] = [];
 
   const parseBody = (body: string, type: string | undefined): Record<string, string> => {
@@ -32,13 +37,20 @@ export async function startFakeApp(): Promise<FakeApp> {
     requests.push(`${req.method} ${url}`);
     const body = parseBody(raw, req.headers["content-type"]);
     const auth = req.headers.authorization?.replace(/^Bearer /, "") ?? /sid=([^;]+)/.exec(req.headers.cookie ?? "")?.[1];
-    const me = auth ? users.find((u) => u.id === tokens.get(auth)) : undefined;
+    const apiKey = req.headers["x-api-key"];
+    const keyed = typeof apiKey === "string" ? keys.get(apiKey) : undefined;
+    const me = keyed
+      ? users.find((u) => u.id === keyed.userId)
+      : auth
+        ? users.find((u) => u.id === tokens.get(auth))
+        : undefined;
 
     if (url === "/health" || url === "/") return sendJson(res, 200, { status: "ok" });
     if (url === "/openapi.json") return sendJson(res, 200, { openapi: "3.1.0", paths: { "/api/x": {} } });
 
     if (url === "/api/signup" && req.method === "POST") {
-      const user = { id: users.length + 1, email: body.email!, password: body.password!, role: "customer" };
+      const user: User = { id: users.length + 1, email: body.email!, password: body.password!, role: "customer" };
+      if (body.org_id !== undefined) user.org_id = Number(body.org_id);
       users.push(user);
       return sendJson(res, 201, { id: user.id, email: user.email });
     }
@@ -59,12 +71,28 @@ export async function startFakeApp(): Promise<FakeApp> {
       if (me.role !== "admin") return sendJson(res, 403, {});
       const user = users.find((u) => u.id === Number(roleMatch[1]));
       if (!user) return sendJson(res, 404, {});
-      user.role = body.role!;
+      if (body.role) user.role = body.role;
+      if (body.plan) user.plan = body.plan;
       return sendJson(res, 200, { id: user.id, role: user.role });
     }
-    if (url === "/api/me") return me ? sendJson(res, 200, { id: me.id, role: me.role }) : sendJson(res, 401, {});
+    if (url === "/api/orgs" && req.method === "POST") {
+      if (me?.role !== "admin") return sendJson(res, 403, {});
+      const org = { id: orgs.length + 10, name: body.name! };
+      orgs.push(org);
+      return sendJson(res, 201, org);
+    }
+    if (url === "/api/keys" && req.method === "POST") {
+      if (!me || keyed) return sendJson(res, 401, {});
+      const key = `k_${randomBytes(6).toString("hex")}`;
+      keys.set(key, { userId: me.id, scope: body.scope ?? "read" });
+      return sendJson(res, 201, { key });
+    }
+    if (url === "/api/me") {
+      if (!me) return sendJson(res, 401, {});
+      return sendJson(res, 200, { id: me.id, role: me.role, ...(me.plan ? { plan: me.plan } : {}), ...(me.org_id ? { org_id: me.org_id } : {}), ...(keyed ? { scope: keyed.scope } : {}) });
+    }
     sendJson(res, 404, {});
   });
 
-  return { url: server.url, users, requests, close: server.close };
+  return { url: server.url, users, orgs, requests, close: server.close };
 }

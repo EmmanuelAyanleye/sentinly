@@ -103,7 +103,13 @@ describe("sign-in", () => {
   });
 });
 
-function config(url: string, accounts: string, auth = "type: token\n  login: POST /api/login\n  body: { email: \"{email}\", password: \"{password}\" }\n  token_field: data.access_token") {
+function config(
+  url: string,
+  accounts: string,
+  auth = "type: token\n  login: POST /api/login\n  body: { email: \"{email}\", password: \"{password}\" }\n  token_field: data.access_token",
+  roles = "customer, staff, admin",
+  extra = "",
+) {
   return `version: 1
 app: { url: ${url} }
 actions: { openapi: /openapi.json }
@@ -111,8 +117,8 @@ auth:
   ${auth}
 accounts:
 ${accounts}
-roles: [customer, staff, admin]
-`;
+roles: [${roles}]
+${extra}`;
 }
 
 const SIGNUP = `  method: signup
@@ -196,6 +202,68 @@ describe("test accounts", () => {
     admin: [{ email: e@t, password: p }, { email: f@t, password: p }]`;
     const loaded = loadConfig("sentinly.yml", tempDir({ "sentinly.yml": config(app.url, seed) }), {});
     await expect(prepareAccounts(loaded, http)).rejects.toThrow(/exited with 3:\ntable users is missing/);
+  });
+
+  it("tenants: makes two organisations, two accounts per role in the first and one in the second", async () => {
+    app = await startFakeApp();
+    const signup = SIGNUP.replace('signup_body: { email: "{email}", password: "{password}" }', 'signup_body: { email: "{email}", password: "{password}", org_id: "{org_id}" }');
+    const tenants = "tenants:\n  create: POST /api/orgs\n  field: org_id\n";
+    const loaded = loadConfig("sentinly.yml", tempDir({ "sentinly.yml": config(app.url, signup, undefined, "customer, staff", tenants) }), {});
+    const accounts = await prepareAccounts(loaded, http, "run2");
+    expect(app.orgs.map((o) => o.name)).toEqual(["sentinly-org-1-run2", "sentinly-org-2-run2"]);
+    expect(accounts.map((a) => a.label)).toEqual(["customer 1", "customer 2", "customer 3 (org 2)", "staff 1", "staff 2", "staff 3 (org 2)"]);
+    expect(accounts.map((a) => a.orgId)).toEqual([10, 10, 11, 10, 10, 11]);
+    expect(app.users.slice(1).map((u) => u.org_id)).toEqual([10, 10, 11, 10, 10, 11]);
+  });
+
+  it("role_bodies: gives a plan role its own set_role body", async () => {
+    app = await startFakeApp();
+    const signup = `${SIGNUP}\n  role_bodies:\n    pro_customer: { role: customer, plan: pro }`;
+    const loaded = loadConfig("sentinly.yml", tempDir({ "sentinly.yml": config(app.url, signup, undefined, "customer, pro_customer") }), {});
+    const { sessions } = await signInAll(loaded, http, await prepareAccounts(loaded, http));
+    const pro = sessions.find((s) => s.role === "pro_customer")!;
+    const me = await http.request("GET", `${app.url}/api/me`, { headers: pro.headers });
+    expect(me.json).toMatchObject({ role: "customer", plan: "pro" });
+  });
+
+  it("api_keys: makes a key for each account of the owning role and signs in with it", async () => {
+    app = await startFakeApp();
+    const keys = "api_keys:\n  readonly_key:\n    of: customer\n    create: POST /api/keys\n    body: { scope: read }\n";
+    const loaded = loadConfig("sentinly.yml", tempDir({ "sentinly.yml": config(app.url, SIGNUP, undefined, "customer, readonly_key", keys) }), {});
+    const accounts = await prepareAccounts(loaded, http);
+    const keyAccounts = accounts.filter((a) => a.role === "readonly_key");
+    expect(keyAccounts.map((a) => [a.label, a.keyOf])).toEqual([
+      ["readonly_key 1", "customer 1"],
+      ["readonly_key 2", "customer 2"],
+    ]);
+    const { sessions, failures } = await signInAll(loaded, http, accounts);
+    expect(failures).toEqual([]);
+    const key1 = sessions.find((s) => s.label === "readonly_key 1")!;
+    expect(Object.keys(key1.headers)).toEqual(["X-API-Key"]);
+    const me = await http.request("GET", `${app.url}/api/me`, { headers: key1.headers });
+    expect(me.json).toMatchObject({ id: keyAccounts[0]!.userId, scope: "read" });
+  });
+
+  it("manual: sorts listed accounts by organisation and uses listed keys as they are", async () => {
+    app = await startFakeApp();
+    const manual = `  method: manual
+  accounts:
+    customer: [{ email: c3@t, password: pw, tenant: 2 }, { email: c1@t, password: pw }, { email: c2@t, password: pw }]
+    readonly_key: [{ token: k1 }, { token: k2 }, { token: k3, tenant: 2 }]`;
+    const extra = "tenants:\n  field: org_id\napi_keys:\n  readonly_key:\n    of: customer\n    header: X-Key\n    scheme: Key\n";
+    const loaded = loadConfig("sentinly.yml", tempDir({ "sentinly.yml": config(app.url, manual, undefined, "customer, readonly_key", extra) }), {});
+    const accounts = await prepareAccounts(loaded, http);
+    expect(accounts.map((a) => a.label)).toEqual([
+      "customer 1",
+      "customer 2",
+      "customer 3 (org 2)",
+      "readonly_key 1",
+      "readonly_key 2",
+      "readonly_key 3 (org 2)",
+    ]);
+    expect(accounts[2]?.email).toBe("c3@t");
+    const { sessions } = await signInAll(loaded, http, accounts.filter((a) => a.role === "readonly_key"));
+    expect(sessions[0]?.headers).toEqual({ "X-Key": "Key k1" });
   });
 
   it("helper: says helpers come later", async () => {
