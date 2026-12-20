@@ -81,6 +81,75 @@ for (const demo of ["fastapi", "express"]) {
 const noBody = ["fastapi", "express"].flatMap((demo) => (doctor[demo]?.actions?.actions ?? []).filter((a) => a.needsBody).map((a) => `${demo} ${a.key}`));
 check("both", "every edit has a body", noBody.length === 0, noBody.join(", "));
 
+// ---- section 6: the main pass shows its holes, deletes don't leak into later tries, nothing is left ----
+const APPS = { fastapi: "http://127.0.0.1:8000", express: "http://127.0.0.1:3000" };
+async function adminStats(demo) {
+  const login = await fetch(`${APPS[demo]}/api/login`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ email: env.DEMO_ADMIN_EMAIL, password: env.DEMO_ADMIN_PASSWORD }),
+  });
+  const headers = demo === "fastapi"
+    ? { Authorization: `Bearer ${(await login.json()).access_token}` }
+    : { Cookie: login.headers.getSetCookie().map((c) => c.split(";")[0]).join("; ") };
+  return (await fetch(`${APPS[demo]}/api/admin/stats`, { headers })).json();
+}
+
+const HOLES = {
+  fastapi: [
+    ["A1", "GET /api/bookings/{booking_id}", "customer", "other", true],
+    ["A2", "PATCH /api/bookings/{booking_id}", "customer", "other", true],
+    ["A3", "GET /api/users/{user_id}", "customer", "other", true],
+    ["A4", "POST /api/bookings/{booking_id}/cancel", "anonymous", "other:customer", false],
+    ["A5", "GET /api/bookings", "customer", "none", true],
+    ["A6", "DELETE /api/bookings/{booking_id}", "staff", "other_tenant", false],
+    ["A7", "GET /api/users/by-username/{username}/bookings", "customer", "other", true],
+    ["A8", "GET /api/exports/bookings.csv", "customer", "none", true],
+  ],
+  express: [
+    ["B1", "DELETE /api/bookings/{id}", "customer", "other", false],
+    ["B2", "POST /api/bookings", "anonymous", "none", false],
+    ["B3", "GET /api/bookings/{id}/invoice", "customer", "other", true],
+    ["B4", "PUT /api/bookings/{id}", "customer", "other", true],
+    ["B6", "GET /api/bookings/{bookingId}/comments/{id}", "customer", "mixed", true],
+    ["B10", "PATCH /api/bookings/{id}", "readonly_key", "own", false],
+    ["B11", "GET /api/reports/summary", "customer", "none", false],
+  ],
+};
+// Correct behaviour next to each hole, so a hole is not just "everything is allowed".
+const CONTROLS = {
+  fastapi: [["DELETE /api/bookings/{booking_id}", "customer", "other", "denied"]],
+  express: [
+    ["GET /api/bookings/{bookingId}/comments/{id}", "customer", "other", "denied"],
+    ["DELETE /api/bookings/{id}", "readonly_key", "own", "denied"],
+    ["GET /api/bookings/{id}", "customer", "other", "denied"],
+  ],
+};
+
+for (const demo of ["fastapi", "express"]) {
+  const { code, json: run } = sentinly(demo, ["map"]);
+  check(demo, "map runs", code === 0 && run?.tries?.length > 0, `exit ${code}`);
+  if (!run) continue;
+  const tries = (action, role, target) => run.tries.filter((t) => t.action === action && t.role === role && t.target === target);
+  for (const [id, action, role, target, leaks] of HOLES[demo]) {
+    const hit = tries(action, role, target).find((t) => t.result === "allowed" && (!leaks || t.leaks.length > 0));
+    check(demo, `${id} shows up: ${role} → ${target} on ${action}${leaks ? ", with a leak" : ""}`, hit);
+  }
+  for (const [action, role, target, result] of CONTROLS[demo]) {
+    const got = tries(action, role, target).map((t) => t.result);
+    check(demo, `control: ${role} → ${target} on ${action} is ${result}`, got.length > 0 && got.every((r) => r === result), got.join(", "));
+  }
+  // A delete never changes a later result: each destructive try has its own record.
+  const destructive = run.tries.filter((t) => t.request.method === "DELETE" || t.action.endsWith("/cancel"));
+  const paths = destructive.map((t) => `${t.action} ${t.request.path}`);
+  check(demo, "every destructive try had its own fresh record", new Set(paths).size === paths.length, `${paths.length - new Set(paths).size} reused`);
+  const ownAfter = run.tries.filter((t) => t.target === "own" && t.result === "skipped");
+  check(demo, "no try lost its record to an earlier delete", ownAfter.length === 0, ownAfter.map((t) => t.reason).join("; "));
+  // Nothing Sentinly made is left: reset ran, and the app holds only its seed admin.
+  const stats = await adminStats(demo);
+  check(demo, "afterwards the database holds only the seed admin", run.leftovers.length === 0 && stats.users === 1 && stats.bookings === 0, JSON.stringify(stats));
+}
+
 const width = Math.max(...results.map((r) => `${r.demo}: ${r.name}`.length));
 for (const r of results) {
   console.log(`${r.ok ? "PASS" : "FAIL"}  ${`${r.demo}: ${r.name}`.padEnd(width)}${r.detail && !r.ok ? `  (${r.detail})` : ""}`);
