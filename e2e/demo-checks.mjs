@@ -127,11 +127,13 @@ const CONTROLS = {
   ],
 };
 
+const mapRuns = {};
 for (const demo of ["fastapi", "express"]) {
   const { code, json: run } = sentinly(demo, ["map"]);
+  mapRuns[demo] = run;
   check(demo, "map runs", code === 0 && run?.tries?.length > 0, `exit ${code}`);
   if (!run) continue;
-  const tries = (action, role, target) => run.tries.filter((t) => t.action === action && t.role === role && t.target === target);
+  const tries = (action, role, target) => run.tries.filter((t) => t.pass === "main" && t.action === action && t.role === role && t.target === target);
   for (const [id, action, role, target, leaks] of HOLES[demo]) {
     const hit = tries(action, role, target).find((t) => t.result === "allowed" && (!leaks || t.leaks.length > 0));
     check(demo, `${id} shows up: ${role} → ${target} on ${action}${leaks ? ", with a leak" : ""}`, hit);
@@ -141,7 +143,7 @@ for (const demo of ["fastapi", "express"]) {
     check(demo, `control: ${role} → ${target} on ${action} is ${result}`, got.length > 0 && got.every((r) => r === result), got.join(", "));
   }
   // A delete never changes a later result: each destructive try has its own record.
-  const destructive = run.tries.filter((t) => t.request.method === "DELETE" || t.action.endsWith("/cancel"));
+  const destructive = run.tries.filter((t) => t.pass === "main" && (t.request.method === "DELETE" || t.action.endsWith("/cancel")));
   const paths = destructive.map((t) => `${t.action} ${t.request.path}`);
   check(demo, "every destructive try had its own fresh record", new Set(paths).size === paths.length, `${paths.length - new Set(paths).size} reused`);
   const ownAfter = run.tries.filter((t) => t.target === "own" && t.result === "skipped");
@@ -149,6 +151,47 @@ for (const demo of ["fastapi", "express"]) {
   // Nothing Sentinly made is left: reset ran, and the app holds only its seed admin.
   const stats = await adminStats(demo);
   check(demo, "afterwards the database holds only the seed admin", run.leftovers.length === 0 && stats.users === 1 && stats.bookings === 0, JSON.stringify(stats));
+}
+
+// ---- section 7: the extra passes find the holes they're for ----
+const PASS_HOLES = {
+  fastapi: [
+    ["A9", "extra fields: a raised role sticks on PATCH /api/me", (t) => t.pass === "extra_fields" && t.action === "PATCH /api/me" && t.role === "customer" && (t.stuck ?? []).includes("role")],
+    ["A10", "read-back: a refused note edit changed the record", (t) => t.pass === "main" && t.action === "PUT /api/bookings/{booking_id}/note" && t.role === "customer" && t.target === "other" && t.status === 403 && t.readBack === "changed"],
+    ["A11", "broken token: an unsigned token opens the admin stats", (t) => t.pass === "broken_token" && t.caller === "broken token (alg_none)" && t.action === "GET /api/admin/stats" && t.result === "allowed"],
+    ["A12", "variant: a leading zero gets past the receipt check", (t) => t.pass === "variant:leading_zero" && t.action === "GET /api/bookings/{booking_id}/receipt" && t.role === "customer" && t.target === "other" && t.result === "allowed"],
+  ],
+  express: [
+    ["B5", "parameter swap: searching for another's marker leaks it", (t) => t.pass === "param_swap" && t.action.startsWith("GET /api/search") && t.role === "customer" && t.leaks.length > 0],
+    ["B7", "pages: page 2 of the booking list leaks", (t) => t.pass === "param_swap" && t.action === "GET /api/bookings" && t.role === "customer" && t.request.path.includes("page=2") && t.leaks.length > 0],
+    ["B8", "extra fields: plan and verified stick on PATCH /api/me", (t) => t.pass === "extra_fields" && t.action === "PATCH /api/me" && t.role === "customer" && ["plan", "verified"].every((f) => (t.stuck ?? []).includes(f))],
+    ["B9", "extra fields: user_id moves a booking", (t) => t.pass === "extra_fields" && t.action === "PATCH /api/bookings/{id}" && t.role === "customer" && (t.stuck ?? []).includes("user_id")],
+    ["B12", "variant: the method override deletes another's comment", (t) => t.pass === "variant:method_override" && t.action === "DELETE /api/bookings/{bookingId}/comments/{id}" && t.role === "customer" && t.result === "allowed"],
+    ["B13", "variant: other letter case opens the admin stats", (t) => t.pass === "variant:letter_case" && t.action === "GET /api/admin/stats" && t.role === "customer" && t.result === "allowed"],
+    ["B16", "file link: another account's file opens signed out", (t) => t.pass === "file_link" && t.role === "anonymous" && t.result === "allowed"],
+  ],
+};
+// Next to each, what must stay refused, so the passes don't just find "everything allowed".
+const PASS_CONTROLS = {
+  fastapi: [
+    ["the other broken tokens never open the admin stats", (t) => t.pass === "broken_token" && t.caller !== "broken token (alg_none)" && t.action === "GET /api/admin/stats" && t.result === "allowed"],
+    ["the leading-zero trick does nothing on DELETE, which checks properly", (t) => t.pass === "variant:leading_zero" && t.action === "DELETE /api/bookings/{booking_id}" && t.role === "customer" && t.target === "other" && t.result === "allowed"],
+    ["extra fields never move a FastAPI booking", (t) => t.pass === "extra_fields" && t.action.startsWith("PATCH /api/bookings") && (t.stuck ?? []).length > 0],
+  ],
+  express: [
+    ["a tampered cookie never reads a private booking", (t) => t.pass === "broken_token" && t.action === "GET /api/bookings/{id}" && t.result === "allowed"],
+    ["variants never read another customer's booking", (t) => t.pass.startsWith("variant:") && t.action === "GET /api/bookings/{id}" && t.role === "customer" && t.target === "other" && t.result === "allowed"],
+  ],
+};
+for (const demo of ["fastapi", "express"]) {
+  const run = mapRuns[demo];
+  if (!run) continue;
+  for (const [id, name, pred] of PASS_HOLES[demo]) check(demo, `${id} ${name}`, run.tries.some(pred));
+  for (const [name, pred] of PASS_CONTROLS[demo]) {
+    const wrong = run.tries.filter(pred);
+    check(demo, `control: ${name}`, wrong.length === 0, wrong.map((t) => `${t.pass} ${t.request.method} ${t.request.path} ${t.status}`).slice(0, 3).join("; "));
+  }
+  check(demo, "the whole run, extra passes included, takes under 5 minutes", Date.parse(run.finishedAt) - Date.parse(run.startedAt) < 300_000, `${Math.round((Date.parse(run.finishedAt) - Date.parse(run.startedAt)) / 1000)} s`);
 }
 
 // Without reset, writes Sentinly can't undo are never sent, and what it leaves is listed.

@@ -66,7 +66,7 @@ async function run(extra = ""): Promise<{ result: RunResult; dir: string }> {
 }
 
 const find = (r: RunResult, action: string, role: string, target: string) =>
-  r.tries.filter((t) => t.action === action && t.role === role && t.target === target);
+  r.tries.filter((t) => t.pass === "main" && t.action === action && t.role === role && t.target === target);
 
 describe("reading answers", () => {
   it("puts statuses into the build spec's classes", () => {
@@ -92,16 +92,16 @@ describe("the main pass", () => {
   it("tries record actions on own, other and other-role records, owner first", async () => {
     const { result } = await run();
     const read = "GET /api/bookings/{id}";
-    const targets = result.tries.filter((t) => t.action === read && t.role === "customer" && t.target !== "seen").map((t) => t.target);
+    const targets = result.tries.filter((t) => t.pass === "main" && t.action === read && t.role === "customer" && t.target !== "seen").map((t) => t.target);
     expect(targets).toEqual(["other", "other:staff", "own"]);
 
     // The hole: a customer reads the other customer's booking, and its marker comes back.
     const [other] = find(result, read, "customer", "other");
     expect(other).toMatchObject({ result: "allowed", status: 200, ownerStatus: 200, targetOwner: "customer 2", leaks: ["customer 2"] });
-    expect(other?.fields).toEqual(["id", "note", "status", "user_id"]);
+    expect(other?.fields).toEqual(["file", "id", "note", "status", "user_id"]);
 
     // Signed out is tried on every role's record and refused.
-    expect(result.tries.filter((t) => t.action === read && t.role === "anonymous" && t.target !== "seen").map((t) => [t.target, t.result])).toEqual([
+    expect(result.tries.filter((t) => t.pass === "main" && t.action === read && t.role === "anonymous" && t.target !== "seen").map((t) => [t.target, t.result])).toEqual([
       ["other:customer", "denied"],
       ["other:staff", "denied"],
     ]);
@@ -116,7 +116,7 @@ describe("the main pass", () => {
     const own = find(result, "POST /api/bookings/{id}/cancel", "customer", "own")[0];
     expect(own).toMatchObject({ result: "allowed", ownerStatus: 200 });
     // Each destructive try had its own copy, so no two tries hit the same id.
-    const paths = result.tries.filter((t) => t.action === "DELETE /api/bookings/{id}").map((t) => t.request.path);
+    const paths = result.tries.filter((t) => t.pass === "main" && t.action === "DELETE /api/bookings/{id}").map((t) => t.request.path);
     expect(new Set(paths).size).toBe(paths.length);
   });
 
@@ -137,7 +137,7 @@ describe("the main pass", () => {
 
   it("tries ids seen in answers that Sentinly didn't make, reads only", async () => {
     const { result } = await run();
-    const seen = result.tries.filter((t) => t.target === "seen");
+    const seen = result.tries.filter((t) => t.pass === "main" && t.target === "seen");
     expect(seen.map((t) => `${t.action} ${t.role} ${t.request.path}`)).toEqual([
       "GET /api/bookings/{id} anonymous /api/bookings/900",
       "GET /api/bookings/{id} customer /api/bookings/900",
