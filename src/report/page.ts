@@ -48,6 +48,8 @@ export interface ReportInput {
   command?: string;
   /** For `sentinly review`: adds Expected and Wrong buttons that save through the local server. */
   review?: { token: string };
+  /** The app's framework, for fix hints in its own terms. */
+  framework?: string;
 }
 
 /** A try's request as sent: the line, a variant's own headers, then the body. */
@@ -57,7 +59,7 @@ export function requestText(t: Try): string {
   return [`${t.request.method} ${t.request.path}`, ...headers, ...(body.length && headers.length ? [""] : []), ...body].join("\n");
 }
 
-export function renderReport({ run, lock, command = "npx sentinly", review }: ReportInput): string {
+export function renderReport({ run, lock, command = "npx sentinly", review, framework }: ReportInput): string {
   const entries = lock.entries;
   // One request per entry, for the details: the try the entry was made from.
   const requestOf = new Map<string, Try>();
@@ -108,7 +110,7 @@ export function renderReport({ run, lock, command = "npx sentinly", review }: Re
       verdict: e.verdict,
       request: t ? requestText(t) : "",
       sentence: sentence(e),
-      hint: e.colour === "red" || e.colour === "yellow" ? hint(e) : "",
+      hint: e.colour === "red" || e.colour === "yellow" ? hint(e, framework) : "",
       replay: `${command} replay ${e.id}`,
     };
   }
@@ -163,7 +165,7 @@ export function renderReport({ run, lock, command = "npx sentinly", review }: Re
   <div class="fhead"><span class="num">${i + 1}</span><span class="sev">${e.verdict === "wrong" ? "Marked wrong" : "Risky"}</span>${many ? `<span class="scope">whole app</span>` : `<code class="act">${esc(e.action)}</code>`}</div>
   <h3>${esc(title)}</h3>${e.verdict === "wrong" ? '<span class="marked">marked wrong</span>' : ""}
   <div class="chips">${reasons}</div>
-  <div class="fix"><span class="fixlabel">Suggested fix</span>${esc(hint(e))}</div>
+  <div class="fix"><span class="fixlabel">Suggested fix</span>${esc(hint(e, framework))}</div>
   <details><summary>Seen ${list.length} time${list.length === 1 ? "" : "s"}${many ? `, on ${actions.length} actions` : ""}, as ${esc(roles.join(", "))}</summary><ul class="seen">${seen}</ul></details>
 </li>`;
   });

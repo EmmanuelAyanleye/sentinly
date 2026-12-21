@@ -1,5 +1,6 @@
 // `sentinly review`: the report page on a local server, with Expected and Wrong
 // buttons. Each mark is saved straight into sentinly/sentinly.lock.
+import { frameworkOf } from "./init.js";
 import { randomBytes, timingSafeEqual } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
@@ -49,7 +50,7 @@ export async function startReview(options: { configPath?: string; cwd?: string; 
       if (!tokenOk(url.searchParams.get("token"))) return send(403, "Open the address sentinly review printed.", "text/plain");
       const lock = readLock(path)!;
       const run = latestRun(loaded.dir) ?? { version: 1, runId: "", startedAt: "", finishedAt: new Date().toISOString(), app: lock.app, roles: lock.roles, accounts: [], actions: [], records: [], tries: [], skipped: [], leftovers: [], reset: { before: false, after: false } };
-      return send(200, renderReport({ run, lock, review: { token } }), "text/html; charset=utf-8");
+      return send(200, renderReport({ run, lock, review: { token }, framework: frameworkOf(loaded.dir, loaded.config.framework) }), "text/html; charset=utf-8");
     }
     if (req.method === "POST" && url.pathname === "/api/verdict") {
       if (!tokenOk(req.headers["x-sentinly-token"] as string | undefined)) return send(403, '{"error":"wrong token"}');

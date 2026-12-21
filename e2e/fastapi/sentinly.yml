@@ -1,5 +1,5 @@
 # Hand-written config for the FastAPI demo, used by e2e/demo-checks.mjs.
-# Section 13's FastAPI helper will write this by itself.
+# The FastAPI helper writes the same setup by itself: e2e section 13 checks it.
 version: 1
 app:
   url: http://127.0.0.1:8000

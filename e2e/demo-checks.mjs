@@ -467,6 +467,45 @@ for (const demo of ["fastapi", "express"]) {
   rmSync(project, { recursive: true, force: true });
 }
 
+// ---- section 13: the FastAPI helper sets up the FastAPI demo with no hand edits ----
+{
+  const demoDir = join(here, "..", "demos", "fastapi");
+  const file = "sentinly.helper.yml";
+  const cli = (args) => spawnSync(process.execPath, [join(here, "..", "dist", "cli.js"), ...args], {
+    cwd: demoDir,
+    env: { ...env, SENTINLY_ADMIN_EMAIL: env.DEMO_ADMIN_EMAIL, SENTINLY_ADMIN_PASSWORD: env.DEMO_ADMIN_PASSWORD },
+    encoding: "utf8",
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  const parse = (out) => {
+    try {
+      return JSON.parse(out);
+    } catch {
+      return undefined;
+    }
+  };
+  // The answers init asks for: where the app runs and who may act on others' records. Nothing else.
+  const init = cli(["init", "--yes", "--json", "--file", file, "--url", "http://127.0.0.1:8000", "--can-access-others", "staff,admin"]);
+  const made = init.status === 0 ? parse(init.stdout) : undefined;
+  check("fastapi", "the FastAPI helper writes sentinly.yml with nothing to fill in", made?.helper === "fastapi" && made.blanks.length === 0, `${init.stderr.slice(0, 200)} ${made?.helperSkipped ?? ""}`);
+  const text = existsSync(join(demoDir, file)) ? readFileSync(join(demoDir, file), "utf8") : "";
+  check("fastapi", "it finds bookings, organisations, the refusal sign, the admin-only actions and reset", ["create: POST /api/bookings", "create: POST /api/orgs", "field: org_id", "\\\"success\\\":false", "GET /api/admin/stats: [admin]", "- POST /api/bookings/{booking_id}/cancel", "-m app.reset"].every((t) => text.includes(t)));
+  const doctor = cli(["doctor", "--yes", "--json", "--config", file]);
+  const result = parse(doctor.stdout);
+  const failed = (result?.checks ?? []).filter((c) => !c.ok).map((c) => `${c.name}: ${c.detail}`);
+  check("fastapi", "the helper's config passes doctor as written", doctor.status === 0 && result?.ok, failed.join("; ").slice(0, 300));
+  // A full map with it gives every planted hole its colour, as the hand-written config does.
+  const map = cli(["map", "--yes", "--json", "--force", "--no-open", "--config", file]);
+  const lockFile = join(demoDir, "sentinly", "sentinly.lock");
+  const lock = map.status === 0 && existsSync(lockFile) ? JSON.parse(readFileSync(lockFile, "utf8")) : undefined;
+  const wrong = COLOURS.fastapi.filter(([, action, role, target, pass, colour]) => lock?.entries.find((x) => x.action === action && x.role === role && x.target === target && x.pass === pass)?.colour !== colour);
+  check("fastapi", "mapping with the helper's config gives every hole and trap its colour", lock !== undefined && wrong.length === 0, wrong.map((w) => w[0]).join(", ") || map.stderr.slice(0, 200));
+  const stray = (lock?.entries ?? []).filter((e) => e.colour === "red" && !RED_ACTIONS.fastapi.has(e.action) && !RED_ANYWHERE.fastapi(e));
+  check("fastapi", "and nothing outside the planted holes is red", lock !== undefined && stray.length === 0, stray.slice(0, 3).map((e) => `${e.action} ${e.role}>${e.target} [${e.pass}]`).join("; "));
+  rmSync(join(demoDir, file), { force: true });
+  rmSync(join(demoDir, "sentinly"), { recursive: true, force: true });
+}
+
 // Without reset, writes Sentinly can't undo are never sent, and what it leaves is listed.
 {
   const dir = join(here, "fastapi");
