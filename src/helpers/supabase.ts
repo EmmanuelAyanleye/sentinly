@@ -4,6 +4,7 @@
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
+import type { HelperItem } from "../run/journal.js";
 import { HelperError, hostsOf, isLocalHost } from "./python.js";
 
 export interface SupabaseStatus {
@@ -59,11 +60,31 @@ export function supabaseStatus(dir: string): SupabaseStatus {
   return status;
 }
 
-/** Run SQL with psql against the local database. Errors in one statement don't stop the rest. */
+/**
+ * libpq settings that would send psql somewhere other than DB_URL (PGHOSTADDR wins over the
+ * URL's host), or change who it connects as. psql never sees them.
+ */
+const PG_ENV = /^PG(HOST|HOSTADDR|PORT|DATABASE|USER|PASSWORD|PASSFILE|SERVICE|SERVICEFILE|OPTIONS|SSL.*|TARGETSESSIONATTRS|CONNECT_TIMEOUT)$/;
+
+/**
+ * Run SQL with psql against the local database, going only where DB_URL says. A statement
+ * that's refused doesn't stop the rest (that's what the checks look for); psql failing to
+ * connect or run stops the helper.
+ */
 export function runSql(dbUrl: string, sql: string): { out: string; err: string } {
-  const run = spawnSync("psql", [dbUrl, "-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=0"], { input: sql, encoding: "utf8", timeout: 300_000, maxBuffer: 64 * 1024 * 1024 });
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => !PG_ENV.test(k)));
+  const run = spawnSync("psql", [dbUrl, "-X", "-q", "-A", "-t", "-v", "ON_ERROR_STOP=0"], { input: sql, encoding: "utf8", timeout: 300_000, maxBuffer: 64 * 1024 * 1024, env: { ...env, PGCONNECT_TIMEOUT: "10" } });
   if (run.error) throw new HelperError(`Couldn't run psql (the PostgreSQL client), which the Supabase helper needs: ${run.error.message}`);
+  if (run.status !== 0) {
+    throw new HelperError(`psql couldn't reach the local database (exit ${run.status ?? "signal"}): ${run.stderr.trim().split("\n").slice(-2).join(" ")}`);
+  }
   return { out: run.stdout, err: run.stderr };
+}
+
+/** The project's migrations: when there are any, an empty schema means the read went wrong. */
+export function hasMigrations(dir: string): boolean {
+  const root = join(dir, "supabase", "migrations");
+  return existsSync(root) && readdirSync(root).some((f) => f.endsWith(".sql"));
 }
 
 /** The JSON lines a script printed with select json_build_object(...). */
@@ -229,22 +250,72 @@ async function keyColumn(status: SupabaseStatus, schema: string, table: string):
   return jsonLines<{ col: string }>(out)[0]?.col ?? "id";
 }
 
-/** Remove a run's test users (their rows go with them). Returns how many went. */
-export async function removeSupabaseAccounts(status: SupabaseStatus, runId: string): Promise<number> {
+/** Remove a run's test users (their rows go with them, where the schema cascades). Returns what went and what wouldn't. */
+export async function removeSupabaseAccounts(status: SupabaseStatus, runId: string): Promise<{ removed: number; failed: string[] }> {
   const api = status.apiUrl.replace(/\/+$/, "");
   // Find them all first: deleting while paging would skip some.
-  const ours: string[] = [];
+  const ours: Array<{ id: string; email: string }> = [];
   for (let page = 1; page < 50; page++) {
     const res = await fetch(`${api}/auth/v1/admin/users?page=${page}&per_page=200`, { headers: admin(status), signal: AbortSignal.timeout(30_000) });
     const body = (await res.json().catch(() => ({}))) as { users?: Array<{ id: string; email?: string }> };
     const users = body.users ?? [];
-    ours.push(...users.filter((x) => x.email?.endsWith(`-${runId}@sentinly.test`)).map((u) => u.id));
+    ours.push(...users.filter((x) => x.email?.endsWith(`-${runId}@sentinly.test`)).map((u) => ({ id: u.id, email: u.email! })));
     if (users.length < 200) break;
   }
   let removed = 0;
-  for (const id of ours) {
-    const del = await fetch(`${api}/auth/v1/admin/users/${id}`, { method: "DELETE", headers: admin(status), signal: AbortSignal.timeout(30_000) });
-    if (del.ok) removed++;
+  const failed: string[] = [];
+  for (const { id, email } of ours) {
+    const del = await fetch(`${api}/auth/v1/admin/users/${id}`, { method: "DELETE", headers: admin(status), signal: AbortSignal.timeout(30_000) }).catch(() => undefined);
+    if (del?.ok) removed++;
+    // Often rows that reference the user without on delete cascade.
+    else failed.push(`${email} (delete answered ${del?.status ?? "nothing"})`);
   }
-  return removed;
+  return { removed, failed };
+}
+
+// ---------- files and rows the checks make ----------
+
+/** Delete files from a bucket with the admin key. Returns the paths that are gone, checked by listing the bucket after. */
+export async function removeFiles(status: SupabaseStatus, bucket: string, paths: string[]): Promise<string[]> {
+  const api = status.apiUrl.replace(/\/+$/, "");
+  await fetch(`${api}/storage/v1/object/${bucket}`, { method: "DELETE", headers: admin(status), body: JSON.stringify({ prefixes: paths }), signal: AbortSignal.timeout(30_000) }).catch(() => undefined);
+  const gone: string[] = [];
+  for (const path of paths) {
+    const slash = path.lastIndexOf("/");
+    const [folder, name] = slash < 0 ? ["", path] : [path.slice(0, slash), path.slice(slash + 1)];
+    const res = await fetch(`${api}/storage/v1/object/list/${bucket}`, {
+      method: "POST",
+      headers: admin(status),
+      body: JSON.stringify({ prefix: folder, search: name, limit: 10 }),
+      signal: AbortSignal.timeout(30_000),
+    }).catch(() => undefined);
+    if (!res?.ok) continue;
+    const listed = (await res.json().catch(() => undefined)) as Array<{ name?: string }> | undefined;
+    if (Array.isArray(listed) && !listed.some((o) => o.name === name)) gone.push(path);
+  }
+  return gone;
+}
+
+/**
+ * Remove what an interrupted run's checks made (files, and rows found by their marker).
+ * Returns what couldn't be removed, for the leftovers list.
+ */
+export async function removeItems(status: SupabaseStatus, items: HelperItem[]): Promise<string[]> {
+  const left: string[] = [];
+  const files = new Map<string, string[]>();
+  for (const item of items) if (item.kind === "file") files.set(item.bucket, [...(files.get(item.bucket) ?? []), item.path]);
+  for (const [bucket, paths] of files) {
+    const gone = new Set(await removeFiles(status, bucket, paths));
+    const stuck = paths.filter((p) => !gone.has(p));
+    if (stuck.length) left.push(`${stuck.length} file${stuck.length === 1 ? "" : "s"} in storage bucket ${bucket}: ${stuck.join(", ")}`);
+  }
+  const rows = items.filter((i): i is Extract<HelperItem, { kind: "rows" }> => i.kind === "rows");
+  if (rows.length) {
+    const sql = rows
+      .map((r) => `with d as (delete from public.${ident(r.table)} where ${ident(r.column)} = any(array[${r.values.map(sqlText).join(", ")}]) returning 1) select json_build_object('table', ${sqlText(r.table)}, 'n', count(*)) from d;`)
+      .join("\n");
+    const { err } = runSql(status.dbUrl, sql);
+    if (err.trim()) left.push(`rows the edge function checks made in ${rows.map((r) => r.table).join(", ")} (${err.trim().split("\n")[0]})`);
+  }
+  return left;
 }

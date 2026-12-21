@@ -5,8 +5,9 @@
 //   - edge functions, called by every caller with ids from other accounts' records.
 // Each check becomes a try, in the lock like any other: actions are named as the
 // browser would call them (GET /rest/v1/bookings, POST /functions/v1/<name>).
+import type { HelperItem } from "../run/journal.js";
 import type { Try } from "../run/results.js";
-import { ident, jsonLines, readSchema, runSql, sampleValue, sqlText, type Schema, type SupabaseStatus, type Table } from "./supabase.js";
+import { ident, jsonLines, readSchema, removeFiles, runSql, sampleValue, sqlText, type Schema, type SupabaseStatus, type Table } from "./supabase.js";
 
 export interface SupabaseCaller {
   label: string;
@@ -32,6 +33,8 @@ export interface CheckInput {
   functions: string[];
   /** Roles that may act on other accounts' rows (can_access_others): moving a row is theirs to do. */
   mayCross?: string[];
+  /** The run's journal: each file and committed row is noted before it's made, and dropped once it's gone. */
+  track?: { add(item: HelperItem): void; remove(item: HelperItem): void };
 }
 
 const ANONYMOUS = "anonymous";
@@ -79,11 +82,16 @@ function become(caller: SupabaseCaller): string {
   return `set local role ${caller.userId ? "authenticated" : "anon"};\nselect set_config('request.jwt.claims', ${sqlText(JSON.stringify(claims))}, true);\n`;
 }
 
+/** The text column a new row's marker goes in. */
+export function markerColumn(t: Table): string | undefined {
+  return t.columns.find((c) => c.name !== t.owner && !t.primaryKey.includes(c.name) && /^(text|character varying|varchar)/.test(c.type))?.name;
+}
+
 /** The required columns a new row needs, with values, beside the owner. */
 function rowValues(t: Table, marker: string, owner: string): { cols: string[]; vals: string[] } {
   const cols: string[] = [];
   const vals: string[] = [];
-  const text = t.columns.find((c) => c.name !== t.owner && !t.primaryKey.includes(c.name) && /^(text|character varying|varchar)/.test(c.type));
+  const text = t.columns.find((c) => c.name === markerColumn(t));
   for (const c of t.columns) {
     if (c.name === t.owner) {
       cols.push(ident(c.name));
@@ -230,10 +238,14 @@ export async function storageChecks(input: CheckInput, schema: Schema): Promise<
     for (const owner of input.owners) {
       const path = `${owner.userId}/sentinly-${input.runId}-${slug(owner.label)}.txt`;
       const body = `${markerOf(input.runId, owner.label)}\n`;
+      input.track?.add({ kind: "file", bucket: bucket.id, path });
       const own = await call(`${api}/storage/v1/object/${bucket.id}/${path}`, { method: "POST", headers: { ...authHeaders(status, owner), "Content-Type": "text/plain", "x-upsert": "true" }, body });
       if (!own || own.status > 299) {
         const admin = await call(`${api}/storage/v1/object/${bucket.id}/${path}`, { method: "POST", headers: { ...serviceHeaders(status), "Content-Type": "text/plain", "x-upsert": "true" }, body });
-        if (!admin || admin.status > 299) continue;
+        if (!admin || admin.status > 299) {
+          input.track?.remove({ kind: "file", bucket: bucket.id, path });
+          continue;
+        }
       }
       files.set(owner.label, path);
     }
@@ -255,7 +267,8 @@ export async function storageChecks(input: CheckInput, schema: Schema): Promise<
       }
     } finally {
       if (files.size) {
-        await call(`${api}/storage/v1/object/${bucket.id}`, { method: "DELETE", headers: { ...serviceHeaders(status), "Content-Type": "application/json" }, body: JSON.stringify({ prefixes: [...files.values()] }) });
+        const gone = await removeFiles(status, bucket.id, [...files.values()]);
+        for (const path of gone) input.track?.remove({ kind: "file", bucket: bucket.id, path });
       }
     }
   }
@@ -265,12 +278,19 @@ export async function storageChecks(input: CheckInput, schema: Schema): Promise<
 // ---------- edge functions ----------
 
 /** Real rows for each owner in every owned table (committed, removed after), for edge functions to be asked about. */
-function makeRows(input: CheckInput, schema: Schema): { ids: Map<string, Record<string, string>>; undo: string } {
+function makeRows(input: CheckInput, schema: Schema): { ids: Map<string, Record<string, string>>; undo: string; items: HelperItem[] } {
   const ids = new Map<string, Record<string, string>>();
   const parts: string[] = [];
   const undo: string[] = [];
+  const items: HelperItem[] = [];
   for (const t of schema.tables.filter((x) => x.owner && x.primaryKey.length === 1 && x.primaryKey[0] !== x.owner)) {
     const pk = t.primaryKey[0]!;
+    // Only tables with a text column, which carries the marker the rows are found by later.
+    const text = markerColumn(t);
+    if (!text) continue;
+    const item: HelperItem = { kind: "rows", table: t.name, column: text, values: input.owners.map((o) => markerOf(input.runId, o.label)) };
+    input.track?.add(item);
+    items.push(item);
     for (const owner of input.owners) {
       const { cols, vals } = rowValues(t, markerOf(input.runId, owner.label), owner.userId!);
       parts.push(`with i as (insert into public.${ident(t.name)} (${cols.join(", ")}) values (${vals.join(", ")}) returning ${ident(pk)}::text as id) select json_build_object('owner', ${sqlText(owner.label)}, 'table', ${sqlText(t.name)}, 'id', id) from i;`);
@@ -282,7 +302,7 @@ function makeRows(input: CheckInput, schema: Schema): { ids: Map<string, Record<
     const t = schema.tables.find((x) => x.name === r.table)!;
     undo.push(`delete from public.${ident(r.table)} where ${ident(t.primaryKey[0]!)}::text = ${sqlText(r.id)};`);
   }
-  return { ids, undo: undo.join("\n") };
+  return { ids, undo: undo.join("\n"), items };
 }
 
 export async function functionChecks(input: CheckInput, schema: Schema): Promise<Try[]> {
@@ -298,7 +318,7 @@ export async function functionChecks(input: CheckInput, schema: Schema): Promise
       await new Promise((r) => setTimeout(r, 5000));
     }
   }
-  const { ids, undo } = makeRows(input, schema);
+  const { ids, undo, items } = makeRows(input, schema);
   const tries: Try[] = [];
   try {
     for (const fn of fns) {
@@ -328,6 +348,7 @@ export async function functionChecks(input: CheckInput, schema: Schema): Promise
     }
   } finally {
     if (undo) runSql(input.status.dbUrl, undo);
+    for (const item of items) input.track?.remove(item);
   }
   return tries;
 }

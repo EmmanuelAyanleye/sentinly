@@ -9,7 +9,8 @@ import { assertLocalAddress } from "../config/safety.js";
 import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl } from "../http.js";
 import { signIn } from "../auth/signin.js";
-import { dropLeftJournal, Journal, readLeftJournal, setLeftJournalAside, type JournalData } from "./journal.js";
+import { dropLeftJournal, Journal, readLeftJournal, setLeftJournalAside, type HelperItem, type JournalData } from "./journal.js";
+import { removeItems, supabaseStatus } from "../helpers/supabase.js";
 import { ANONYMOUS, MainPass, RunStopped, type RecordRef, type StopFlag } from "./main-pass.js";
 import { CheckedRun } from "./checks.js";
 import { actionInScope, type Scope } from "../lock/scope.js";
@@ -127,7 +128,14 @@ async function cleanUpEarlierRun(loaded: LoadedConfig, http: HttpClient, left: J
   }
   const made = [...(left.accounts ? [`${left.accounts} test accounts`] : []), ...(left.orgs ? [`${left.orgs} test organisations`] : [])];
   if (made.length) out.push(`${made.join(" and ")} from run ${left.runId} (set reset to remove them)`);
-  // Accounts a helper made are removed the same way they were made.
+  // Files and rows the Supabase checks made, then accounts a helper made, the way they were made.
+  if (left.helper?.length) {
+    try {
+      out.push(...(await removeItems(supabaseStatus(loaded.dir), left.helper)));
+    } catch (err) {
+      out.push(`what the Supabase checks of run ${left.runId} made (${(err as Error).message})`);
+    }
+  }
   out.push(...(await removeHelperAccounts(loaded, left.runId)));
   dropLeftJournal(loaded.dir);
   return out;
@@ -273,6 +281,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
         owners: sessions.filter((s) => !s.keyOf).map(asCaller),
         runId,
         ...(config.can_access_others ? { mayCross: config.can_access_others } : {}),
+        ...(journal ? { track: { add: (i: HelperItem) => journal!.addHelper(i), remove: (i: HelperItem) => journal!.removeHelper(i) } } : {}),
         ...(scope.actions?.length ? { onlyActions: new Set(supabaseActions(supabase).filter((a) => actionInScope(scope, a))) } : {}),
         log,
       });

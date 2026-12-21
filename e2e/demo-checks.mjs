@@ -591,6 +591,24 @@ for (const demo of ["fastapi", "express"]) {
   check("supabase", "nothing outside the planted holes is red", lock !== undefined && stray.length === 0, stray.slice(0, 3).map((e) => `${e.action} ${e.role}>${e.target} [${e.pass}] ${e.why}`).join("; "));
   const leftovers = parse(map.stdout)?.result?.leftovers ?? parse(map.stdout)?.leftovers;
   check("supabase", "the run leaves no test users or files behind", Array.isArray(leftovers) && leftovers.length === 0, JSON.stringify(leftovers));
+  // kill -9 while the storage check's files are in the bucket: the next map removes them.
+  {
+    const db = "postgresql://postgres:postgres@127.0.0.1:54322/postgres";
+    const count = () => Number(spawnSync("psql", [db, "-Atc", "select count(*) from storage.objects where name like '%sentinly-%'"], { encoding: "utf8" }).stdout.trim() || 0);
+    const { spawn } = await import("node:child_process");
+    const child = spawn(process.execPath, [join(here, "..", "dist", "cli.js"), "map", "--yes", "--json", "--force", "--no-open", "--config", file], { cwd: demoDir, env, stdio: "ignore" });
+    let seen = 0;
+    for (let i = 0; i < 600 && seen === 0; i++) {
+      seen = count();
+      if (!seen) await new Promise((r) => setTimeout(r, 50));
+    }
+    child.kill("SIGKILL");
+    await new Promise((r) => setTimeout(r, 1000));
+    const left = count();
+    const again = cli(["map", "--yes", "--json", "--force", "--no-open", "--config", file]);
+    const afterLeftovers = parse(again.stdout)?.leftovers;
+    check("supabase", "after kill -9 mid-run, the next map removes the files it left", left > 0 && count() === 0 && Array.isArray(afterLeftovers) && afterLeftovers.length === 0, `left ${left}, now ${count()}, ${JSON.stringify(afterLeftovers)}`);
+  }
   rmSync(join(demoDir, file), { force: true });
   rmSync(join(demoDir, "sentinly"), { recursive: true, force: true });
 }

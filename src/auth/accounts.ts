@@ -275,9 +275,12 @@ export async function removeHelperAccounts(loaded: LoadedConfig, runId: string):
   const helper = accountHelper(loaded);
   if (loaded.config.accounts.method !== "helper" || !helper) return [];
   try {
-    if (helper === "django") removeDjangoAccounts(loaded.dir, runId);
-    else await removeSupabaseAccounts(supabaseStatus(loaded.dir), runId);
-    return [];
+    if (helper === "django") {
+      removeDjangoAccounts(loaded.dir, runId);
+      return [];
+    }
+    const { failed } = await removeSupabaseAccounts(supabaseStatus(loaded.dir), runId);
+    return failed.length ? [`${failed.length} test user${failed.length === 1 ? "" : "s"} the Supabase admin API wouldn't delete: ${failed.join(", ")}`] : [];
   } catch (err) {
     return [`the test accounts of run ${runId} (${(err as Error).message})`];
   }

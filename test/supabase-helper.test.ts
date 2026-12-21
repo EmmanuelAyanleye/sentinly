@@ -1,9 +1,15 @@
-import { describe, expect, it } from "vitest";
+import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config/load.js";
 import { helperConfigText } from "../src/helpers/config-text.js";
 import { rlsScript, targetsOf, type SupabaseCaller } from "../src/helpers/supabase-checks.js";
 import { supabaseActions } from "../src/helpers/supabase-run.js";
-import { sampleValue, type Schema } from "../src/helpers/supabase.js";
+import { HelperError } from "../src/helpers/python.js";
+import { runSql, sampleValue, type Schema } from "../src/helpers/supabase.js";
+import { schemaOf } from "../src/helpers/supabase-run.js";
+import { Journal, journalPath } from "../src/run/journal.js";
+import { tempDir } from "./helpers.js";
 import type { LockEntry } from "../src/lock/entries.js";
 import { hint } from "../src/report/hints.js";
 
@@ -106,5 +112,53 @@ describe("the Supabase helper", () => {
     expect(hint(e({ pass: "storage", action: "GET /storage/v1/object/receipts/{path}" }), "supabase")).toContain("storage.foldername");
     expect(hint(e({ pass: "extra_fields", action: "PATCH /rest/v1/profiles", stuck: ["role"] }), "supabase")).toContain("revoke update (role) on profiles");
     expect(hint(e({ role: "anonymous", action: "GET /rest/v1/invoices" }), "supabase")).toContain("enable row level security");
+  });
+});
+
+describe("the Supabase helper's database access", () => {
+  const path = process.env.PATH;
+  afterEach(() => {
+    process.env.PATH = path;
+    delete process.env.PGHOSTADDR;
+    delete process.env.PGSERVICE;
+  });
+  /** A stand-in psql on the PATH. */
+  function fakePsql(script: string): void {
+    const dir = tempDir();
+    writeFileSync(join(dir, "psql"), `#!/bin/sh\n${script}\n`);
+    chmodSync(join(dir, "psql"), 0o755);
+    process.env.PATH = `${dir}:${path}`;
+  }
+  const status = { apiUrl: "http://127.0.0.1:54321", dbUrl: "postgresql://postgres:postgres@127.0.0.1:54322/postgres", anonKey: "a", serviceKey: "s" };
+
+  it("runs psql without the PG settings that would send it elsewhere", () => {
+    process.env.PGHOSTADDR = "203.0.113.10";
+    process.env.PGSERVICE = "prod";
+    fakePsql('cat >/dev/null; echo "{\\"hostaddr\\": \\"$PGHOSTADDR\\", \\"service\\": \\"$PGSERVICE\\"}"');
+    expect(JSON.parse(runSql(status.dbUrl, "select 1;").out.trim())).toEqual({ hostaddr: "", service: "" });
+  });
+
+  it("stops when psql fails, and when a project with migrations reads as having no tables", () => {
+    fakePsql('cat >/dev/null; echo "psql: error: connection to server failed" >&2; exit 2');
+    expect(() => runSql(status.dbUrl, "select 1;")).toThrow(/psql couldn't reach the local database \(exit 2\): psql: error: connection to server failed/);
+    fakePsql("cat >/dev/null; exit 0");
+    const project = tempDir({ "supabase/config.jsonc": "{}", "supabase/migrations/1_init.sql": "create table t (id int);" });
+    expect(() => schemaOf(project, status)).toThrow(HelperError);
+    expect(() => schemaOf(project, status)).toThrow(/has no public tables, but the project has migrations/);
+    // With no migrations, an empty schema is just an empty project.
+    expect(schemaOf(tempDir({ "supabase/config.jsonc": "{}" }), status).tables).toEqual([]);
+  });
+
+  it("journals each file and row before it's made, and drops it once it's gone", () => {
+    const dir = tempDir();
+    mkdirSync(join(dir, "sentinly"), { recursive: true });
+    const journal = new Journal(dir, { runId: "r1", startedAt: "", app: "x", orgs: 0, records: [] });
+    const file = { kind: "file" as const, bucket: "receipts", path: "u1/sentinly-r1-customer-1.txt" };
+    const rows = { kind: "rows" as const, table: "bookings", column: "note", values: ["sn-mark-r1-customer-1"] };
+    journal.addHelper(file);
+    journal.addHelper(rows);
+    expect(JSON.parse(readFileSync(journalPath(dir), "utf8")).helper).toEqual([file, rows]);
+    journal.removeHelper(file);
+    expect(JSON.parse(readFileSync(journalPath(dir), "utf8")).helper).toEqual([rows]);
   });
 });

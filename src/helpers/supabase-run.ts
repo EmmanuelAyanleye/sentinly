@@ -4,7 +4,7 @@ import type { LoadedConfig } from "../config/load.js";
 import type { HttpClient } from "../http.js";
 import type { HelperSetup } from "./config-text.js";
 import { HelperError } from "./python.js";
-import { edgeFunctions, isSupabaseProject, readSchema, supabaseStatus, type Schema, type SupabaseStatus } from "./supabase.js";
+import { edgeFunctions, hasMigrations, isSupabaseProject, readSchema, supabaseStatus, type Schema, type SupabaseStatus } from "./supabase.js";
 
 export interface SupabaseContext {
   status: SupabaseStatus;
@@ -22,7 +22,16 @@ export function prepareSupabase(loaded: LoadedConfig, http: HttpClient): Supabas
   if (!usesSupabase(loaded)) return undefined;
   const status = supabaseStatus(loaded.dir);
   http.defaultHeaders = { ...http.defaultHeaders, apikey: status.anonKey };
-  return { status, schema: readSchema(status.dbUrl), functions: edgeFunctions(loaded.dir) };
+  return { status, schema: schemaOf(loaded.dir, status), functions: edgeFunctions(loaded.dir) };
+}
+
+/** The schema, or a stop when it reads as empty in a project whose migrations make tables: never a pass on nothing. */
+export function schemaOf(dir: string, status: SupabaseStatus): Schema {
+  const schema = readSchema(status.dbUrl);
+  if (schema.tables.length === 0 && hasMigrations(dir)) {
+    throw new HelperError(`The local database at ${status.dbUrl.replace(/\/\/[^@]*@/, "//")} has no public tables, but the project has migrations. Run supabase db reset (or supabase start), then try again.`);
+  }
+  return schema;
 }
 
 /** The actions the helper tries, named as the browser calls them. */
@@ -47,7 +56,7 @@ export interface SupabaseAnswers {
 /** The whole config for a Supabase project, from the running local stack. */
 export function supabaseSetup(dir: string, answers: SupabaseAnswers = {}): HelperSetup {
   const status = supabaseStatus(dir);
-  const schema = readSchema(status.dbUrl);
+  const schema = schemaOf(dir, status);
   const functions = edgeFunctions(dir);
   const roles = answers.roles?.length ? answers.roles : schema.roles;
   if (!roles.length) throw new HelperError("No roles found (like a role column with a check constraint on a profiles table). Pass them with --roles.");

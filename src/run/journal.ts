@@ -19,6 +19,12 @@ export interface JournalRecord {
   owner?: { label: string; email?: string };
 }
 
+/**
+ * Things a helper makes outside the app's own actions: a file in a storage bucket, or rows
+ * found by the marker in one column. Noted before they're made.
+ */
+export type HelperItem = { kind: "file"; bucket: string; path: string } | { kind: "rows"; table: string; column: string; values: string[] };
+
 export interface JournalData {
   runId: string;
   startedAt: string;
@@ -28,6 +34,8 @@ export interface JournalData {
   /** Test organisations made. */
   orgs: number;
   records: JournalRecord[];
+  /** What a helper made, for the next run to remove when this one couldn't. */
+  helper?: HelperItem[];
 }
 
 export function journalPath(projectDir: string): string {
@@ -65,6 +73,17 @@ export class Journal {
 
   remove(resource: string, id: string | number): void {
     this.data.records = this.data.records.filter((r) => !(r.resource === resource && r.id === id));
+    this.write();
+  }
+
+  addHelper(item: HelperItem): void {
+    this.data.helper = [...(this.data.helper ?? []), item];
+    this.write();
+  }
+
+  removeHelper(item: HelperItem): void {
+    const key = JSON.stringify(item);
+    this.data.helper = (this.data.helper ?? []).filter((i) => JSON.stringify(i) !== key);
     this.write();
   }
 
