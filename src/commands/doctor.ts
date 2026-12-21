@@ -3,7 +3,10 @@ import { collectActions, type ActionMap } from "../actions/collect.js";
 import { HarError } from "../actions/har.js";
 import { OpenApiError } from "../actions/openapi.js";
 import { AccountsError, accountsWrite, prepareAccounts, runCommand, signInAll } from "../auth/accounts.js";
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { ensureTestDatabaseConfirmed, NotConfirmedError, type ConfirmOptions } from "../config/confirm.js";
+import { findBlanks } from "./init.js";
 import { ConfigError, loadConfig, type LoadedConfig } from "../config/load.js";
 import { checkLocalAddress, SafetyError } from "../config/safety.js";
 import { HttpClient, joinUrl, type FetchLike } from "../http.js";
@@ -193,6 +196,21 @@ async function cleanUpAfterCheck(loaded: LoadedConfig, made: { accounts: number;
 export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResult> {
   const checks: Check[] = [];
   const done = (): DoctorResult => ({ ok: checks.every((c) => c.ok), checks });
+
+  // 0. Blanks init left for the developer, named line by line.
+  const configFile = resolve(options.cwd ?? process.cwd(), options.configPath ?? "sentinly.yml");
+  if (existsSync(configFile)) {
+    const blanks = findBlanks(readFileSync(configFile, "utf8"));
+    if (blanks.length) {
+      checks.push({
+        name: "Every blank is filled in",
+        ok: false,
+        detail: `${blanks.length} left in ${options.configPath ?? "sentinly.yml"}`,
+        fix: blanks.join("; "),
+      });
+      return done();
+    }
+  }
 
   // 1. The config itself.
   let loaded: LoadedConfig;

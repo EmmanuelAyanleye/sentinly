@@ -2,7 +2,8 @@
 // Needs both demos running (FastAPI on 8000, Express on 3000) and `npm run build`.
 // Usage: node e2e/demo-checks.mjs
 import { spawnSync } from "node:child_process";
-import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -420,6 +421,52 @@ for (const demo of ["fastapi", "express"]) {
   check("express", "approving the fix brings check back to 0", sentinly("express", ["check", "--config", fixedCfg]).code === 0);
   for (const f of [planted, fixedCfg]) rmSync(join(here, "express", f));
 }
+// ---- section 12: init sets up the Express demo, with blanks filled by hand ----
+{
+  const project = mkdtempSync(join(tmpdir(), "sentinly-init-"));
+  const demo = join(here, "..", "demos", "express");
+  cpSync(join(demo, "src"), join(project, "src"), { recursive: true });
+  cpSync(join(demo, "package.json"), join(project, "package.json"));
+  const cli = (args) => spawnSync(process.execPath, [join(here, "..", "dist", "cli.js"), ...args], {
+    cwd: project,
+    env: { ...env, SENTINLY_ADMIN_EMAIL: env.DEMO_ADMIN_EMAIL, SENTINLY_ADMIN_PASSWORD: env.DEMO_ADMIN_PASSWORD },
+    encoding: "utf8",
+  });
+  const init = cli(["init", "--yes", "--json", "--roles", "customer,staff,admin", "--can-access-others", "staff,admin", "--plans", "pro_customer", "--keys", "readonly_key"]);
+  const made = init.status === 0 ? JSON.parse(init.stdout) : undefined;
+  check("express", "init writes sentinly.yml with clear blanks", init.status === 0 && made?.framework === "express" && made.blanks.length > 0, init.stderr.slice(0, 200));
+  // What a developer types into each blank.
+  const value = (line, v) => line.replace(/: ".*"$/, `: ${v}`);
+  const filled = readFileSync(join(project, "sentinly.yml"), "utf8")
+    .split("\n")
+    .map((line) => {
+      if (!line.includes("<FILL IN")) return line;
+      if (/^\s+body: .*one booking/.test(line)) return value(line, '{ date: "2027-01-10", seats: 2, note: "{marker}" }');
+      if (/^\s+body: .*one comment/.test(line)) return value(line, '{ text: "{marker}" }');
+      if (/^\s+update_body:/.test(line)) return value(line, "{ seats: 3 }");
+      if (/^\s+har:/.test(line)) return value(line, JSON.stringify(join(here, "express", "recording.har")));
+      if (/^\s+pro_customer:/.test(line)) return value(line, "{ role: customer, plan: pro }");
+      if (/^\s+create: .*makes a key/.test(line)) return value(line, "POST /api/keys");
+      if (/^\s+body: .*key with this role/.test(line)) return value(line, "{ scope: read }");
+      return line;
+    })
+    .join("\n")
+    .replace(/^# reset: .*$/m, `reset: cd ${JSON.stringify(demo)} && npm run --silent reset`);
+  writeFileSync(join(project, "sentinly.yml"), filled);
+  const doctor = cli(["doctor", "--yes", "--json"]);
+  let result;
+  try {
+    result = JSON.parse(doctor.stdout);
+  } catch {
+    result = undefined;
+  }
+  const failed = (result?.checks ?? []).filter((c) => !c.ok).map((c) => `${c.name}: ${c.detail} ${c.fix ?? ""}`);
+  check("express", "init plus the blanks filled by hand passes doctor", doctor.status === 0 && result?.ok, failed.join("; ").slice(0, 300));
+  const accounts = result?.checks?.find((c) => c.name === "Every account can sign in");
+  check("express", "its accounts sign in: 10 of 10", accounts?.detail?.startsWith("10 of 10 signed in"), accounts?.detail);
+  rmSync(project, { recursive: true, force: true });
+}
+
 // Without reset, writes Sentinly can't undo are never sent, and what it leaves is listed.
 {
   const dir = join(here, "fastapi");
