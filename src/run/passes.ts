@@ -106,7 +106,8 @@ export function brokenJwts(token: string, topRole: string): Array<{ name: string
   return [
     { name: "expired", token: `${h}.${b64({ ...payload, exp: Math.floor(Date.now() / 1000) - 3600 })}.${sig}` },
     { name: "bad_signature", token: `${h}.${p}.${flipped}` },
-    { name: "edited_role", token: `${h}.${b64(withRole)}.${sig}` },
+    // When the account already has the top role, editing it changes nothing: that would be the real token.
+    ...(JSON.stringify(withRole) === JSON.stringify(payload) ? [] : [{ name: "edited_role", token: `${h}.${b64(withRole)}.${sig}` }]),
     { name: "alg_none", token: `${b64({ alg: "none", typ: "JWT" })}.${b64(withRole)}.` },
   ];
 }

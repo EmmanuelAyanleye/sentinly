@@ -65,6 +65,12 @@ describe("broken sign-ins", () => {
     expect(sig).toBe("");
   });
 
+  it("skips the role edit when the token already has that role", () => {
+    const top = brokenJwts(token, "customer").map((b) => b.name);
+    expect(top).not.toContain("edited_role");
+    expect(top).toContain("alg_none");
+  });
+
   it("leaves tokens that aren't JWTs alone, and changes every cookie value", () => {
     expect(brokenJwts("opaque-token", "admin")).toEqual([]);
     expect(tamperedCookie("sid=abc; theme=dark")).toBe("sid=abx; theme=darx");

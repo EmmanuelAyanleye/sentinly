@@ -271,7 +271,9 @@ export class MainPass {
       this.collectLinks(answer, targetOwner ?? (caller ? this.recordOwner(caller).label : undefined));
     }
     this.tries.push(entry);
-    const created = answer ? this.noteCreated(action, caller, answer, options.parentIds ?? []) : undefined;
+    // Sent with a broken token, the app may have taken it as signed out: the record isn't the account's.
+    const broken = options.as !== undefined || caller?.role === "broken_token";
+    const created = answer ? this.noteCreated(action, broken ? undefined : caller, answer, options.parentIds ?? []) : undefined;
     return { answer, entry, ...(created ? { created } : {}) };
   }
 
@@ -666,8 +668,9 @@ export class MainPass {
           continue;
         }
         const answer = await this.send(owner, "DELETE", this.recordPath(del, rec));
-        // 404: already gone, often because a test deleted it.
-        if (!answer || ((answer.status < 200 || answer.status > 299) && answer.status !== 404)) {
+        // A 404 may mean it's already gone (a test deleted it), or only "not yours":
+        // it goes through the same check as a failed delete before it's taken off the journal.
+        if (!answer || answer.status < 200 || answer.status > 299) {
           failed.push({ rec, why: `delete as ${rec.owner} answered ${answer?.status ?? "nothing"}` });
         } else {
           this.journal?.remove(resource, rec.id);
