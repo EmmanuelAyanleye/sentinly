@@ -1,6 +1,7 @@
 // The Supabase helper: talks to the local Supabase stack the CLI runs, never a hosted one.
 // It reads the schema, makes test users with the local admin key, and checks row-level
 // security as each user inside transactions that are rolled back straight after.
+import { runEmailSuffix } from "../auth/test-email.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -259,7 +260,7 @@ export async function removeSupabaseAccounts(status: SupabaseStatus, runId: stri
     const res = await fetch(`${api}/auth/v1/admin/users?page=${page}&per_page=200`, { headers: admin(status), signal: AbortSignal.timeout(30_000) });
     const body = (await res.json().catch(() => ({}))) as { users?: Array<{ id: string; email?: string }> };
     const users = body.users ?? [];
-    ours.push(...users.filter((x) => x.email?.endsWith(`-${runId}@sentinly.test`)).map((u) => ({ id: u.id, email: u.email! })));
+    ours.push(...users.filter((x) => x.email?.endsWith(runEmailSuffix(runId))).map((u) => ({ id: u.id, email: u.email! })));
     if (users.length < 200) break;
   }
   let removed = 0;

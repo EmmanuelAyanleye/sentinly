@@ -5,7 +5,7 @@ import { templatePath } from "../actions/har.js";
 import { makeAction, type Method } from "../actions/types.js";
 import type { Session, TestAccount } from "../auth/accounts.js";
 import { fillPath, fillValue, readField } from "../auth/template.js";
-import { MainPass, SIGNED_OUT, type Caller, type RecordRef } from "./main-pass.js";
+import { endsOwnAccount, MainPass, SIGNED_OUT, type Caller, type RecordRef } from "./main-pass.js";
 import type { Try } from "./results.js";
 
 /** Fields that often decide who owns what or who may do what. */
@@ -233,6 +233,8 @@ export class FullRun extends MainPass {
     }
     for (const action of this.actions.filter((a) => this.tryable(a))) {
       if (action.needsBody || (action.kind === "plain" && !this.mayWritePlain(action))) continue;
+      // An accepted broken token would close the base account before the run is done.
+      if (action.kind === "plain" && endsOwnAccount(action.method, action.path)) continue;
       for (const fake of fakes) await this.tryAs(action, fake, base);
     }
   }
@@ -470,6 +472,7 @@ export class FullRun extends MainPass {
       if (action.kind === "record" && this.isDestructive(action)) continue;
       if (action.kind === "plain" && !this.mayWritePlain(action)) continue;
       if (action.kind === "unmatched") continue;
+      if (action.kind === "plain" && endsOwnAccount(action.method, action.path)) continue;
       for (const caller of signedIn) {
         const entry = await this.extraFieldsTry(action, caller);
         // A field that stuck on a record is tried once more on a fresh record. On the

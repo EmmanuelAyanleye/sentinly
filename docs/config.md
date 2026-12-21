@@ -2,7 +2,7 @@
 
 `sentinly init` writes this file, and a framework helper fills all of it in. This page lists every key, for checking the guesses and filling the blanks. `sentinly doctor` checks the result.
 
-Values in `${NAME}` come from environment variables, so passwords don't sit in the file. `{email}`, `{password}`, `{role}`, `{user_id}`, `{org_id}` and `{marker}` are filled in by Sentinly.
+Values in `${NAME}` come from environment variables, so passwords don't sit in the file. `{email}`, `{password}`, `{role}`, `{user_id}`, `{org_id}` and `{marker}` are filled in by Sentinly, and `{unique}` is different every time, for fields the app keeps unique, like a user's email.
 
 Actions are written `METHOD /path`, like `PATCH /api/bookings/{id}`. Any spelling of a placeholder matches (`{id}`, `{booking_id}`).
 

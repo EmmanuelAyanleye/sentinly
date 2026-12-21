@@ -346,7 +346,7 @@ export function runInit(dir: string, answers: Answers, options: { force?: boolea
     ...(helped.skipped ? { helperSkipped: helped.skipped } : {}),
     blanks: findBlanks(text),
     guessed: helped.setup
-      ? { routes: helped.setup.resources.reduce((n, r) => n + r.routes.length + 1, 0), resources: helped.setup.resources.length, roles: helped.setup.roles }
+      ? { routes: helped.setup.routeCount ?? helped.setup.resources.reduce((n, r) => n + r.routes.length + 1, 0), resources: helped.setup.resources.length, roles: helped.setup.roles }
       : { routes: d.routes.length, resources: guessResources(d.routes).length, roles: answers.roles ?? d.roles },
   };
 }

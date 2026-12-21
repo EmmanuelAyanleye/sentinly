@@ -304,3 +304,11 @@ describe("sentinly map", () => {
     expect(existsSync(join(dir, "sentinly", "state.json"))).toBe(true);
   });
 });
+
+describe("actions that close the caller's own account", () => {
+  it("are told apart from every other action, so they can run last", async () => {
+    const { endsOwnAccount } = await import("../src/run/engine.js");
+    for (const [m, p] of [["DELETE", "/api/v1/users/me"], ["DELETE", "/api/account"], ["POST", "/api/me/deactivate"], ["PATCH", "/me/close"]]) expect(endsOwnAccount(m!, p!)).toBe(true);
+    for (const [m, p] of [["GET", "/api/v1/users/me"], ["PATCH", "/api/v1/users/me"], ["DELETE", "/api/v1/users/{user_id}"], ["DELETE", "/api/items/{id}"], ["POST", "/api/me/avatar"]]) expect(endsOwnAccount(m!, p!)).toBe(false);
+  });
+});

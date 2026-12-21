@@ -13,6 +13,7 @@ import { isSupabaseProject, makeSupabaseAccounts, removeSupabaseAccounts, supaba
 import { HelperError } from "../helpers/python.js";
 import { signIn, SignInError, type Credentials } from "./signin.js";
 import { fillPath, fillValue, readField, splitAction } from "./template.js";
+import { testEmail } from "./test-email.js";
 
 export interface TestAccount extends Credentials {
   role: string;
@@ -141,7 +142,7 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
   const created: TestAccount[] = [];
   for (const role of signInRoles(config)) {
     for (const { index, tenant } of slots(config)) {
-      const email = `sentinly-${role}-${index}-${runId}@sentinly.test`;
+      const email = testEmail(role, index, runId);
       const orgId = orgIds[tenant];
       const vars = { email, password: signupPassword(loaded.dir, runId, email), role, tenant, ...(orgId === undefined ? {} : { org_id: orgId }) };
       const who = label(role, index, tenant);
@@ -252,7 +253,7 @@ async function helperAccounts(loaded: LoadedConfig, runId: string): Promise<Test
   if (config.tenants) throw new AccountsError(`The ${helper === "django" ? "Django" : "Supabase"} helper doesn't make organisations yet. Use signup, seed or manual with tenants`);
   const accounts = signInRoles(config).flatMap((role) =>
     slots(config).map(({ index, tenant }) => {
-      const email = `sentinly-${role}-${index}-${runId}@sentinly.test`;
+      const email = testEmail(role, index, runId);
       return { role, index, tenant, label: label(role, index, tenant), email, password: signupPassword(loaded.dir, runId, email) };
     }),
   );

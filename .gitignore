@@ -25,3 +25,6 @@ demos/*/sentinly.helper.yml
 .env
 .env.*
 !.env.example
+
+# The real app the acceptance check maps (cloned by e2e/realapp/app.sh)
+e2e/realapp/.app/

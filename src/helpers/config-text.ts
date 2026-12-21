@@ -12,6 +12,8 @@ export interface HelperResource {
 
 export interface HelperSetup {
   framework: "fastapi" | "django" | "supabase";
+  /** How many routes the helper read, for init's summary. */
+  routeCount?: number;
   /** Lines put at the top as comments: what the helper read and what it guessed. */
   notes: string[];
   url: string;
@@ -20,7 +22,7 @@ export interface HelperSetup {
   extra?: string[];
   ignore?: string[];
   resources: HelperResource[];
-  auth: { type: "token" | "cookie"; login: string; body: Record<string, unknown>; token_field?: string };
+  auth: { type: "token" | "cookie"; login: string; body: Record<string, unknown>; encoding?: "form"; token_field?: string };
   accounts:
     | { method: "helper" }
     | {
@@ -37,6 +39,8 @@ export interface HelperSetup {
   tenants?: { create: string; field: string };
   deniedWhen?: Array<{ status: number; body_contains: string }>;
   only?: Record<string, string[]>;
+  /** Actions open to everyone on purpose. */
+  public?: string[];
   reset?: string;
   /** Supabase: where a user's role lives, like public.profiles.role. */
   supabaseRoleColumn?: string;
@@ -84,6 +88,7 @@ export function helperConfigText(s: HelperSetup): string {
     }
   }
   L.push("auth:", `  type: ${s.auth.type}`, `  login: ${q(s.auth.login)}`, `  body: ${flow(s.auth.body)}`);
+  if (s.auth.encoding) L.push(`  encoding: ${s.auth.encoding}`);
   if (s.auth.token_field) L.push(`  token_field: ${key(s.auth.token_field)}`);
   L.push("accounts:");
   if (s.accounts.method === "helper") {
@@ -98,7 +103,7 @@ export function helperConfigText(s: HelperSetup): string {
   if (s.canAccessOthers) {
     L.push(`can_access_others: ${list(s.canAccessOthers)}   # roles allowed to act on other people's records`);
   } else {
-    const guess = s.roles.filter((r) => /staff|admin|support|manager|owner|moderator/i.test(r));
+    const guess = s.roles.filter((r) => /staff|admin|support|manager|owner|moderator|superuser/i.test(r));
     L.push(`# can_access_others: ${list(guess)}   # roles allowed to act on other people's records. Until it's set, every`);
     L.push('#                                       try on another account\'s record is marked "needs review".');
   }
@@ -111,6 +116,10 @@ export function helperConfigText(s: HelperSetup): string {
   if (only.length) {
     L.push("only:                               # actions only these roles may use, read from the code");
     for (const [action, roles] of only) L.push(`  ${q(action)}: ${list(roles)}`);
+  }
+  if (s.public?.length) {
+    L.push("public:                             # open to everyone on purpose: check these");
+    for (const action of s.public) L.push(`  - ${q(action)}`);
   }
   if (s.supabaseRoleColumn) L.push("supabase:", `  role_column: ${s.supabaseRoleColumn}         # where each test user's role is set`);
   if (s.reset) L.push(`reset: ${JSON.stringify(s.reset)}`);

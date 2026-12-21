@@ -1,6 +1,6 @@
 // Run Sentinly against both demo apps and check what each section promises.
 // Needs the demos running (FastAPI on 8000, Express on 3000, Django on 8001, Supabase via supabase start) and `npm run build`.
-// Usage: node e2e/demo-checks.mjs
+// Usage: node e2e/demo-checks.mjs [--json results.json]
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -22,7 +22,11 @@ for (const demo of ["fastapi", "express"]) {
 }
 
 const results = [];
-const check = (demo, name, ok, detail = "") => results.push({ demo, name, ok: Boolean(ok), detail });
+// Which build section a check belongs to, so e2e/acceptance.mjs can tie it to the PRD's list.
+let section = 0;
+const check = (demo, name, ok, detail = "") => results.push({ section, demo, name, ok: Boolean(ok), detail });
+// How long each full map took, in seconds (the PRD: under 5 minutes, extra passes included).
+const mapSeconds = {};
 
 function sentinly(demo, args) {
   const run = spawnSync(process.execPath, [cli, ...args, "--json", "--yes"], { cwd: join(here, demo), env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
@@ -37,6 +41,7 @@ function sentinly(demo, args) {
 }
 
 // ---- section 4: every account signs in ----
+section = 4;
 const ACCOUNTS = { fastapi: "9 of 9 signed in", express: "10 of 10 signed in" };
 const doctor = {};
 for (const demo of ["fastapi", "express"]) {
@@ -49,6 +54,7 @@ for (const demo of ["fastapi", "express"]) {
 }
 
 // ---- section 5: every action is found and matched to the right resource ----
+section = 5;
 {
   const map = doctor.fastapi?.actions;
   const found = new Map((map?.actions ?? []).map((a) => [a.key, a]));
@@ -89,6 +95,7 @@ const noBody = ["fastapi", "express"].flatMap((demo) => (doctor[demo]?.actions?.
 check("both", "every edit has a body", noBody.length === 0, noBody.join(", "));
 
 // ---- section 6: the main pass shows its holes, deletes don't leak into later tries, nothing is left ----
+section = 6;
 const APPS = { fastapi: "http://127.0.0.1:8000", express: "http://127.0.0.1:3000" };
 async function adminStats(demo) {
   const login = await fetch(`${APPS[demo]}/api/login`, {
@@ -135,7 +142,9 @@ const CONTROLS = {
 
 const mapRuns = {};
 for (const demo of ["fastapi", "express"]) {
+  const started = Date.now();
   const { code, json: run } = sentinly(demo, ["map"]);
+  mapSeconds[demo] = Math.round((Date.now() - started) / 1000);
   mapRuns[demo] = run;
   check(demo, "map runs", code === 0 && run?.tries?.length > 0, `exit ${code}`);
   if (!run) continue;
@@ -160,6 +169,7 @@ for (const demo of ["fastapi", "express"]) {
 }
 
 // ---- section 7: the extra passes find the holes they're for ----
+section = 7;
 const PASS_HOLES = {
   fastapi: [
     ["A9", "extra fields: a raised role sticks on PATCH /api/me", (t) => t.pass === "extra_fields" && t.action === "PATCH /api/me" && t.role === "customer" && (t.stuck ?? []).includes("role")],
@@ -201,6 +211,7 @@ for (const demo of ["fastapi", "express"]) {
 }
 
 // ---- section 8: answer checks, refusals the app signals its own way, 429s and repeats ----
+section = 8;
 const has = (t, note) => (t.notes ?? []).includes(note);
 const ANSWER_HOLES = {
   fastapi: [
@@ -254,6 +265,7 @@ check("fastapi", "control: every other answer says no-store, so nothing is marke
 check("express", "control: Express errors say nothing more than they should", !mapRuns.express?.tries.some((t) => has(t, "chatty_error")));
 
 // ---- section 9: the lock file and its colours ----
+section = 9;
 const lockOf = (demo, file = "sentinly.lock") => join(here, demo, "sentinly", file);
 const readLockFile = (demo, file) => JSON.parse(readFileSync(lockOf(demo, file), "utf8"));
 // [hole, action, role, target, pass, colour]
@@ -335,6 +347,7 @@ for (const demo of ["fastapi", "express"]) {
 }
 
 // ---- section 10: the report page ----
+section = 10;
 for (const demo of ["fastapi", "express"]) {
   const path = join(here, demo, "sentinly", "report.html");
   if (!existsSync(path)) {
@@ -356,10 +369,13 @@ for (const demo of ["fastapi", "express"]) {
     .map((c) => c[0]);
   check(demo, "every red hole is in the findings, with its replay command", missing.length === 0, missing.join(", "));
   check(demo, "the report lists what wasn't checked, and what the general mode can't see", html.includes('id="unchecked"') && html.includes("Actions nobody listed"));
+  const covered = /<b>(\d+)%<\/b><span>of actions tried<\/span>/.exec(html);
+  check(demo, "the summary shows how much of the app was covered", covered && Number(covered[1]) > 0 && Number(covered[1]) <= 100, covered ? `${covered[1]}%` : "no coverage figure");
   check(demo, "the report fits a phone", html.includes('name="viewport" content="width=device-width, initial-scale=1"') && html.includes("@media (max-width: 600px)"));
 }
 
 // ---- section 11: check, approve, wrong until fixed, replay ----
+section = 11;
 function withConfig(demo, name, edit) {
   const dir = join(here, demo);
   writeFileSync(join(dir, name), edit(readFileSync(join(dir, "sentinly.yml"), "utf8")));
@@ -422,6 +438,7 @@ for (const demo of ["fastapi", "express"]) {
   for (const f of [planted, fixedCfg]) rmSync(join(here, "express", f));
 }
 // ---- section 12: init sets up the Express demo, with blanks filled by hand ----
+section = 12;
 {
   const project = mkdtempSync(join(tmpdir(), "sentinly-init-"));
   const demo = join(here, "..", "demos", "express");
@@ -468,6 +485,7 @@ for (const demo of ["fastapi", "express"]) {
 }
 
 // ---- section 13: the FastAPI helper sets up the FastAPI demo with no hand edits ----
+section = 13;
 {
   const demoDir = join(here, "..", "demos", "fastapi");
   const file = "sentinly.helper.yml";
@@ -507,6 +525,7 @@ for (const demo of ["fastapi", "express"]) {
 }
 
 // ---- section 14: the Django helper sets up the Django demo with no hand-written config ----
+section = 14;
 {
   const demoDir = join(here, "..", "demos", "django");
   const file = "sentinly.helper.yml";
@@ -549,6 +568,7 @@ for (const demo of ["fastapi", "express"]) {
 }
 
 // ---- section 15: the Supabase helper sets up the Supabase demo and catches its holes ----
+section = 15;
 {
   const demoDir = join(here, "..", "demos", "supabase");
   const file = "sentinly.helper.yml";
@@ -613,7 +633,8 @@ for (const demo of ["fastapi", "express"]) {
   rmSync(join(demoDir, "sentinly"), { recursive: true, force: true });
 }
 
-// Without reset, writes Sentinly can't undo are never sent, and what it leaves is listed.
+// ---- section 6, again: without reset, writes Sentinly can't undo are never sent, and what it leaves is listed ----
+section = 6;
 {
   const dir = join(here, "fastapi");
   writeFileSync(join(dir, "no-reset.yml"), readFileSync(join(dir, "sentinly.yml"), "utf8").replace(/^reset:.*$/m, ""));
@@ -626,6 +647,17 @@ for (const demo of ["fastapi", "express"]) {
   // Put the demo back for whatever runs next.
   sentinly("fastapi", ["doctor"]);
 }
+
+// ---- section 18: a full map of each demo, extra passes included, takes under 5 minutes ----
+section = 18;
+for (const demo of ["fastapi", "express"]) {
+  const passes = new Set((mapRuns[demo]?.tries ?? []).map((t) => t.pass.split(":")[0]));
+  const extra = ["variant", "broken_token", "param_swap", "extra_fields"].every((p) => passes.has(p));
+  check(demo, `a full map, extra passes included, takes under 5 minutes (${mapSeconds[demo]} s)`, extra && mapSeconds[demo] < 300, `passes: ${[...passes].join(", ")}`);
+}
+
+const out = process.argv.indexOf("--json");
+if (out > 0) writeFileSync(process.argv[out + 1], `${JSON.stringify({ results, mapSeconds }, null, 2)}\n`);
 
 const width = Math.max(...results.map((r) => `${r.demo}: ${r.name}`.length));
 for (const r of results) {

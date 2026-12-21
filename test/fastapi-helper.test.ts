@@ -168,3 +168,106 @@ describe("fix hints in the framework's own terms", () => {
     expect(hint(entry)).toContain("compare its owner with the signed-in user");
   });
 });
+
+/** What the probe prints for an app shaped like the FastAPI team's full-stack template. */
+function templateProbe(): Probe {
+  const signedIn = ["get_db", "get_current_user"];
+  const superuser = [...signedIn, "get_current_active_superuser"];
+  const form = (schema: unknown) => ({ requestBody: { content: { "application/x-www-form-urlencoded": { schema } } }, responses: { "200": json(ref("Token")) } });
+  return ({
+    openapi_url: "/api/v1/openapi.json",
+    routes: [
+      { path: "/api/v1/login/access-token", methods: ["POST"], deps: ["get_db"] },
+      { path: "/api/v1/login/test-token", methods: ["POST"], deps: signedIn },
+      { path: "/api/v1/password-recovery/{email}", methods: ["POST"], deps: ["get_db"] },
+      { path: "/api/v1/reset-password/", methods: ["POST"], deps: ["get_db"] },
+      { path: "/api/v1/password-recovery-html-content/{email}", methods: ["POST"], deps: superuser },
+      { path: "/api/v1/users/", methods: ["GET", "POST"], deps: superuser },
+      { path: "/api/v1/users/me", methods: ["GET", "PATCH", "DELETE"], deps: signedIn },
+      { path: "/api/v1/users/signup", methods: ["POST"], deps: ["get_db"] },
+      { path: "/api/v1/users/{user_id}", methods: ["PATCH", "DELETE"], deps: superuser },
+      { path: "/api/v1/items/", methods: ["GET", "POST"], deps: signedIn },
+      { path: "/api/v1/items/{id}", methods: ["GET", "PUT", "DELETE"], deps: signedIn },
+    ],
+    openapi: {
+      paths: {
+        "/api/v1/login/access-token": { post: form(ref("Body_login")) },
+        "/api/v1/users/signup": { post: op(ref("UserRegister")) },
+        "/api/v1/users/": { post: op(ref("UserCreate")) },
+        "/api/v1/users/{user_id}": { patch: op(ref("UserUpdate")) },
+        "/api/v1/items/": { post: op(ref("ItemCreate")) },
+      },
+      components: {
+        schemas: {
+          Body_login: { type: "object", properties: { grant_type: str(), username: str(), password: str() }, required: ["username", "password"] },
+          Token: { type: "object", properties: { access_token: str(), token_type: str() } },
+          UserRegister: { type: "object", properties: { email: str({ format: "email" }), password: str({ minLength: 8 }), full_name: str() }, required: ["email", "password"] },
+          UserCreate: { type: "object", properties: { email: str({ format: "email" }), password: str({ minLength: 8 }), full_name: { anyOf: [str({ maxLength: 255 }), { type: "null" }] } }, required: ["email", "password"] },
+          UserUpdate: { type: "object", properties: { email: str({ format: "email" }), is_superuser: { type: "boolean" }, full_name: str() } },
+          ItemCreate: { type: "object", properties: { title: str({ maxLength: 255 }), description: str() }, required: ["title"] },
+        },
+      },
+    },
+  } as unknown) as Probe;
+}
+
+describe("the FastAPI helper on an app like the full-stack template", () => {
+  const setup = buildFastApiSetup(templateProbe(), {}, { python: "../.venv/bin/python", appModule: "app.main", dir: tempDir() });
+
+  it("signs in with the OAuth2 form, not a JSON body, and skips the test-token route", () => {
+    expect(setup.auth).toEqual({ type: "token", login: "POST /api/v1/login/access-token", body: { username: "{email}", password: "{password}" }, encoding: "form" });
+  });
+
+  it("reads an is_superuser flag as two roles, and gives the second one with that flag", () => {
+    expect(setup.roles).toEqual(["user", "superuser"]);
+    expect(setup.accounts).toMatchObject({ signup: "POST /api/v1/users/signup", signup_role: "user", set_role: "PATCH /api/v1/users/{user_id}", set_role_body: { is_superuser: true } });
+  });
+
+  it("matches POST /items/ to /items/{id}, and gives each record a unique email", () => {
+    const items = setup.resources.find((r) => r.name === "items");
+    expect(items).toMatchObject({ create: "POST /api/v1/items/", body: { title: "{marker}" } });
+    expect(items!.routes).toEqual(["GET /api/v1/items/{id}", "PUT /api/v1/items/{id}", "DELETE /api/v1/items/{id}"]);
+    expect(setup.resources.find((r) => r.name === "users")?.body).toMatchObject({ email: "sentinly-{unique}@example.com", full_name: "{marker}" });
+  });
+
+  it("names only the superuser actions in only, not every signed-in one", () => {
+    expect(setup.only).toEqual({
+      "POST /api/v1/password-recovery-html-content/{email}": ["superuser"],
+      "GET /api/v1/users/": ["superuser"],
+      "POST /api/v1/users/": ["superuser"],
+      "PATCH /api/v1/users/{user_id}": ["superuser"],
+      "DELETE /api/v1/users/{user_id}": ["superuser"],
+    });
+  });
+
+  it("marks password recovery public only where the route asks for no sign-in", () => {
+    expect(setup.public).toEqual(["POST /api/v1/password-recovery/{email}", "POST /api/v1/reset-password/"]);
+  });
+
+  it("writes a config that parses, with the form encoding, public list and a superuser guess", () => {
+    const text = helperConfigText(setup);
+    expect(text).toContain("  encoding: form");
+    expect(text).toContain("public:");
+    expect(text).toContain("# can_access_others: [superuser]");
+    const config = parseConfig(text, { SENTINLY_ADMIN_EMAIL: "admin@example.com", SENTINLY_ADMIN_PASSWORD: "x" });
+    expect(config.auth).toMatchObject({ encoding: "form" });
+    expect(config.public).toHaveLength(2);
+  });
+});
+
+describe("the project's own Python and settings, up to the repository's root", () => {
+  it("finds the .venv and .env one folder up, where a uv workspace keeps them", async () => {
+    const { findPython, projectFolders } = await import("../src/helpers/python.js");
+    const dir = tempDir({ ".git/HEAD": "ref: refs/heads/main\n", ".venv/bin/python": "", ".env": "DATABASE_URL=postgresql://u:p@203.0.113.10:5432/app\n", "backend/app/main.py": "" });
+    const backend = join(dir, "backend");
+    expect(projectFolders(backend)).toEqual([backend, dir]);
+    expect(findPython(backend).relative).toBe("../.venv/bin/python");
+    expect(remoteDatabaseSetting(backend, {})).toMatch(/DATABASE_URL in \.\.\/\.env points to 203\.0\.113\.10/);
+  });
+
+  it("doesn't look above a folder that isn't in a repository", async () => {
+    const { projectFolders } = await import("../src/helpers/python.js");
+    const dir = tempDir({ "backend/app/main.py": "" });
+    expect(projectFolders(join(dir, "backend"))).toEqual([join(dir, "backend")]);
+  });
+});

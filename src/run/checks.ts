@@ -123,7 +123,22 @@ export class CheckedRun extends FullRun {
   /** Every try that looks like a hole runs once more. One that doesn't happen again is flaky. */
   async repeatPass(): Promise<void> {
     const byKey = this.byKey();
-    const suspects = this.tries.filter((t) => t.pass !== "extra_fields" && looksLikeHole(t, this.config, byKey.get(t.action)));
+    await this.repeatTries(this.tries.filter((t) => t.pass !== "extra_fields" && looksLikeHole(t, this.config, byKey.get(t.action))));
+  }
+
+  /**
+   * After the actions that close the caller's own account, tried last of all: signed out's
+   * likely holes run once more at once (no account is needed for them). A signed-in one can't
+   * be repeated, since its account may be gone: it says so.
+   */
+  async repeatClosing(tried: Try[]): Promise<void> {
+    const byKey = this.byKey();
+    const suspects = tried.filter((t) => looksLikeHole(t, this.config, byKey.get(t.action)));
+    await this.repeatTries(suspects.filter((t) => t.role === "anonymous"));
+    for (const t of suspects.filter((x) => x.role !== "anonymous")) this.addNote(t, "not_repeated");
+  }
+
+  private async repeatTries(suspects: Try[]): Promise<void> {
     for (const t of suspects) {
       const replay = this.replays.get(t);
       if (!replay) continue;

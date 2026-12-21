@@ -1,4 +1,6 @@
-// Fill {placeholders} like {email}, {password}, {role}, {user_id} and {marker}.
+// Fill {placeholders} like {email}, {password}, {role}, {user_id}, {marker} and {unique}.
+
+import { randomBytes } from "node:crypto";
 
 export type Vars = Record<string, string | number | undefined>;
 
@@ -9,14 +11,59 @@ const PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
  * takes the variable's own type, so `"{user_id}"` can become the number 42.
  */
 export function fillValue(value: unknown, vars: Vars): unknown {
+  // {unique}: different on every fill, for fields an app keeps unique, like a user's email.
+  if (vars.unique !== undefined || !JSON.stringify(value ?? null).includes("{unique}")) return fill(value, vars);
+  const unique = newUnique();
+  issued.add(unique);
+  return fill(value, { ...vars, unique });
+}
+
+/**
+ * The exact {unique} values fills have put in, so a repeat can swap each for a new one.
+ * Only fills whose template had {unique} add one.
+ */
+const issued = new Set<string>();
+
+const newUnique = (): string => randomBytes(4).toString("hex");
+
+/**
+ * The same value with every {unique} it was filled with replaced by a new one (the same new
+ * one everywhere within it). A repeat sends this, since an app refuses a unique field twice.
+ */
+export function withFreshUnique<T>(value: T): T {
+  // Only the values issued before this call: a new one swapped in must never be swapped again.
+  const before = [...issued];
+  const fresh = new Map<string, string>();
+  const swap = (text: string): string => {
+    let out = text;
+    for (const old of before) {
+      if (!out.includes(old)) continue;
+      if (!fresh.has(old)) fresh.set(old, newUnique());
+      out = out.replaceAll(old, fresh.get(old)!);
+    }
+    return out;
+  };
+  const walk = (v: unknown): unknown => {
+    if (typeof v === "string") return swap(v);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v !== null && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+    return v;
+  };
+  const out = walk(value) as T;
+  // So a later repeat can swap these in turn.
+  for (const next of fresh.values()) issued.add(next);
+  return out;
+}
+
+function fill(value: unknown, vars: Vars): unknown {
   if (typeof value === "string") {
     const whole = /^\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(value);
     if (whole && vars[whole[1]!] !== undefined) return vars[whole[1]!];
     return value.replace(PLACEHOLDER, (match, name: string) => (vars[name] === undefined ? match : String(vars[name])));
   }
-  if (Array.isArray(value)) return value.map((v) => fillValue(v, vars));
+  if (Array.isArray(value)) return value.map((v) => fill(v, vars));
   if (value !== null && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fillValue(v, vars)]));
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fill(v, vars)]));
   }
   return value;
 }

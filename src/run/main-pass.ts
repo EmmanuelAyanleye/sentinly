@@ -3,7 +3,7 @@
 import type { FoundAction } from "../actions/collect.js";
 import { shapeOf } from "../actions/types.js";
 import type { Session, TestAccount } from "../auth/accounts.js";
-import { fillPath, fillValue, readField, splitAction, type Vars } from "../auth/template.js";
+import { fillPath, fillValue, readField, splitAction, withFreshUnique, type Vars } from "../auth/template.js";
 import type { LoadedConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
@@ -84,16 +84,38 @@ export function alignFromEnd(params: string[], values: Array<string | number>): 
   return vars;
 }
 
+/**
+ * An action that deletes or closes the caller's own account, like DELETE /users/me. Tried
+ * last of all, once nothing else in the run needs the test accounts.
+ */
+export function endsOwnAccount(method: string, path: string): boolean {
+  const own = /\/(me|self|account|my-account)$/i;
+  const closing = /\/(me|self|account|my-account)\/(delete|deactivate|close|disable|cancel)$/i;
+  return (method === "DELETE" && own.test(path)) || ((method === "POST" || method === "PATCH" || method === "PUT") && closing.test(path));
+}
+
 export class MainPass {
   protected readonly config: Config;
   protected readonly sessions = new Map<string, Session>();
   protected readonly accounts: TestAccount[];
   protected readonly marked: Marked[] = [];
+  /** What signed out got back, on actions it gets a 2xx on in the main pass. */
+  protected readonly signedOutAnswers = new Map<string, string>();
+
+  /**
+   * A signed-in answer that isn't private: signed out got a 2xx on the same action with the
+   * very same body. A personal page that also greets guests answers differently, so it stays.
+   */
+  protected sameForEveryone(key: string, answer: HttpResponse): boolean {
+    return this.signedOutAnswers.get(key) === answer.text;
+  }
   protected readonly markers = new Map<string, string>();
   protected readonly main = new Map<string, RecordRef>();
   readonly records: RecordRef[] = [];
   readonly tries: Try[] = [];
   readonly skipped: Array<{ action: string; reason: string }> = [];
+  /** Actions tried, but not in every way, and why. */
+  readonly partly: Array<{ action: string; reason: string }> = [];
   protected readonly profiles = new Map<string, Record<string, string | number>>();
   /** Ids seen in answers, per resource, with who saw them first. */
   protected readonly seen = new Map<string, Map<string, string>>();
@@ -311,7 +333,10 @@ export class MainPass {
       const notes: string[] = [];
       if (answer.status >= 200 && answer.status < 300 && privateFields(answer.json).length) notes.push("private_field");
       if (isChatty(answer.status, answer.text)) notes.push("chatty_error");
-      if (caller && !action.public && isCacheable(answer) && !isLoginAnswer(answer)) notes.push("cacheable");
+      // An answer that's the same for everyone (like a health check) is fine to cache. One that's
+      // open to signed out but different when signed in (a page that greets guests) is not.
+      if (!caller && entry.pass === "main" && answer.status >= 200 && answer.status < 300) this.signedOutAnswers.set(action.key, answer.text);
+      if (caller && !action.public && isCacheable(answer) && !isLoginAnswer(answer) && !this.sameForEveryone(action.key, answer)) notes.push("cacheable");
       if (notes.length) entry.notes = notes;
       if (this.keepAnswers) entry.answer = answer.text.slice(0, 4000);
       this.learn(caller, action, answer);
@@ -322,7 +347,8 @@ export class MainPass {
     const broken = options.as !== undefined || caller?.role === "broken_token";
     const created = answer ? this.noteCreated(action, broken ? undefined : caller, answer, options.parentIds ?? []) : undefined;
     if (!this.replays.has(entry)) {
-      this.replays.set(entry, async () => (await this.attempt(action, caller, target, targetOwner, request, ownerStatus, options)).entry);
+      // A repeat sends the same request, with a new value wherever {unique} was filled in.
+      this.replays.set(entry, async () => (await this.attempt(action, caller, target, targetOwner, request.body === undefined ? request : { ...request, body: withFreshUnique(request.body) }, ownerStatus, options)).entry);
     }
     return { answer, entry, ...(created ? { created } : {}) };
   }
@@ -564,7 +590,7 @@ export class MainPass {
     const { entry } = await this.attempt(action, caller, target, owner.label, { method: options.method ?? action.method, path, ...(body === undefined ? {} : { body }) }, ownerStatus, options);
     if (fresh) await this.readBack(entry, aimed, before, body);
     // Sent again, a write needs its own fresh copy too.
-    this.replays.set(entry, () => this.tryOnRecord(action, caller, target, owner, rec, fresh, ownerStatus, options));
+    this.replays.set(entry, () => this.tryOnRecord(action, caller, target, owner, rec, fresh, ownerStatus, "body" in options ? { ...options, body: withFreshUnique(options.body) } : options));
     return entry;
   }
 
