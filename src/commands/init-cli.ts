@@ -12,12 +12,17 @@ const list = (v: string) => v.split(",").map((x) => x.trim()).filter(Boolean);
 export async function askInit(dir: string, given: Answers): Promise<Answers> {
   const d = detect(dir);
   const rl = createInterface({ input: process.stdin, output: process.stdout });
-  rl.on("SIGINT", () => {
-    rl.close();
-    throw new InitCancelled("Cancelled. Nothing was written.");
-  });
+  // Ctrl+C ends the question that's waiting, and askInit rejects with InitCancelled for the caller to report.
+  const stop = new AbortController();
+  rl.on("SIGINT", () => stop.abort());
   const ask = async (question: string, guess: string) => {
-    const answer = (await rl.question(`${question}${guess ? ` [${guess}]` : ""} `)).trim();
+    let answer: string;
+    try {
+      answer = (await rl.question(`${question}${guess ? ` [${guess}]` : ""} `, { signal: stop.signal })).trim();
+    } catch (err) {
+      if (stop.signal.aborted) throw new InitCancelled("Cancelled. Nothing was written.");
+      throw err;
+    }
     return answer || guess;
   };
   try {

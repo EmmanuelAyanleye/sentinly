@@ -113,12 +113,49 @@ describe("sentinly init", () => {
     expect(cfg.api_keys.readonly_key).toMatchObject({ of: "customer", create: "POST /api/keys" });
   });
 
+  it("leaves can_access_others out when it wasn't answered, so cross-record tries need review", () => {
+    const dir = expressProject();
+    runInit(dir, { roles: ["customer", "staff", "admin"], plans: ["pro_customer"], keys: ["readonly_key"] });
+    const text = readFileSync(join(dir, "sentinly.yml"), "utf8");
+    expect(text).not.toMatch(/^can_access_others:/m);
+    expect(text).toContain("# can_access_others: [staff, admin]");
+    const filled = fillExpressBlanks(text, { har: "./rec.har", reset: "npm run reset" });
+    expect(parseConfig(filled, { SENTINLY_ADMIN_EMAIL: "a@t", SENTINLY_ADMIN_PASSWORD: "p" }).can_access_others).toBeUndefined();
+    // Answered with nothing, it's written as none.
+    runInit(dir, { roles: ["customer", "admin"], canAccessOthers: [] }, { force: true });
+    expect(readFileSync(join(dir, "sentinly.yml"), "utf8")).toMatch(/^can_access_others: \[\]/m);
+  });
+
+  it("refuses typed values that would change the YAML, and quotes the rest", () => {
+    const dir = expressProject();
+    for (const url of ["http://localhost:3000\nreset: rm -rf /tmp/zz", "http://localhost:3000/a: b", "localhost:3000"]) {
+      expect(() => runInit(dir, { url })).toThrow(InitError);
+    }
+    for (const roles of [["a: b", "c"], ['"q"', "admin"], ["ok", "x\ny"]]) {
+      expect(() => runInit(dir, { roles })).toThrow(InitError);
+    }
+    expect(() => runInit(dir, { roles: ["customer", "admin"], canAccessOthers: ["admin #x"] })).toThrow(InitError);
+    expect(existsSync(join(dir, "sentinly.yml"))).toBe(false);
+    runInit(dir, { url: "http://localhost:3000/#app" });
+    expect(readFileSync(join(dir, "sentinly.yml"), "utf8")).toContain('url: "http://localhost:3000/#app"');
+  });
+
+  it("leaves out routes whose path is built at run time, listing them in a comment", () => {
+    const dir = tempDir({ "package.json": '{"dependencies":{"express":"4"}}', "app.js": "app.get(`/api/${HOME}/x/:id`, h); app.get('/api/ok/:id', h);" });
+    runInit(dir, {});
+    const text = readFileSync(join(dir, "sentinly.yml"), "utf8");
+    expect(text).toContain("#   GET /api/${HOME}/x/:id");
+    expect(text).toContain("GET /api/ok/{id}");
+    const values = text.split("\n").filter((l) => !l.trimStart().startsWith("#"));
+    expect(values.join("\n")).not.toContain("${HOME}");
+  });
+
   it("writes an OpenAPI source for FastAPI instead of routes", () => {
     const dir = tempDir({ "requirements.txt": "fastapi\n", "main.py": 'ROLES = ["customer", "admin"]' });
     runInit(dir, {});
     const text = readFileSync(join(dir, "sentinly.yml"), "utf8");
     expect(text).toContain("openapi: /openapi.json");
-    expect(text).toContain("url: http://localhost:8000");
+    expect(text).toContain('url: "http://localhost:8000"');
     expect(text).toContain("type: token");
   });
 

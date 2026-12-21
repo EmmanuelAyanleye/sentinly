@@ -34,6 +34,8 @@ export interface Detected {
   signup?: Route;
   setRole?: Route;
   logout?: Route;
+  /** Routes whose path is built at run time (`${...}`): not listed, as the config would read them from the environment. */
+  dynamic?: string[];
 }
 
 export interface Answers {
@@ -108,10 +110,15 @@ const DEFAULT_URL: Record<Framework, string> = {
 };
 
 /** Express-style routes: app.get("/api/x/:id", …), router.post('/y', …). */
-export function readRoutes(code: string): Route[] {
+export function readRoutes(code: string, dynamic: string[] = []): Route[] {
   const out: Route[] = [];
   const re = /\b(?:app|router|api|server)\s*\.\s*(get|post|put|patch|delete)\s*\(\s*(["'`])(\/[^"'`]*)\2/gi;
   for (const m of code.matchAll(re)) {
+    // A template literal with ${...} is built at run time; sentinly.yml would read it from the environment.
+    if (m[3]!.includes("${")) {
+      dynamic.push(`${m[1]!.toUpperCase()} ${m[3]}`);
+      continue;
+    }
     const path = m[3]!.replace(/:([A-Za-z_][A-Za-z0-9_]*)/g, "{$1}");
     out.push({ method: m[1]!.toUpperCase(), path });
   }
@@ -135,7 +142,8 @@ export function detect(dir: string): Detected {
   const framework = detectFramework(dir);
   const files = sourceFiles(dir);
   const code = files.map(read).join("\n");
-  const routes = framework === "fastapi" ? [] : dedupe(readRoutes(code));
+  const dynamic: string[] = [];
+  const routes = framework === "fastapi" ? [] : dedupe(readRoutes(code, dynamic));
   const health = /["'`](\/(?:api\/)?(?:health|healthz|ping|status))["'`]/.exec(code)?.[1];
   const tokenish = /access_token|Bearer|jwt|Authorization/i.test(code);
   const cookieish = /res\.cookie\(|set_cookie|Set-Cookie|session/i.test(code);
@@ -152,6 +160,7 @@ export function detect(dir: string): Detected {
     ...optional("signup", find(routes, "POST", /sign-?up|register/i)),
     ...optional("setRole", find(routes, "PATCH", /admin.*users\/\{/i) ?? find(routes, "PUT", /admin.*users\/\{/i)),
     ...optional("logout", find(routes, "POST", /log-?out|sign-?out/i)),
+    ...(dynamic.length ? { dynamic: [...new Set(dynamic)] } : {}),
   };
 }
 
@@ -194,7 +203,10 @@ export function guessResources(routes: Route[]): Array<{ name: string; create: R
   return out;
 }
 
-const q = (action: string) => (/[{}[\],:#]/.test(action) ? JSON.stringify(action) : action);
+/** A value read from the source or typed in: plain when it's only path characters, else a JSON string. */
+const q = (value: string) => (/^(?:[A-Z]+ )?\/[A-Za-z0-9_\-./]*$/.test(value) ? value : JSON.stringify(value));
+/** A role name: a plain word, so it's safe as a YAML key and in a list. */
+export const ROLE_NAME = /^[A-Za-z][A-Za-z0-9_-]*$/;
 const blank = (what: string) => JSON.stringify(`${BLANK}: ${what}>`);
 
 /** The sentinly.yml text. Guesses are written as values; blanks as "<FILL IN: …>" strings with a comment. */
@@ -206,15 +218,15 @@ export function writeConfigText(d: Detected, a: Answers): string {
   const resources = guessResources(d.routes);
   const L: string[] = [];
   L.push("# Written by sentinly init. Check the guesses, fill every <FILL IN …>, then run: sentinly doctor");
-  L.push("version: 1", "app:", `  url: ${a.url ?? d.url}        # must be localhost, 127.0.0.1 or ::1`);
-  L.push(d.ready ? `  ready: ${d.ready}` : "  # ready: /health                # a route that answers 2xx once the app is up");
+  L.push("version: 1", "app:", `  url: ${JSON.stringify(a.url ?? d.url)}        # must be localhost, 127.0.0.1 or ::1`);
+  L.push(d.ready ? `  ready: ${q(d.ready)}` : "  # ready: /health                # a route that answers 2xx once the app is up");
   L.push(`framework: ${d.framework === "unknown" ? "none" : ["fastapi", "supabase", "django"].includes(d.framework) ? d.framework : "none"}`);
   L.push("actions:");
-  if (d.openapi) L.push(`  openapi: ${d.openapi}`);
+  if (d.openapi) L.push(`  openapi: ${q(d.openapi)}`);
   else {
     L.push("  # No API description was found, so these routes were read from the source. A browser recording");
     L.push("  # (actions.har) adds the request bodies for edits; see the README.");
-    if (d.ready) L.push("  ignore:", `    - GET ${d.ready}`);
+    if (d.ready) L.push("  ignore:", `    - ${q(`GET ${d.ready}`)}`);
     const listed = d.routes.filter((r) => !resources.some((res) => res.create === r || res.routes.includes(r)));
     // Edits outside a resource need a body from somewhere: a recording is the easy way.
     const bare = listed.filter((r) => (r.method === "PATCH" || r.method === "PUT" || r.method === "POST") && !/log-?in|log-?out|sign-?up|register|sign-?out/i.test(r.path));
@@ -224,6 +236,10 @@ export function writeConfigText(d: Detected, a: Answers): string {
     if (listed.length) {
       L.push("  extra:");
       for (const r of listed) L.push(`    - ${q(`${r.method} ${r.path}`)}`);
+    }
+    if (d.dynamic?.length) {
+      L.push("  # Not listed, as their paths are built at run time. Add each by hand with its real path:");
+      for (const r of d.dynamic) L.push(`  #   ${r.replace(/[\r\n]/g, " ")}`);
     }
   }
   if (resources.length) {
@@ -269,7 +285,14 @@ export function writeConfigText(d: Detected, a: Answers): string {
     }
   }
   L.push(`roles: [${allRoles.join(", ")}]`);
-  L.push(`can_access_others: [${(a.canAccessOthers ?? []).join(", ")}]   # roles allowed to act on other people's records`);
+  if (a.canAccessOthers) {
+    L.push(`can_access_others: [${a.canAccessOthers.join(", ")}]   # roles allowed to act on other people's records`);
+  } else {
+    // Not answered: left out, so each cross-record try is "needs review" rather than red.
+    const guess = roles.filter((r) => /staff|admin|support|manager|owner|moderator/i.test(r));
+    L.push(`# can_access_others: [${guess.join(", ")}]   # roles allowed to act on other people's records. Until it's set, every`);
+    L.push("#                                       try on another account's record is marked \"needs review\".");
+  }
   if (a.tenants) {
     L.push("tenants:");
     L.push(`  create: ${blank('the action that makes an organisation, like "POST /api/orgs"')}`);
@@ -300,6 +323,7 @@ export function runInit(dir: string, answers: Answers, options: { force?: boolea
   const file = options.file ?? "sentinly.yml";
   const path = join(dir, file);
   if (existsSync(path) && !options.force) throw new InitError(`${file} already exists. Use --force to write over it.`);
+  checkAnswers(answers);
   const d = detect(dir);
   const text = writeConfigText(d, answers);
   writeFileSync(path, text);
@@ -313,6 +337,24 @@ export function runInit(dir: string, answers: Answers, options: { force?: boolea
 }
 
 export class InitError extends Error {}
+
+/** Typed answers go into the YAML: refuse what isn't a plain role name or a plain URL. */
+export function checkAnswers(a: Answers): void {
+  const names = [...(a.roles ?? []), ...(a.canAccessOthers ?? []), ...(a.plans ?? []), ...(a.keys ?? [])];
+  const bad = names.filter((n) => !ROLE_NAME.test(n));
+  if (bad.length) {
+    throw new InitError(`Role names must be plain words (letters, digits, _ and -): ${bad.map((b) => JSON.stringify(b)).join(", ")}`);
+  }
+  if (a.url !== undefined) {
+    let ok = !/\s/.test(a.url);
+    try {
+      ok &&= ["http:", "https:"].includes(new URL(a.url).protocol);
+    } catch {
+      ok = false;
+    }
+    if (!ok) throw new InitError(`${JSON.stringify(a.url)} isn't a web address, like http://localhost:3000`);
+  }
+}
 
 /** Lines that still hold a blank in a value, as "line N: …". A blank inside a comment is only a hint. */
 export function findBlanks(text: string): string[] {
