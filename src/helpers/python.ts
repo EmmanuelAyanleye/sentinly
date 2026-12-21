@@ -63,8 +63,9 @@ export const read = (file: string): string => {
 };
 
 /** Run a script with the project's Python, in the project folder, and read the JSON it prints last. */
-export function runPython<T>(dir: string, python: string, script: string, args: string[] = [], env: NodeJS.ProcessEnv = process.env): T {
-  const run = spawnSync(python, ["-c", script, ...args], { cwd: dir, encoding: "utf8", timeout: 60_000, env });
+export function runPython<T>(dir: string, python: string, script: string, args: string[] = [], env: NodeJS.ProcessEnv = process.env, input?: string): T {
+  // Anything secret (like test passwords) goes in on stdin, never as an argument other programs can see.
+  const run = spawnSync(python, ["-c", script, ...args], { cwd: dir, encoding: "utf8", timeout: 60_000, env, ...(input === undefined ? {} : { input }) });
   if (run.error) throw new HelperError(`Couldn't run ${python}: ${run.error.message}`);
   if (run.status !== 0) {
     const last = (run.stderr || run.stdout).trim().split("\n").slice(-3).join(" ");
