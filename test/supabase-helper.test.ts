@@ -1,4 +1,4 @@
-import { chmodSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config/load.js";
@@ -8,7 +8,7 @@ import { supabaseActions } from "../src/helpers/supabase-run.js";
 import { HelperError } from "../src/helpers/python.js";
 import { runSql, sampleValue, type Schema } from "../src/helpers/supabase.js";
 import { schemaOf } from "../src/helpers/supabase-run.js";
-import { Journal, journalPath } from "../src/run/journal.js";
+import { Journal, journalPath, readLeftJournal } from "../src/run/journal.js";
 import { tempDir } from "./helpers.js";
 import type { LockEntry } from "../src/lock/entries.js";
 import { hint } from "../src/report/hints.js";
@@ -160,5 +160,18 @@ describe("the Supabase helper's database access", () => {
     expect(JSON.parse(readFileSync(journalPath(dir), "utf8")).helper).toEqual([file, rows]);
     journal.removeHelper(file);
     expect(JSON.parse(readFileSync(journalPath(dir), "utf8")).helper).toEqual([rows]);
+  });
+
+  it("writes the journal whole, and keeps one it can't read instead of overwriting it", () => {
+    const dir = tempDir();
+    const journal = new Journal(dir, { runId: "r2", startedAt: "", app: "x", orgs: 0, records: [] });
+    journal.addHelper({ kind: "file", bucket: "b", path: "p" });
+    expect(existsSync(`${journalPath(dir)}.next`)).toBe(false);
+    // As a write cut off by kill -9 would have left it, before writes were whole.
+    writeFileSync(journalPath(dir), '{"runId": "r2", "rec');
+    const left = readLeftJournal(dir);
+    expect(left).toMatchObject({ unreadable: expect.stringMatching(/^sentinly\/runs\/journal-unreadable-\d+\.json$/) });
+    expect(existsSync(journalPath(dir))).toBe(false);
+    expect(readFileSync(join(dir, (left as { unreadable: string }).unreadable), "utf8")).toBe('{"runId": "r2", "rec');
   });
 });

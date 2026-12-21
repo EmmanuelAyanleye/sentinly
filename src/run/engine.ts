@@ -183,7 +183,8 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
   let journal: Journal | undefined;
   if (!config.reset) {
     const left = readLeftJournal(loaded.dir);
-    if (left) earlier.push(...(await cleanUpEarlierRun(loaded, http, left, log)));
+    if (left && "unreadable" in left) earlier.push(`an unfinished run's journal that couldn't be read: it's kept as ${left.unreadable}, and nothing it lists was removed`);
+    else if (left) earlier.push(...(await cleanUpEarlierRun(loaded, http, left, log)));
     journal = new Journal(loaded.dir, { runId, startedAt, app: config.app.url, orgs: 0, records: [] });
   }
 

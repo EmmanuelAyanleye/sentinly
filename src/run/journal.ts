@@ -55,9 +55,15 @@ export class Journal {
     this.write();
   }
 
+  /**
+   * Written whole to a new file, then renamed over the old one: a run killed mid-write
+   * (kill -9) leaves the last full journal, never a cut-off one the next run can't read.
+   */
   private write(): void {
-    writeFileSync(this.path, JSON.stringify(this.data, null, 2) + "\n", { mode: 0o600 });
-    chmodSync(this.path, 0o600);
+    const next = `${this.path}.next`;
+    writeFileSync(next, JSON.stringify(this.data, null, 2) + "\n", { mode: 0o600 });
+    chmodSync(next, 0o600);
+    renameSync(next, this.path);
   }
 
   setMade(accounts: number, orgs: number): void {
@@ -94,13 +100,16 @@ export class Journal {
 }
 
 /** The journal an interrupted earlier run left behind, if any. */
-export function readLeftJournal(projectDir: string): JournalData | undefined {
+export function readLeftJournal(projectDir: string): JournalData | { unreadable: string } | undefined {
   const path = journalPath(projectDir);
   if (!existsSync(path)) return undefined;
   try {
     return JSON.parse(readFileSync(path, "utf8")) as JournalData;
   } catch {
-    return undefined;
+    // Never overwrite it: keep it aside for a person to look at.
+    const name = `journal-unreadable-${Date.now()}.json`;
+    renameSync(path, join(projectDir, STATE_DIR, "runs", name));
+    return { unreadable: `sentinly/runs/${name}` };
   }
 }
 
