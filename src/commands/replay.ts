@@ -21,6 +21,8 @@ export interface ReplayOutcome {
   answer?: string;
   reproduced: boolean;
   curl?: string;
+  /** Why there's no curl line, when there isn't one. */
+  noCurl?: string;
   url: string;
 }
 
@@ -40,15 +42,22 @@ export async function runReplay(id: string, options: RunOptionsBase = {}): Promi
   // A file link only exists once another action's answer has carried it, so its replay runs
   // everything. Every other entry runs just its own action, as just its own role.
   const scope = entry.pass === "file_link" ? {} : { roles: [entry.role], actions: [entry.action] };
-  const { result, entries } = await runAndBuild(loaded, { ...options, scope, keepAnswers: true, save: false });
+  const { result, entries } = await runAndBuild(loaded, { ...options, scope, keepAnswers: true, save: false, ...(lock ? { old: lock } : {}) });
   const now = entries.find((e) => e.id === entry.id);
   const t = result.tries.find((x) => entryId(x.action, x.role, x.target, passOf(x)) === entry.id && x.result === now?.result) ??
     result.tries.find((x) => entryId(x.action, x.role, x.target, passOf(x)) === entry.id);
   const url = loaded.config.app.url.replace(/\/+$/, "");
   let curl: string | undefined;
-  if (t) {
-    const parts = [`curl -i -X ${t.request.method} ${quote(url + t.request.path)}`];
+  let noCurl: string | undefined;
+  if (t && entry.role === "broken_token") {
+    // The tampered sign-in is the whole finding, and printing it would print a token made from a real one.
+    noCurl = "Only sentinly replay can send a tampered sign-in, so there's no curl line for this one.";
+  } else if (t) {
+    // HEAD has no body to wait for: -I, not -X HEAD.
+    const parts = [t.request.method === "HEAD" ? `curl -I ${quote(url + t.request.path)}` : `curl -i -X ${t.request.method} ${quote(url + t.request.path)}`];
     if (entry.role !== "anonymous") parts.push(`-H "$SENTINLY_AUTH"`);
+    // What made it get through, like X-HTTP-Method-Override: DELETE.
+    for (const [k, v] of Object.entries(t.request.headers ?? {})) parts.push(`-H ${quote(`${k}: ${v}`)}`);
     if (t.request.body !== undefined) parts.push(`-H 'Content-Type: application/json' --data ${quote(JSON.stringify(t.request.body))}`);
     curl = parts.join(" ");
   }
@@ -60,6 +69,7 @@ export async function runReplay(id: string, options: RunOptionsBase = {}): Promi
     ...(t?.answer !== undefined ? { answer: redact(t.answer) } : {}),
     reproduced: Boolean(now && now.result === entry.result && now.colour === entry.colour),
     ...(curl ? { curl } : {}),
+    ...(noCurl ? { noCurl } : {}),
     url,
   };
 }
@@ -71,6 +81,7 @@ export function formatReplay(o: ReplayOutcome): string {
     return lines.join("\n");
   }
   lines.push("", "Request:", `  ${o.request.method} ${o.url}${o.request.path}`);
+  for (const [k, v] of Object.entries(o.request.headers ?? {})) lines.push(`  ${k}: ${v}`);
   if (o.request.body !== undefined) lines.push(`  ${JSON.stringify(o.request.body)}`);
   lines.push("", `Answer: ${o.status ?? "none"}${o.now ? ` (${o.now.result})` : ""}`);
   if (o.answer) lines.push(...o.answer.slice(0, 1500).split("\n").map((l) => `  ${l}`));
@@ -81,5 +92,6 @@ export function formatReplay(o: ReplayOutcome): string {
   if (o.curl) {
     lines.push("", "As curl (sign in as the role yourself and put its header in SENTINLY_AUTH; Sentinly never prints one):", `  ${o.curl}`);
   }
+  if (o.noCurl) lines.push("", o.noCurl);
   return lines.join("\n");
 }

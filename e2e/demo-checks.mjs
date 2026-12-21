@@ -368,6 +368,20 @@ for (const demo of ["fastapi", "express"]) {
   const { code, json } = sentinly(demo, ["check"]);
   check(demo, "check on the same code finds no changes and exits 0", code === 0 && json?.changes?.length === 0, `exit ${code}, ${json?.changes?.length} changes`);
 }
+// Scoped to one role, a check on the same code finds no changes either.
+const SCOPED = { fastapi: ["staff", "broken_token"], express: ["anonymous", "customer", "broken_token"] };
+for (const demo of ["fastapi", "express"]) {
+  for (const role of SCOPED[demo]) {
+    const { code, json } = sentinly(demo, ["check", "--role", role]);
+    const changes = (json?.changes ?? []).slice(0, 3).map((c) => `${c.kind} ${c.entry?.action} ${c.entry?.role} ${c.entry?.pass}`);
+    check(demo, `check --role ${role} on the same code finds no changes`, code === 0 && json?.changes?.length === 0, `exit ${code}: ${changes.join("; ")}`);
+  }
+}
+// A role that doesn't exist stops with exit 2 instead of passing with nothing tried.
+{
+  const { code } = sentinly("express", ["check", "--role", "custmer"]);
+  check("express", "check --role with a typo stops with exit 2", code === 2, `exit ${code}`);
+}
 // Every planted red hole's replay reproduces it.
 for (const demo of ["fastapi", "express"]) {
   const lock = readLockFile(demo);

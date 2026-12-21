@@ -7,6 +7,7 @@ import { runMap } from "../src/commands/map.js";
 import { formatReplay, runReplay } from "../src/commands/replay.js";
 import { startReview } from "../src/commands/review.js";
 import { readLock } from "../src/lock/file.js";
+import { ScopeError } from "../src/run/engine.js";
 import { startFakeBookings, type FakeBookings } from "./fake-bookings.js";
 import { tempDir } from "./helpers.js";
 
@@ -81,7 +82,7 @@ describe("sentinly check and approve", () => {
     expect(outcome.changes.every((c) => c.kind === "changed" && c.entry.role === "staff" && c.before!.colour !== "red" && c.entry.colour === "red")).toBe(true);
     const approved = runApprove({ all: true, ...opts(dir) });
     expect(approved.approved).toHaveLength(outcome.changes.length);
-    expect(formatApprove(approved)).toMatch(/^Approved \d+ into sentinly\/sentinly.lock:/);
+    expect(formatApprove(approved)).toMatch(/^Approved \d+ into sentinly\/sentinly.lock, from the last sentinly check, [\d-]+ [\d:]+ UTC:/);
     expect(lockOf(dir).entries.filter((e) => e.role === "staff" && e.colour === "red").every((e) => e.verdict === "expected" && e.approved)).toBe(true);
     expect((await runCheck(opts(dir))).exit).toBe(0);
   });
@@ -101,11 +102,43 @@ describe("sentinly check and approve", () => {
     expect(fixed.fixed.map((f) => f.before.id)).toContain(target.id);
   });
 
+  it("approves the newest of the last check and the last map, and says which", async () => {
+    const dir = await mapped();
+    writeFileSync(join(dir, "sentinly.yml"), config(app.url, "[]"));
+    expect((await runCheck(opts(dir))).exit).toBe(1);
+    writeFileSync(join(dir, "sentinly.yml"), config(app.url));
+    await runMap(opts(dir));
+    const outcome = runApprove({ all: true, ...opts(dir) });
+    expect(outcome.approved).toEqual([]);
+    expect(outcome.from).toMatch(/^sentinly map, /);
+    expect(formatApprove(outcome)).toContain("already matches the last sentinly map");
+    expect((await runCheck(opts(dir))).exit).toBe(0);
+  });
+
   it("only approves ids it knows, and says what to do with none", async () => {
     const dir = await mapped();
     await runCheck(opts(dir));
     expect(() => runApprove({ ids: ["enope0000"], ...opts(dir) })).toThrow(/No entry with id enope0000/);
     expect(() => runApprove({ ...opts(dir) })).toThrow(ApproveError);
+  });
+
+  it("finds no changes on the same code whichever role a check is scoped to", async () => {
+    const dir = await mapped();
+    // File links here come only from other accounts' bookings: a scoped run can't make them all again.
+    expect(lockOf(dir).entries.some((e) => e.pass === "file_link")).toBe(true);
+    for (const role of ["anonymous", "customer", "staff"]) {
+      const outcome = await runCheck({ ...opts(dir), scope: { roles: [role] } });
+      expect({ role, exit: outcome.exit, changes: outcome.changes.map((c) => `${c.kind} ${c.entry.action} ${c.entry.role} ${c.entry.pass}`) }).toEqual({ role, exit: 0, changes: [] });
+    }
+  });
+
+  it("stops on a role or action that doesn't exist, instead of passing with nothing tried", async () => {
+    const dir = await mapped();
+    const sent = app.requests.length;
+    await expect(runCheck({ ...opts(dir), scope: { roles: ["custmer"] } })).rejects.toThrow('No role called "custmer"');
+    await expect(runMap({ ...opts(dir), force: true, scope: { roles: ["custmer"] } })).rejects.toThrow(ScopeError);
+    expect(app.requests.length).toBe(sent);
+    await expect(runCheck({ ...opts(dir), scope: { actions: ["GET /api/nope"] } })).rejects.toThrow('No action found matching "GET /api/nope"');
   });
 
   it("runs part of the app with --role and --action, keeping the rest of the lock", async () => {
@@ -165,6 +198,16 @@ describe("sentinly replay", () => {
     const text = formatReplay(outcome);
     expect(text).toContain("Reproduced: allowed, red, as in the lock.");
     expect(text).not.toMatch(/Bearer [0-9a-f]{6,}/);
+  });
+
+  it("puts what got a variant through into the curl line", async () => {
+    const dir = await mapped();
+    const variant = lockOf(dir).entries.find((e) => e.pass === "variant:method_override" && e.action === "DELETE /api/bookings/{id}" && e.role === "customer")!;
+    expect(variant).toBeTruthy();
+    const outcome = await runReplay(variant.id, opts(dir));
+    expect(outcome.request?.headers).toEqual({ "X-HTTP-Method-Override": "DELETE" });
+    expect(outcome.curl).toMatch(/^curl -i -X POST '.+\/api\/bookings\/\d+' -H "\$SENTINLY_AUTH" -H 'X-HTTP-Method-Override: DELETE'$/);
+    expect(formatReplay(outcome)).toContain("  X-HTTP-Method-Override: DELETE");
   });
 
   it("names an id it doesn't know", async () => {

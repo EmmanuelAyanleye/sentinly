@@ -8,7 +8,7 @@ import { loadConfig, type LoadedConfig } from "../config/load.js";
 import { HttpClient, type FetchLike } from "../http.js";
 import { buildEntries, type LockEntry } from "../lock/entries.js";
 import { carryVerdicts, diffLocks, formatLock, lockPath, makeLock, readLock, type Lock } from "../lock/file.js";
-import { inScope, mergeScoped, type Scope } from "../lock/scope.js";
+import { contextFromLock, inScope, mergeScoped, type Scope } from "../lock/scope.js";
 import { sentence } from "../report/hints.js";
 import { writeReport } from "../report/write.js";
 import { runMainPass, type RunResult } from "../run/engine.js";
@@ -50,16 +50,17 @@ export interface CheckOutcome {
 }
 
 /** Run the app and build its entries, saving the raw results. Shared by map, check and replay. */
-export async function runAndBuild(loaded: LoadedConfig, options: RunOptionsBase & { keepAnswers?: boolean; save?: boolean }) {
+export async function runAndBuild(loaded: LoadedConfig, options: RunOptionsBase & { keepAnswers?: boolean; save?: boolean; old?: Lock }) {
   const http = new HttpClient(options.fetchImpl);
   const result = await runMainPass(loaded, http, {
     confirm: options.confirm ?? {},
     ...(options.log ? { log: options.log } : {}),
     ...(options.scope ? { scope: options.scope } : {}),
     ...(options.keepAnswers ? { keepAnswers: true } : {}),
+    ...(options.old ? { corsMarked: options.old.entries.filter((e) => e.pass === "main" && e.notes?.includes("cors_any_origin")).map((e) => `${e.action}\n${e.role}\n${e.target}`) } : {}),
   });
   const saved = options.save === false ? "" : saveRun(loaded.dir, result);
-  return { result, saved, entries: buildEntries(result.tries, loaded.config) };
+  return { result, saved, entries: buildEntries(result.tries, loaded.config, contextFromLock(options.old?.entries, options.scope)) };
 }
 
 export async function runCheck(options: RunOptionsBase = {}): Promise<CheckOutcome> {
@@ -67,7 +68,7 @@ export async function runCheck(options: RunOptionsBase = {}): Promise<CheckOutco
   const lock = readLock(lockPath(loaded.dir));
   if (!lock) throw new CheckError("There's no sentinly/sentinly.lock yet. Run sentinly map first, then review and commit it.");
   const scope = options.scope ?? {};
-  const { result, saved, entries } = await runAndBuild(loaded, options);
+  const { result, saved, entries } = await runAndBuild(loaded, { ...options, old: lock });
 
   const proposed: Lock = makeLock(loaded.config, carryVerdicts(mergeScoped(lock.entries, entries, scope, loaded.config), lock));
   ensureGitignore(loaded.dir);

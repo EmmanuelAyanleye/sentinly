@@ -377,7 +377,26 @@ export class FullRun extends MainPass {
       });
       return found ?? ({ ...makeAction("GET" as Method, linkTemplate(bare), "har"), kind: "plain" } as FoundAction);
     };
-    for (const [link, ownerLabel] of [...this.links].slice(0, LINK_LIMIT)) {
+    // Each record's owner reads it once more, now that every try is done: links added along
+    // the way (like a file attached by another account) are seen, and a run of only some
+    // roles (--role) sees the same links as a full one.
+    for (const rec of this.records) {
+      const reader = this.readerFor(rec.resource);
+      const owner = this.sessions.get(rec.owner);
+      if (!reader || !owner) continue;
+      const answer = await this.send(owner, "GET", this.recordPath(reader, rec));
+      if (answer && answer.status >= 200 && answer.status < 300) this.collectLinks(answer, rec.owner);
+    }
+    // Up to two links per owner, in a fixed order: each entry needs one owner's link, and the
+    // same owners get tried whatever else the run happened to see first.
+    const order = new Map(this.accounts.map((acc, i) => [acc.label, i]));
+    const byOwner = new Map<string, string[]>();
+    for (const [link, owner] of this.links) byOwner.set(owner ?? "", [...(byOwner.get(owner ?? "") ?? []), link]);
+    const chosen = [...byOwner]
+      .sort(([a], [b]) => (order.get(a) ?? 1e9) - (order.get(b) ?? 1e9) || (a < b ? -1 : a > b ? 1 : 0))
+      .flatMap(([owner, links]) => links.sort().slice(0, 2).map((link) => [link, owner || undefined] as const))
+      .slice(0, LINK_LIMIT);
+    for (const [link, ownerLabel] of chosen) {
       const action = matcher(link);
       if (this.onlyActions && !this.onlyActions.has(action.key)) continue;
       const owner = this.accountFor(ownerLabel);
@@ -506,8 +525,18 @@ export class FullRun extends MainPass {
     }
     if (!entry) return undefined;
     const accountAfter = await this.readAccount(caller);
-    const stuck = new Set([...this.stuckFields(sent, recordBefore, recordAfter), ...this.stuckFields(sent, accountBefore, accountAfter)]);
+    const onAccount = this.stuckFields(sent, accountBefore, accountAfter);
+    const stuck = new Set([...this.stuckFields(sent, recordBefore, recordAfter), ...onAccount]);
     entry.stuck = [...stuck].sort();
+    // Put the account back the same way, so later tries (other roles, keys made from this
+    // account) start from the account as it was, as they would in a run of their own.
+    if (onAccount.length && isObject(accountBefore) && action.kind !== "record" && entry.request.method !== "POST") {
+      const undo = Object.fromEntries(onAccount.filter((k) => k in accountBefore).map((k) => [k, accountBefore[k]]));
+      if (Object.keys(undo).length) {
+        const body = entry.request.method === "PATCH" ? undo : { ...(isObject(entry.request.body) ? entry.request.body : {}), ...undo };
+        await this.send(caller, entry.request.method, entry.request.path, body);
+      }
+    }
     // Sent again, the whole check runs again, with its own fresh record.
     this.replays.set(entry, () => this.extraFieldsTry(action, caller));
     return entry;

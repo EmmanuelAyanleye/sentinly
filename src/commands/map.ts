@@ -35,7 +35,7 @@ export async function runMap(options: MapOptions = {}): Promise<MapOutcome> {
   const loaded = loadConfig(options.configPath, options.cwd, options.env);
   // Read the old lock first: one that can't be read stops here, before any request.
   const old = readLockForMap(loaded.dir, options.force);
-  const { result, saved, entries } = await runAndBuild(loaded, options);
+  const { result, saved, entries } = await runAndBuild(loaded, { ...options, ...(old ? { old } : {}) });
   const all = old && options.scope ? mergeScoped(old.entries, entries, options.scope, loaded.config) : entries;
   const written = writeMapLock(loaded.dir, loaded.config, all, options.force, old);
   const report = writeReport(loaded.dir, { run: result, lock: written.lock });

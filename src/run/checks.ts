@@ -35,11 +35,21 @@ export class CheckedRun extends FullRun {
   }
 
   /** CORS: each read sent again from another website. Any origin let in with the user's credentials is a hole. */
+  /** In a run of only some roles: the tries (action, role, target) the lock's CORS note is on. */
+  corsMarked?: Set<string>;
+
   async corsCheck(): Promise<void> {
+    // Once per action, on the first read that got through. A run of only some roles (--role)
+    // can't tell which try a full run would probe, so it probes the tries the lock marked.
     const done = new Set<string>();
     for (const t of this.mainTries((x) => x.result === "allowed" && x.request.method === "GET" && x.caller !== "signed out")) {
-      if (done.has(t.action)) continue;
-      done.add(t.action);
+      if (this.corsMarked) {
+        if (!this.corsMarked.has(`${t.action}\n${t.role}\n${t.target}`) || done.has(`${t.action}\n${t.role}\n${t.target}`)) continue;
+        done.add(`${t.action}\n${t.role}\n${t.target}`);
+      } else {
+        if (done.has(t.action)) continue;
+        done.add(t.action);
+      }
       const caller = this.sessions.get(t.caller);
       const answer = await this.send(caller, "GET", t.request.path, undefined, { Origin: PROBE_ORIGIN });
       if (!answer) continue;
