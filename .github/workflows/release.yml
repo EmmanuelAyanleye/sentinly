@@ -18,9 +18,12 @@ permissions:
 jobs:
   binary:
     strategy:
+      # Every system's result shows, even when one fails.
+      fail-fast: false
       matrix:
-        # macos-15-intel is GitHub's last Intel image (supported until August 2027).
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
+        # No macOS x64: a single-file build there won't start (dyld: "unsupported
+        # thread-local, larger than 4GB"). Intel Macs use npx sentinly.
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4

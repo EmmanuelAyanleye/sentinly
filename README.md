@@ -19,13 +19,13 @@ npx sentinly init           # or: npm install --save-dev sentinly
 Without Node, download one file for your system from the [latest release](https://github.com/EmmanuelAyanleye/sentinly/releases/latest). Nothing else is needed:
 
 ```bash
-# Linux (x64). Others: sentinly-linux-arm64, sentinly-macos-arm64, sentinly-macos-x64, sentinly-windows-x64.exe
+# Linux (x64). Others: sentinly-linux-arm64, sentinly-macos-arm64, sentinly-windows-x64.exe
 curl -fsSLo sentinly https://github.com/EmmanuelAyanleye/sentinly/releases/latest/download/sentinly-linux-x64
 chmod +x sentinly && sudo mv sentinly /usr/local/bin/
 sentinly --version
 ```
 
-On macOS, if the file is blocked the first time, run `xattr -d com.apple.quarantine sentinly`. `SHA256SUMS` in the release has each file's checksum.
+On macOS, if the file is blocked the first time, run `xattr -d com.apple.quarantine sentinly`. `SHA256SUMS` in the release has each file's checksum. There's no download for Intel Macs yet: use `npx sentinly` there.
 
 ## Quick start
 
