@@ -108,6 +108,7 @@ actions:
   extra:
     - GET /api/bookings/{id}/history
     - GET /api/bookings/{id}/audit
+    - GET /api/bookings/{id}/secret
     - GET /api/bookings/{id}/peek
     - GET /login
     - POST /api/bookings/{id}/remind
@@ -159,9 +160,17 @@ reset: "true"
     expect(audit?.flaky).toBeUndefined();
     expect(audit?.notes).toContain("not_repeated");
 
-    // A login page is a 2xx refusal: no variant tries to get past it, so HEAD isn't red.
+    // A login page is a 2xx refusal: its HEAD has no body to judge, so it isn't tried, and no other variant gets past it.
     expect(main("GET /login", "customer", "none")).toMatchObject({ status: 200, result: "denied" });
-    expect(result.tries.filter((t) => t.action === "GET /login" && t.pass.startsWith("variant:"))).toEqual([]);
+    const login = result.tries.filter((t) => t.action === "GET /login" && t.pass.startsWith("variant:"));
+    expect(login.length).toBeGreaterThan(0);
+    expect(login.filter((t) => t.pass === "variant:head")).toEqual([]);
+    expect(login.filter((t) => t.result === "allowed")).toEqual([]);
+
+    // A denied_when refusal still gets its variants: the trailing slash skips the check and leaks.
+    expect(main("GET /api/bookings/{id}/secret", "customer", "other")).toMatchObject({ status: 200, result: "denied" });
+    const slash = result.tries.find((t) => t.pass === "variant:trailing_slash" && t.action === "GET /api/bookings/{id}/secret" && t.role === "customer" && t.target === "other");
+    expect(slash).toMatchObject({ status: 200, result: "allowed", leaks: ["customer 2"] });
 
     // The owner's look is the same both times, so it isn't repeated or flaky.
     expect(main("GET /api/bookings/{id}/history", "customer", "own")?.flaky).toBeUndefined();

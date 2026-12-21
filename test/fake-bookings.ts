@@ -124,6 +124,13 @@ export async function startFakeBookings(): Promise<FakeBookings> {
       bookings.push(b);
       return sendJson(res, 201, b);
     }
+    if ((m = /^\/api\/bookings\/(\d+)\/secret(\/?)$/.exec(path)) && method === "GET") {
+      // HOLE: a stranger gets a 200 refusal, but with a trailing slash the check is skipped.
+      const b = bookings.find((x) => x.id === Number(m![1]));
+      if (!b) return sendJson(res, 404, {});
+      if (canSee(b) || m[2] === "/") return sendJson(res, 200, { success: true, note: b.note });
+      return sendJson(res, 200, { success: false });
+    }
     if ((m = /^\/api\/bookings\/(\d+)\/(remind|refund|history|peek|audit)$/.exec(path))) {
       const b = bookings.find((x) => x.id === Number(m![1]));
       if (!b) return sendJson(res, 404, {});

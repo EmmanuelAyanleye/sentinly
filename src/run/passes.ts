@@ -168,11 +168,7 @@ export class FullRun extends MainPass {
   /** Every refused request again, with another method, path or id spelling. */
   async variantsPass(): Promise<void> {
     const byKey = this.actionByKey();
-    // A 2xx that counts as denied (a login page, a denied_when match) isn't a refusal a
-    // variant can get past: a HEAD of it has no body to read, so it would look "allowed".
-    const refused = this.tries.filter(
-      (t) => t.pass === "main" && t.result === "denied" && t.target !== "mixed" && !(t.status !== undefined && t.status >= 200 && t.status < 300),
-    );
+    const refused = this.tries.filter((t) => t.pass === "main" && t.result === "denied" && t.target !== "mixed");
     for (const t of refused) {
       const action = byKey.get(t.action);
       if (!action || action.needsBody) continue;
@@ -181,7 +177,11 @@ export class FullRun extends MainPass {
       const caller = this.callerFor(t.caller);
       const owner = this.accountFor(t.targetOwner);
       const rec = action.kind === "record" && owner ? this.mainRecord(action.resource!, owner.label) : undefined;
+      // A refusal judged from the body (a login page, a denied_when match) answered 2xx. A HEAD of it
+      // has no body to judge, so it's left out there; every other variant still runs.
+      const bodyRefusal = t.status !== undefined && t.status >= 200 && t.status < 300;
       for (const v of variantsFor(action.method, Boolean(rec), rec?.id)) {
+        if (bodyRefusal && v.method === "HEAD") continue;
         const options = { pass: `variant:${v.name}`, ...(v.headers ? { headers: v.headers } : {}) };
         if (rec && owner) {
           await this.tryOnRecord(action, caller, t.target, owner, rec, this.isWrite(action), undefined, {
