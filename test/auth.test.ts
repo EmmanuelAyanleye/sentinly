@@ -294,4 +294,30 @@ describe("a repeat's {unique}", () => {
     expect(fresh.email).toBe(`sentinly-${fresh.again}@example.com`);
     expect(fresh).toMatchObject({ id: "deadbeef", n: 3 });
   });
+
+  it("swaps it right after a digit or a-f too, where a hex scan would start a character early", async () => {
+    const { fillValue, withFreshUnique } = await import("../src/auth/template.js");
+    for (const template of ["test1{unique}@x.io", "abc{unique}", "{unique}f", "x-{unique}-{unique}"]) {
+      for (let i = 0; i < 20; i++) {
+        const sent = fillValue({ v: template }, {}) as { v: string };
+        const again = withFreshUnique(sent);
+        expect(again.v).not.toBe(sent.v);
+        // Only the {unique} part changes: the text around it stays.
+        const parts = template.split("{unique}");
+        expect(again.v.startsWith(parts[0]!)).toBe(true);
+        expect(again.v.endsWith(parts.at(-1)!)).toBe(true);
+        expect(again.v.length).toBe(sent.v.length);
+      }
+    }
+  });
+
+  it("swaps again on a second repeat, and leaves bodies with no {unique} alone", async () => {
+    const { fillValue, withFreshUnique } = await import("../src/auth/template.js");
+    const sent = fillValue({ v: "abc{unique}" }, {}) as { v: string };
+    const once = withFreshUnique(sent);
+    const twice = withFreshUnique(once);
+    expect(new Set([sent.v, once.v, twice.v]).size).toBe(3);
+    const plain = fillValue({ note: "sn-mark-1", hex: "a11e9d99" }, { marker: "sn-mark-1" });
+    expect(withFreshUnique(plain)).toEqual(plain);
+  });
 });

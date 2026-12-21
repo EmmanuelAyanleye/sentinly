@@ -10,7 +10,7 @@ import { sendJson, startServer, tempDir } from "./helpers.js";
 const b64 = (v: unknown) => Buffer.from(JSON.stringify(v)).toString("base64url");
 
 /** Signup and login, plus the three kinds of action the real app showed. */
-async function startApp() {
+async function startApp(inviteEmail?: string) {
   const users: Array<{ id: number; email: string; password: string }> = [{ id: 1, email: "admin@demo.local", password: "admin-pass" }];
   const tokens = new Map<string, number>();
   const invited = new Set<string>();
@@ -28,7 +28,7 @@ async function startApp() {
           "/health": { get: {} },
           "/api/greet": { get: {} },
           "/api/me": { delete: {} },
-          "/api/invite": { post: { requestBody: { content: { "application/json": { schema: { type: "object", properties: { email: { type: "string" } }, required: ["email"] } } } } } },
+          "/api/invite": { post: { requestBody: { content: { "application/json": { schema: { type: "object", properties: { email: { type: "string", ...(inviteEmail ? { example: inviteEmail } : {}) } }, required: ["email"] } } } } } },
         },
       });
     }
@@ -45,9 +45,9 @@ async function startApp() {
       return sendJson(res, 200, { access_token: token });
     }
     // Open to anyone, like the template's development-only route, and a second invite of
-    // the same email fails with a 500.
+    // the same email is refused.
     if (url === "/api/invite" && req.method === "POST") {
-      if (invited.has(body.email!)) return sendJson(res, 500, { error: "duplicate" });
+      if (invited.has(body.email!)) return sendJson(res, 409, { error: "duplicate" });
       invited.add(body.email!);
       return sendJson(res, 200, { invited: body.email });
     }
@@ -60,7 +60,7 @@ async function startApp() {
     }
     return sendJson(res, 404, {});
   });
-  return { ...server, sent };
+  return { ...server, sent, invited };
 }
 
 const config = (url: string) => `version: 1
@@ -89,8 +89,8 @@ reset: "true"
 let app: Awaited<ReturnType<typeof startApp>> | undefined;
 afterEach(async () => app?.close());
 
-async function map(): Promise<RunResult> {
-  app = await startApp();
+async function map(inviteEmail?: string): Promise<RunResult> {
+  app = await startApp(inviteEmail);
   const dir = tempDir({ "sentinly.yml": config(app.url) });
   return runMainPass(loadConfig("sentinly.yml", dir, {}), new HttpClient(), { confirm: { yes: true }, runId: "c1" });
 }
@@ -106,6 +106,20 @@ describe("a real app's lessons", () => {
     expect(invite!.flaky).toBeFalsy();
     // Sent twice: once in the main pass, once to repeat it.
     expect(app!.sent.filter((s) => s === "POST /api/invite signed out")).toHaveLength(2);
+  });
+
+  it("repeats it with a new value even when {unique} comes right after a digit or a-f", async () => {
+    for (const email of ["test1{unique}@x.io", "abc{unique}@x.io"]) {
+      const r = await map(email);
+      const invite = main(r, "POST /api/invite", "anonymous");
+      expect(invite).toMatchObject({ status: 200, result: "allowed" });
+      expect(invite!.flaky).toBeFalsy();
+      expect(invite!.notes ?? []).not.toContain("not_repeated");
+      const prefix = email.split("{unique}")[0]!;
+      expect([...app!.invited].filter((e) => e.startsWith(prefix)).length).toBeGreaterThanOrEqual(2);
+      await app!.close();
+      app = undefined;
+    }
   });
 
   it("still calls a page cacheable when it greets guests but is personal when signed in", async () => {
