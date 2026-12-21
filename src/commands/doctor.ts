@@ -2,6 +2,8 @@
 import { collectActions, type ActionMap } from "../actions/collect.js";
 import { HarError } from "../actions/har.js";
 import { OpenApiError } from "../actions/openapi.js";
+import { HelperError } from "../helpers/python.js";
+import { prepareSupabase, supabaseActions, usesSupabase } from "../helpers/supabase-run.js";
 import { AccountsError, accountsWrite, newRunId, prepareAccounts, removeHelperAccounts, runCommand, signInAll } from "../auth/accounts.js";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
@@ -41,7 +43,7 @@ function describeError(err: unknown): string {
   return e.message ?? String(err);
 }
 
-async function checkActions(loaded: LoadedConfig, http: HttpClient, checks: Check[]): Promise<ActionMap | undefined> {
+async function checkActions(loaded: LoadedConfig, http: HttpClient, checks: Check[], helperActions: string[] = []): Promise<ActionMap | undefined> {
   const { openapi, har } = loaded.config.actions;
   let map: ActionMap;
   try {
@@ -61,6 +63,11 @@ async function checkActions(loaded: LoadedConfig, http: HttpClient, checks: Chec
 
   if (openapi) checks.push({ name: "OpenAPI file can be read", ok: true, detail: `${openapi}: ${map.counts.openapi} actions` });
   if (har) checks.push({ name: "Browser recording can be read", ok: true, detail: `${har}: ${map.counts.har} actions` });
+  if (map.actions.length === 0 && helperActions.length) {
+    // A Supabase project: the browser talks to Supabase itself, and the helper tries those actions.
+    checks.push({ name: "Actions found", ok: true, detail: `${helperActions.length} tried by the Supabase helper: tables, storage buckets and edge functions` });
+    return map;
+  }
   if (map.actions.length === 0) {
     checks.push({
       name: "Actions have a source",
@@ -182,7 +189,7 @@ async function cleanUpAfterCheck(loaded: LoadedConfig, made: { accounts: number;
   const { config } = loaded;
   // Accounts a helper made straight in the database go the same way, whether or not there's a reset.
   if (config.accounts.method === "helper" && !config.reset) {
-    const left = removeHelperAccounts(loaded, runId);
+    const left = await removeHelperAccounts(loaded, runId);
     return left.length
       ? { name: "Test accounts removed", ok: false, detail: left.join("; "), fix: "Remove them by hand, or set reset" }
       : { name: "Test accounts removed", ok: true, detail: "the helper removed them" };
@@ -242,6 +249,23 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
 
   // 3. The app answers.
   const http = new HttpClient(options.fetchImpl);
+  // A Supabase project: the local stack must be running, and its public key goes with every request.
+  let helperActions: string[] = [];
+  if (usesSupabase(loaded)) {
+    try {
+      const sb = prepareSupabase(loaded, http)!;
+      helperActions = supabaseActions(sb);
+      checks.push({
+        name: "Supabase stack is local",
+        ok: true,
+        detail: `${sb.schema.tables.length} tables (${sb.schema.tables.filter((t) => !t.rls).length} without row-level security), ${sb.schema.buckets.length} buckets, ${sb.functions.length} edge functions`,
+      });
+    } catch (err) {
+      if (!(err instanceof HelperError)) throw err;
+      checks.push({ name: "Supabase stack is local", ok: false, detail: err.message, fix: "Run supabase start in the project" });
+      return done();
+    }
+  }
   const readyUrl = joinUrl(config.app.url, config.app.ready ?? "/");
   try {
     const res = await http.request("GET", readyUrl);
@@ -262,7 +286,7 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
   }
 
   // 4. Every action source can be read, and the actions make sense.
-  const actions = await checkActions(loaded, http, checks);
+  const actions = await checkActions(loaded, http, checks, helperActions);
 
   // 5. Two accounts per role exist and can sign in.
   checks.push(...(await checkAccounts(loaded, http, options.confirm ?? {})));

@@ -11,7 +11,7 @@ export interface HelperResource {
 }
 
 export interface HelperSetup {
-  framework: "fastapi" | "django";
+  framework: "fastapi" | "django" | "supabase";
   /** Lines put at the top as comments: what the helper read and what it guessed. */
   notes: string[];
   url: string;
@@ -38,6 +38,10 @@ export interface HelperSetup {
   deniedWhen?: Array<{ status: number; body_contains: string }>;
   only?: Record<string, string[]>;
   reset?: string;
+  /** Supabase: where a user's role lives, like public.profiles.role. */
+  supabaseRoleColumn?: string;
+  /** A suggested reset, written as a comment when reset isn't set. */
+  resetHint?: string;
 }
 
 const WORD = /^[A-Za-z_][A-Za-z0-9_-]*$/;
@@ -61,12 +65,12 @@ const list = (items: string[]) => `[${items.map((i) => (WORD.test(i) ? i : JSON.
 
 export function helperConfigText(s: HelperSetup): string {
   const L: string[] = [];
-  L.push(`# Written by the Sentinly ${s.framework === "fastapi" ? "FastAPI" : "Django"} helper. Check the guesses, then run: sentinly doctor`);
+  L.push(`# Written by the Sentinly ${{ fastapi: "FastAPI", django: "Django", supabase: "Supabase" }[s.framework]} helper. Check the guesses, then run: sentinly doctor`);
   for (const n of s.notes) L.push(`# ${n.replace(/[\r\n]+/g, " ")}`);
   L.push("version: 1", "app:", `  url: ${JSON.stringify(s.url)}`);
   if (s.ready) L.push(`  ready: ${q(s.ready)}`);
   L.push(`framework: ${s.framework}`);
-  L.push("actions:");
+  if (s.openapi || s.extra?.length || s.ignore?.length) L.push("actions:");
   if (s.openapi) L.push(`  openapi: ${q(s.openapi)}`);
   if (s.extra?.length) L.push("  extra:", ...s.extra.map((a) => `    - ${q(a)}`));
   if (s.ignore?.length) L.push("  ignore:", ...s.ignore.map((a) => `    - ${q(a)}`));
@@ -108,7 +112,8 @@ export function helperConfigText(s: HelperSetup): string {
     L.push("only:                               # actions only these roles may use, read from the code");
     for (const [action, roles] of only) L.push(`  ${q(action)}: ${list(roles)}`);
   }
+  if (s.supabaseRoleColumn) L.push("supabase:", `  role_column: ${s.supabaseRoleColumn}         # where each test user's role is set`);
   if (s.reset) L.push(`reset: ${JSON.stringify(s.reset)}`);
-  else L.push("# reset: a command that resets the test database   (strongly recommended)");
+  else L.push(`# reset: ${s.resetHint ?? "a command that resets the test database"}   (strongly recommended)`);
   return `${L.join("\n")}\n`;
 }

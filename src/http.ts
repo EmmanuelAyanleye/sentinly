@@ -22,8 +22,11 @@ export interface RequestOptions {
 export class HttpClient {
   constructor(private readonly fetchImpl: FetchLike = fetch) {}
 
+  /** Sent with every request unless the request sets its own, like Supabase's apikey. */
+  defaultHeaders: Record<string, string> = {};
+
   async request(method: string, url: string, options: RequestOptions = {}): Promise<HttpResponse> {
-    const headers: Record<string, string> = { Accept: "application/json", ...options.headers };
+    const headers: Record<string, string> = { Accept: "application/json", ...this.defaultHeaders, ...options.headers };
     let body: string | undefined;
     if (options.form !== undefined) {
       body = new URLSearchParams(options.form).toString();

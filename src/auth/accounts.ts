@@ -9,6 +9,7 @@ import { HttpClient, joinUrl } from "../http.js";
 import { signupPassword } from "../run/keys.js";
 import { rememberSecret, snippet } from "../secrets.js";
 import { makeDjangoAccounts, removeDjangoAccounts } from "../helpers/django.js";
+import { isSupabaseProject, makeSupabaseAccounts, removeSupabaseAccounts, supabaseStatus } from "../helpers/supabase.js";
 import { HelperError } from "../helpers/python.js";
 import { signIn, SignInError, type Credentials } from "./signin.js";
 import { fillPath, fillValue, readField, splitAction } from "./template.js";
@@ -234,19 +235,21 @@ async function baseAccounts(loaded: LoadedConfig, http: HttpClient, runId: strin
 }
 
 /** Which helper makes the accounts: the config's framework, or Django when it's auto and manage.py is there. */
-function accountHelper(loaded: LoadedConfig): "django" | undefined {
+function accountHelper(loaded: LoadedConfig): "django" | "supabase" | undefined {
   const fw = loaded.config.framework;
   if (fw === "django" || (fw === "auto" && existsSync(join(loaded.dir, "manage.py")))) return "django";
+  if (fw === "supabase" || (fw === "auto" && isSupabaseProject(loaded.dir))) return "supabase";
   return undefined;
 }
 
 /** The helper makes each account straight in the local test database: a user in its role's group. */
 async function helperAccounts(loaded: LoadedConfig, runId: string): Promise<TestAccount[]> {
   const { config } = loaded;
-  if (accountHelper(loaded) !== "django") {
-    throw new AccountsError('accounts.method "helper" works with the Django helper (framework: django). Use signup, seed or manual for other apps');
+  const helper = accountHelper(loaded);
+  if (!helper) {
+    throw new AccountsError('accounts.method "helper" works with the Django and Supabase helpers (framework: django or supabase). Use signup, seed or manual for other apps');
   }
-  if (config.tenants) throw new AccountsError("The Django helper doesn't make organisations yet. Use signup, seed or manual with tenants");
+  if (config.tenants) throw new AccountsError(`The ${helper === "django" ? "Django" : "Supabase"} helper doesn't make organisations yet. Use signup, seed or manual with tenants`);
   const accounts = signInRoles(config).flatMap((role) =>
     slots(config).map(({ index, tenant }) => {
       const email = `sentinly-${role}-${index}-${runId}@sentinly.test`;
@@ -255,7 +258,8 @@ async function helperAccounts(loaded: LoadedConfig, runId: string): Promise<Test
   );
   let ids: Array<string | number>;
   try {
-    ids = makeDjangoAccounts(loaded.dir, accounts.map(({ email, password, role }) => ({ email, password: password!, role })));
+    const list = accounts.map(({ email, password, role }) => ({ email, password: password!, role }));
+    ids = helper === "django" ? makeDjangoAccounts(loaded.dir, list) : await makeSupabaseAccounts(supabaseStatus(loaded.dir), list, config.supabase?.role_column);
   } catch (err) {
     if (err instanceof HelperError) throw new AccountsError(err.message);
     throw err;
@@ -267,11 +271,16 @@ async function helperAccounts(loaded: LoadedConfig, runId: string): Promise<Test
  * Remove a run's helper-made accounts. Returns what's still in the app, if anything.
  * Nothing to do for other methods: signup accounts go with reset.
  */
-export function removeHelperAccounts(loaded: LoadedConfig, runId: string): string[] {
-  if (loaded.config.accounts.method !== "helper" || accountHelper(loaded) !== "django") return [];
+export async function removeHelperAccounts(loaded: LoadedConfig, runId: string): Promise<string[]> {
+  const helper = accountHelper(loaded);
+  if (loaded.config.accounts.method !== "helper" || !helper) return [];
   try {
-    removeDjangoAccounts(loaded.dir, runId);
-    return [];
+    if (helper === "django") {
+      removeDjangoAccounts(loaded.dir, runId);
+      return [];
+    }
+    const { failed } = await removeSupabaseAccounts(supabaseStatus(loaded.dir), runId);
+    return failed.length ? [`${failed.length} test user${failed.length === 1 ? "" : "s"} the Supabase admin API wouldn't delete: ${failed.join(", ")}`] : [];
   } catch (err) {
     return [`the test accounts of run ${runId} (${(err as Error).message})`];
   }
