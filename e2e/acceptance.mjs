@@ -100,8 +100,13 @@ function sentinly(cwd, args) {
   const ids = (json?.changes ?? []).map((c) => c.entry.id);
   check(
     18,
-    "a planted change becomes the pull request comment: each change, with its id",
-    code === 1 && ids.length > 0 && body.startsWith("<!-- sentinly-check -->") && body.includes(`${ids.length} change`) && ids.every((id) => body.includes(id)),
+    "a planted change becomes the pull request comment: its changes with their ids, up to 50, then how many more",
+    code === 1 &&
+      ids.length > 0 &&
+      body.startsWith("<!-- sentinly-check -->") &&
+      body.includes(`${ids.length} change`) &&
+      ids.filter((id) => body.includes(id)).length === Math.min(ids.length, 50) &&
+      (ids.length <= 50 || body.includes(`and ${ids.length - 50} more`)),
     `exit ${code}, ${ids.length} changes`,
   );
 }
