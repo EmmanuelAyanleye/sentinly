@@ -333,6 +333,31 @@ for (const demo of ["fastapi", "express"]) {
   check(demo, "two runs on the same code give the same lock file, byte for byte", existsSync(lockOf(demo, "sentinly.lock.new")) && readFileSync(lockOf(demo, "sentinly.lock.new"), "utf8") === lockBytes[demo]);
 }
 
+// ---- section 10: the report page ----
+for (const demo of ["fastapi", "express"]) {
+  const path = join(here, demo, "sentinly", "report.html");
+  if (!existsSync(path)) {
+    check(demo, "map wrote sentinly/report.html", false);
+    continue;
+  }
+  const html = readFileSync(path, "utf8");
+  const links = new Set([...html.matchAll(/https?:\/\/[^"'<>\s]+/g)].map((m) => m[0]));
+  const outside = [...links].filter((l) => !l.startsWith(APPS[demo]) && !l.startsWith("https://github.com/EmmanuelAyanleye/sentinly/issues"));
+  check(demo, "the report is one file: no outside scripts, styles or fonts", !/<script[^>]+src=|<link |@import|url\(/i.test(html) && outside.length === 0, outside.join(", "));
+  const findings = html.slice(html.indexOf('<section id="findings">'), html.indexOf('<section id="map">'));
+  const lock = readLockFile(demo);
+  const missing = COLOURS[demo]
+    .filter((c) => c[5] === "red")
+    .filter(([, action, role, target, pass]) => {
+      const e = lock.entries.find((x) => x.action === action && x.role === role && x.target === target && x.pass === pass);
+      return !e || !findings.includes(`replay ${e.id}`);
+    })
+    .map((c) => c[0]);
+  check(demo, "every red hole is in the findings, with its replay command", missing.length === 0, missing.join(", "));
+  check(demo, "the report lists what wasn't checked, and what the general mode can't see", html.includes('id="unchecked"') && html.includes("Actions nobody listed"));
+  check(demo, "the report fits a phone", html.includes('name="viewport" content="width=device-width, initial-scale=1"') && html.includes("@media (max-width: 600px)"));
+}
+
 // Without reset, writes Sentinly can't undo are never sent, and what it leaves is listed.
 {
   const dir = join(here, "fastapi");

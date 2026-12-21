@@ -149,6 +149,11 @@ reset: "true"
       result: "allowed",
     });
 
+    // A variant's own headers are kept with its request; the sign-in never is.
+    const override = tries("variant:method_override")[0];
+    expect(override?.request.headers).toEqual({ "X-HTTP-Method-Override": override?.action.split(" ")[0] });
+    expect(tries("main").some((t) => t.request.headers !== undefined)).toBe(false);
+
     // Variants: other letter case gets past the admin check.
     const plain = tries("main", (t) => t.action === "GET /api/admin/stats" && t.role === "customer")[0];
     expect(plain?.result).toBe("denied");

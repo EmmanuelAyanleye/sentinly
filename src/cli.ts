@@ -1,7 +1,9 @@
 #!/usr/bin/env node
+import { dirname, resolve } from "node:path";
 import { Command } from "commander";
 import { formatActions, formatDoctor, runDoctor } from "./commands/doctor.js";
 import { formatMap, runMap } from "./commands/map.js";
+import { openInBrowser, shouldOpen } from "./report/write.js";
 import { redact } from "./secrets.js";
 import { version } from "./version.js";
 
@@ -40,7 +42,8 @@ program
   .option("--json", "print JSON for CI or an AI coding tool")
   .option("--yes", "confirm the app runs against a test database without asking")
   .option("--force", "overwrite sentinly.lock even when it exists")
-  .action(async (opts: { config: string; json?: boolean; yes?: boolean; force?: boolean }) => {
+  .option("--no-open", "don't open the report in the browser")
+  .action(async (opts: { config: string; json?: boolean; yes?: boolean; force?: boolean; open?: boolean }) => {
     const outcome = await runMap({
       force: opts.force,
       configPath: opts.config,
@@ -50,10 +53,11 @@ program
     console.log(
       redact(
         opts.json
-          ? JSON.stringify({ saved: outcome.saved, lock: outcome.written.path, entries: outcome.written.lock.entries, ...outcome.result }, null, 2)
+          ? JSON.stringify({ saved: outcome.saved, lock: outcome.written.path, report: outcome.report, entries: outcome.written.lock.entries, ...outcome.result }, null, 2)
           : formatMap(outcome),
       ),
     );
+    if (shouldOpen(opts)) openInBrowser(resolve(dirname(resolve(opts.config)), outcome.report));
     process.exitCode = EXIT.ok;
   });
 
