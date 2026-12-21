@@ -1,5 +1,6 @@
 // The FastAPI helper: reads the app's routes and OpenAPI description from inside,
 // with the project's own Python, and writes a sentinly.yml with nothing left to fill.
+import { TEST_EMAIL_DOMAIN } from "../auth/test-email.js";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { HelperResource, HelperSetup } from "./config-text.js";
@@ -59,7 +60,15 @@ def deps(d, out):
             out.append(name)
         deps(x, out)
     return out
-routes = [{"path": r.path, "methods": sorted(r.methods or []), "deps": deps(r.dependant, [])} for r in app.routes if isinstance(r, APIRoute)]
+routes = []
+for r in app.routes:
+    if isinstance(r, APIRoute):
+        routes.append({"path": r.path, "methods": sorted(r.methods or []), "deps": deps(r.dependant, [])})
+    elif hasattr(r, "effective_route_contexts"):
+        # FastAPI 0.165 and later keep an included router as one entry: walk the routes it holds.
+        for c in r.effective_route_contexts():
+            if isinstance(getattr(c, "original_route", None), APIRoute) and getattr(c, "dependant", None) is not None:
+                routes.append({"path": c.path, "methods": sorted(c.methods or []), "deps": deps(c.dependant, [])})
 print(json.dumps({"routes": routes, "openapi_url": app.openapi_url, "openapi": app.openapi() if app.openapi_url else {}}, default=str))
 `;
 
@@ -96,9 +105,15 @@ function resolve(spec: OpenApi, s: Schema | undefined): Schema | undefined {
 }
 
 const json = (m?: { content?: Record<string, { schema?: Schema }> }) => m?.content?.["application/json"]?.schema;
+const form = (m?: { content?: Record<string, { schema?: Schema }> }) => m?.content?.["application/x-www-form-urlencoded"]?.schema;
 
 function requestSchema(spec: OpenApi, method: string, path: string): Schema | undefined {
   return resolve(spec, json(spec.paths?.[path]?.[method.toLowerCase()]?.requestBody));
+}
+
+/** A form body's schema, like the OAuth2 password form FastAPI's own login examples use. */
+function formSchema(spec: OpenApi, method: string, path: string): Schema | undefined {
+  return resolve(spec, form(spec.paths?.[path]?.[method.toLowerCase()]?.requestBody));
 }
 
 function responseSchema(spec: OpenApi, method: string, path: string): Schema | undefined {
@@ -129,7 +144,7 @@ function sample(spec: OpenApi, name: string, raw: Schema): unknown {
     default:
       if (s.format === "date" || (/date/i.test(name) && s.minLength === 10)) return "2027-01-10";
       if (s.format === "date-time") return "2027-01-10T10:00:00Z";
-      if (s.format === "email" || /email/i.test(name)) return "sentinly@example.com";
+      if (s.format === "email" || /email/i.test(name)) return `sentinly@${TEST_EMAIL_DOMAIN}`;
       if (s.format === "uuid") return "00000000-0000-4000-8000-000000000000";
       return "x".repeat(Math.max(1, Math.min(s.minLength ?? 1, s.maxLength ?? 1)));
   }
@@ -145,17 +160,30 @@ export function bodyFor(spec: OpenApi, schema: Schema | undefined): Record<strin
   // The marker needs a string field with room for it (about 40 characters).
   const roomy = (n: string) => {
     const s = resolve(spec, props[n]!);
-    return s?.type === "string" && !s.enum && !s.format && (s.maxLength ?? 1000) >= 40;
+    return s?.type === "string" && !s.enum && !s.format && (s.maxLength ?? 1000) >= 40 && !/pass|secret|token|hash/i.test(n);
   };
   const markerField = Object.keys(props).find((n) => MARKER_FIELD.test(n) && roomy(n)) ?? Object.keys(props).find(roomy);
   if (!markerField) return undefined;
   body[markerField] = "{marker}";
+  // An email field in a record's body must differ from record to record (a users table keeps them unique).
+  for (const name of Object.keys(body)) {
+    const s = resolve(spec, props[name]!);
+    if (name !== markerField && s?.type === "string" && (s.format === "email" || /email/i.test(name))) body[name] = `sentinly-{unique}@${TEST_EMAIL_DOMAIN}`;
+  }
   return body;
 }
 
 // ---------- building the config ----------
 
-const LOGIN = /\/(log-?in|sign-?in|token|auth\/token|session)s?$/i;
+const LOGIN = /\/(log-?in|sign-?in|(?:access-?)?token|auth\/token|session)s?$/i;
+/** Token routes that check a sign-in rather than make one, like /login/test-token. */
+const NOT_LOGIN = /(test|refresh|verify|check)[-_]?token|token\/(refresh|verify)/i;
+/** A true/false field on the user that makes an admin, like is_superuser. */
+const ROLE_FLAG = /^is_(superuser|admin|staff)$/;
+/** Routes for people who can't sign in yet. Public only when the route itself asks for no sign-in. */
+const OPEN_BY_NAME = /\/(password-recovery|forgot-password|reset-password|password-reset|verify-email|confirm-email)(?:-[a-z-]+)?(\/|$)/i;
+const SIGN_IN_ONLY = /^(get_)?(current_)?(active_)?user$|^get_current_(active_)?user$/i;
+const SIGNED_IN_DEP = /current_?user|current_active|get_user|auth|token|login_required|require|superuser|admin/i;
 const SIGNUP = /\/(sign-?up|register|users)$/i;
 const TENANT = /\/(orgs|organi[sz]ations|teams|workspaces|tenants|companies)$/i;
 const HEALTH = /^\/(?:api\/)?(health|healthz|ping|status|ready)$/i;
@@ -176,36 +204,46 @@ export function buildFastApiSetup(probe: Probe, answers: FastApiAnswers, where: 
   const spec = probe.openapi;
   const routes = probe.routes.flatMap((r) => r.methods.filter((m) => m !== "HEAD" && m !== "OPTIONS").map((m) => ({ method: m, path: r.path, deps: r.deps })));
   const notes = [`Read ${routes.length} routes and the OpenAPI description from ${where.appModule}, from inside the app.`];
-  const find = (method: string, re: RegExp) => routes.find((r) => r.method === method && re.test(r.path));
+  const find = (method: string, re: RegExp) => routes.find((r) => r.method === method && re.test(r.path.replace(/\/$/, "")));
 
   const ready = routes.find((r) => r.method === "GET" && HEALTH.test(r.path))?.path;
 
   // Sign-in: the login route and the token field its answer carries.
-  const login = find("POST", LOGIN);
+  const login = routes.find((r) => r.method === "POST" && LOGIN.test(r.path.replace(/\/$/, "")) && !NOT_LOGIN.test(r.path));
   if (!login) throw new HelperError("No login route found (like POST /api/login).");
-  const loginIn = requestSchema(spec, "POST", login.path);
+  const loginJson = requestSchema(spec, "POST", login.path);
+  const loginIn = loginJson ?? formSchema(spec, "POST", login.path);
   const loginOut = responseSchema(spec, "POST", login.path);
   const tokenField = Object.keys(loginOut?.properties ?? {}).find((k) => /token/i.test(k));
   const idField = Object.keys(loginIn?.properties ?? {}).find((k) => /email|username|login/i.test(k)) ?? "email";
   const passField = Object.keys(loginIn?.properties ?? {}).find((k) => /pass/i.test(k)) ?? "password";
-  if (!loginIn) throw new HelperError(`${login.method} ${login.path} doesn't take a JSON body, which the helper can't sign in with yet.`);
+  if (!loginIn) throw new HelperError(`${login.method} ${login.path} doesn't take a JSON or form body, which the helper can't sign in with yet.`);
+  if (!loginJson) notes.push(`${login.method} ${login.path} takes a form, so sign-in posts one.`);
 
   // Roles: the enum on a "role" field anywhere in the description.
   const enums = Object.values(spec.components?.schemas ?? {})
     .map((s) => resolve(spec, s.properties?.role)?.enum)
     .filter((e): e is unknown[] => Array.isArray(e) && e.length >= 2)
     .sort((a, b) => b.length - a.length);
-  const roles = answers.roles?.length ? answers.roles : ((enums[0] ?? []).map(String) as string[]);
-  if (!roles.length) throw new HelperError("No list of roles found (like a role field with an enum). Pass them with --roles.");
+  // Else a true/false flag on the user, like is_superuser: two roles, user and superuser.
+  const flagRoute = enums.length
+    ? undefined
+    : routes.find((r) => (r.method === "PATCH" || r.method === "PUT") && /users?\/\{[^}]+\}$/.test(r.path) && Object.keys(requestSchema(spec, r.method, r.path)?.properties ?? {}).some((k) => ROLE_FLAG.test(k)));
+  const flag = flagRoute ? Object.keys(requestSchema(spec, flagRoute.method, flagRoute.path)!.properties!).find((k) => ROLE_FLAG.test(k)) : undefined;
+  const flagRoles = flag ? ["user", flag.replace(/^is_/, "")] : [];
+  const roles = answers.roles?.length ? answers.roles : enums.length ? ((enums[0] ?? []).map(String) as string[]) : flagRoles;
+  if (!roles.length) throw new HelperError("No list of roles found (like a role field with an enum, or an is_admin flag). Pass them with --roles.");
+  if (flag && !answers.roles?.length) notes.push(`Roles come from the ${flag} flag: user is a plain account, ${flagRoles[1]} has ${flag} set to true.`);
 
   // Organisations: a create route for them, and the field that ties a user to one.
   const tenantCreate = find("POST", TENANT);
-  const signup = find("POST", SIGNUP);
+  // A signup or register route first: POST /users/ is often an admin's create.
+  const signup = find("POST", /\/(sign-?up|register)$/i) ?? find("POST", SIGNUP);
   const signupIn = signup ? requestSchema(spec, "POST", signup.path) : undefined;
   const tenantField = tenantCreate ? Object.keys(signupIn?.properties ?? {}).find((k) => /^(org|organi[sz]ation|team|workspace|tenant|company)_?id$/i.test(k)) : undefined;
 
   // Accounts: signup plus an admin route that sets a user's role.
-  const setRole = routes.find((r) => (r.method === "PATCH" || r.method === "PUT") && /users?\/\{[^}]+\}$/.test(r.path) && requestSchema(spec, r.method, r.path)?.properties?.role);
+  const setRole = flag && roles.length === 2 && roles[1] === flagRoles[1] ? flagRoute : routes.find((r) => (r.method === "PATCH" || r.method === "PUT") && /users?\/\{[^}]+\}$/.test(r.path) && requestSchema(spec, r.method, r.path)?.properties?.role);
   if (!signup || !signupIn || !setRole) throw new HelperError("No signup route and admin route that sets a user's role were found, so the helper can't make test accounts.");
   const signupBody: Record<string, unknown> = {};
   for (const name of signupIn.required ?? []) signupBody[name] = sample(spec, name, signupIn.properties![name]!);
@@ -219,7 +257,8 @@ export function buildFastApiSetup(probe: Probe, answers: FastApiAnswers, where: 
   const skip = new Set([login.path, signup.path, tenantCreate?.path]);
   const resources: HelperResource[] = [];
   for (const create of routes.filter((r) => r.method === "POST" && !skip.has(r.path) && !r.path.endsWith("}"))) {
-    const own = routes.filter((r) => r.path.startsWith(`${create.path}/{`));
+    // FastAPI apps often write collections with a slash at the end: POST /items/ next to /items/{id}.
+    const own = routes.filter((r) => r.path.startsWith(`${create.path.replace(/\/$/, "")}/{`));
     if (!own.length) continue;
     const name = create.path.split("/").filter(Boolean).at(-1)!.replace(/[^A-Za-z0-9_-]/g, "_");
     const body = bodyFor(spec, requestSchema(spec, "POST", create.path));
@@ -232,6 +271,10 @@ export function buildFastApiSetup(probe: Probe, answers: FastApiAnswers, where: 
     resources.push({ name, create: `POST ${create.path}`, body, routes: recordRoutes, ...(destructive.length ? { destructive } : {}) });
   }
 
+  // Open on purpose: password recovery and the like, when the route asks for no sign-in.
+  const open = routes.filter((r) => OPEN_BY_NAME.test(r.path) && !r.deps.some((d) => SIGNED_IN_DEP.test(d))).map((r) => `${r.method} ${r.path}`);
+  if (open.length) notes.push(`Public on purpose, since they're for people who can't sign in and ask for no sign-in: ${open.join(", ")}.`);
+
   // A 200 that says it failed: any answer with a "success" (or "ok") true/false field.
   const flags = new Set<string>();
   for (const [path, ops] of Object.entries(spec.paths ?? {})) {
@@ -242,9 +285,10 @@ export function buildFastApiSetup(probe: Probe, answers: FastApiAnswers, where: 
   }
 
   // Role-only actions: a dependency named after a role, like require_admin or staff_required.
+  // The dependency that only signs a user in (get_current_user) names no role.
   const only: Record<string, string[]> = {};
   for (const r of routes) {
-    const named = r.deps.flatMap((d) => roles.filter((role) => new RegExp(`(^|_)${role}(_|$)`, "i").test(d)));
+    const named = r.deps.filter((d) => !SIGN_IN_ONLY.test(d)).flatMap((d) => roles.filter((role) => new RegExp(`(^|_)${role}(_|$)`, "i").test(d)));
     if (named.length) only[`${r.method} ${r.path}`] = [...new Set(named)];
   }
 
@@ -257,19 +301,27 @@ export function buildFastApiSetup(probe: Probe, answers: FastApiAnswers, where: 
   return {
     framework: "fastapi",
     notes,
+    routeCount: routes.length,
     url: answers.url ?? "http://localhost:8000",
     ...(ready ? { ready, ignore: [`GET ${ready}`] } : {}),
     ...(probe.openapi_url ? { openapi: probe.openapi_url } : {}),
     resources,
-    auth: { type: tokenField ? "token" : "cookie", login: `POST ${login.path}`, body: { [idField]: "{email}", [passField]: "{password}" }, ...(tokenField && tokenField !== "access_token" ? { token_field: tokenField } : {}) },
+    auth: {
+      type: tokenField ? "token" : "cookie",
+      login: `POST ${login.path}`,
+      body: { [idField]: "{email}", [passField]: "{password}" },
+      ...(loginJson ? {} : { encoding: "form" as const }),
+      ...(tokenField && tokenField !== "access_token" ? { token_field: tokenField } : {}),
+    },
     accounts: {
       method: "signup",
       signup: `POST ${signup.path}`,
       signup_body: signupBody,
       signup_role: roles[0]!,
       set_role: `${setRole.method} ${setRole.path.replace(/\{[^}]+\}$/, "{user_id}")}`,
-      set_role_body: { role: "{role}" },
+      set_role_body: flag && setRole === flagRoute ? { [flag]: true } : { role: "{role}" },
     },
+    ...(open.length ? { public: open } : {}),
     roles,
     ...(answers.canAccessOthers ? { canAccessOthers: answers.canAccessOthers } : {}),
     ...(tenantCreate && tenantField ? { tenants: { create: `POST ${tenantCreate.path}`, field: tenantField } } : {}),

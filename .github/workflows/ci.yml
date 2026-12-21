@@ -134,7 +134,9 @@ jobs:
 
   # Sentinly itself against the demo apps: the "done when" checks of every
   # section from 4 on (e2e/demo-checks.mjs).
+  # The PRD's acceptance list: every demo, plus one real open-source app (e2e/realapp).
   demo-sentinly:
+    name: acceptance (demos and a real app)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -155,6 +157,7 @@ jobs:
       - uses: supabase/setup-cli@v1
         with:
           version: 3.7.0
+      - uses: astral-sh/setup-uv@v6
       - run: npm ci && npm run build
       - run: pip install -r demos/fastapi/requirements.txt -r demos/django/requirements.txt
       - run: npm ci
@@ -169,7 +172,9 @@ jobs:
             for i in $(seq 1 30); do curl -sf "$url" > /dev/null && break; sleep 1; done
             curl -sf "$url" > /dev/null || { cat fastapi.log express.log django.log; exit 1; }
           done
-      - run: node e2e/demo-checks.mjs
+      - name: Start the real app
+        run: e2e/realapp/app.sh start
+      - run: node e2e/acceptance.mjs
       - name: Demo app logs
         if: failure()
-        run: cat fastapi.log express.log django.log supabase.log
+        run: cat fastapi.log express.log django.log supabase.log e2e/realapp/.app/server.log

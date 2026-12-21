@@ -1,6 +1,7 @@
 // The Django helper: reads the URL patterns and views from inside the project with
 // its own Python, writes a whole sentinly.yml, and makes the test accounts (users
 // in groups named after the roles) straight in the test database.
+import { runEmailSuffix, TEST_EMAIL_DOMAIN } from "../auth/test-email.js";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { HelperResource, HelperSetup } from "./config-text.js";
@@ -149,7 +150,7 @@ from django.contrib.auth.models import Group
 User = get_user_model()
 job = json.loads(sys.stdin.read())
 if job["action"] == "remove":
-    users = User.objects.filter(**{User.USERNAME_FIELD + "__endswith": "-" + job["run_id"] + "@sentinly.test"})
+    users = User.objects.filter(**{User.USERNAME_FIELD + "__endswith": job["suffix"]})
     print(json.dumps({"removed": users.delete()[1].get(User._meta.label, 0)}))
     sys.exit(0)
 ids = []
@@ -227,7 +228,7 @@ function sample(f: ModelField): unknown {
     case "BooleanField":
       return false;
     case "EmailField":
-      return "sentinly@example.com";
+      return `sentinly@${TEST_EMAIL_DOMAIN}`;
     case "UUIDField":
       return "00000000-0000-4000-8000-000000000000";
     case "DecimalField":
@@ -365,7 +366,7 @@ export function removeDjangoAccounts(dir: string, runId: string): number {
   const remote = remoteDatabaseSetting(dir);
   if (remote) throw new HelperError(remote);
   const python = findPython(dir);
-  const out = runPython<{ removed?: number; error?: string }>(dir, python.command, ACCOUNTS, [settingsOrFail(dir)], process.env, JSON.stringify({ action: "remove", run_id: runId }));
+  const out = runPython<{ removed?: number; error?: string }>(dir, python.command, ACCOUNTS, [settingsOrFail(dir)], process.env, JSON.stringify({ action: "remove", suffix: runEmailSuffix(runId) }));
   if (out.error) throw new HelperError(`The Django helper didn't remove test users: ${out.error}`);
   return out.removed ?? 0;
 }

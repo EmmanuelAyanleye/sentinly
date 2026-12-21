@@ -1,4 +1,6 @@
-// Fill {placeholders} like {email}, {password}, {role}, {user_id} and {marker}.
+// Fill {placeholders} like {email}, {password}, {role}, {user_id}, {marker} and {unique}.
+
+import { randomBytes } from "node:crypto";
 
 export type Vars = Record<string, string | number | undefined>;
 
@@ -9,14 +11,19 @@ const PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
  * takes the variable's own type, so `"{user_id}"` can become the number 42.
  */
 export function fillValue(value: unknown, vars: Vars): unknown {
+  // {unique}: different on every fill, for fields an app keeps unique, like a user's email.
+  return fill(value, vars.unique === undefined ? { ...vars, unique: randomBytes(4).toString("hex") } : vars);
+}
+
+function fill(value: unknown, vars: Vars): unknown {
   if (typeof value === "string") {
     const whole = /^\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(value);
     if (whole && vars[whole[1]!] !== undefined) return vars[whole[1]!];
     return value.replace(PLACEHOLDER, (match, name: string) => (vars[name] === undefined ? match : String(vars[name])));
   }
-  if (Array.isArray(value)) return value.map((v) => fillValue(v, vars));
+  if (Array.isArray(value)) return value.map((v) => fill(v, vars));
   if (value !== null && typeof value === "object") {
-    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fillValue(v, vars)]));
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [k, fill(v, vars)]));
   }
   return value;
 }

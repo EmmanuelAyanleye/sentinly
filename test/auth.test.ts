@@ -136,7 +136,7 @@ describe("test accounts", () => {
     const loaded = loadConfig("sentinly.yml", dir, {});
     const accounts = await prepareAccounts(loaded, http, "run1");
     expect(accounts.map((a) => a.label)).toEqual(["customer 1", "customer 2", "staff 1", "staff 2", "admin 1", "admin 2"]);
-    expect(accounts[2]?.email).toBe("sentinly-staff-1-run1@sentinly.test");
+    expect(accounts[2]?.email).toBe("sentinly-staff-1-run1@example.com");
     expect(app.users.slice(1).map((u) => u.role)).toEqual(["customer", "customer", "staff", "staff", "admin", "admin"]);
     // Customers come out of signup already as customers, so only 4 role changes are made.
     expect(app.requests.filter((r) => r.startsWith("PATCH")).length).toBe(4);
@@ -269,5 +269,18 @@ describe("test accounts", () => {
   it("helper: says helpers come later", async () => {
     const loaded = loadConfig("sentinly.yml", tempDir({ "sentinly.yml": config("http://localhost:1", "  method: helper") }), {});
     await expect(prepareAccounts(loaded, http)).rejects.toThrow(AccountsError);
+  });
+});
+
+describe("{unique} in a body", () => {
+  it("is different on every fill, and the same everywhere within one", async () => {
+    const { fillValue } = await import("../src/auth/template.js");
+    const body = { email: "sentinly-{unique}@example.com", copy: "{unique}", note: "{marker}" };
+    const a = fillValue(body, { marker: "sn-mark-1" }) as Record<string, string>;
+    const b = fillValue(body, { marker: "sn-mark-1" }) as Record<string, string>;
+    expect(a.email).toMatch(/^sentinly-[0-9a-f]{8}@example\.com$/);
+    expect(a.email).toBe(`sentinly-${a.copy}@example.com`);
+    expect(a.email).not.toBe(b.email);
+    expect(a.note).toBe("sn-mark-1");
   });
 });

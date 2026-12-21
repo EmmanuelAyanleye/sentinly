@@ -96,7 +96,7 @@ npm ci && npm test && npm run build
 npm run build:binary      # bin/sentinly-<os>-<arch>, one file with Node inside
 ```
 
-The demo apps in [`demos/`](demos) have planted holes, and [`e2e/demo-checks.mjs`](e2e/demo-checks.mjs) checks Sentinly finds each one. CI runs both on every pull request.
+The demo apps in [`demos/`](demos) have planted holes, and [`e2e/demo-checks.mjs`](e2e/demo-checks.mjs) checks Sentinly finds each one. [`e2e/realapp`](e2e/realapp) maps a real open-source app it wasn't built for. [`e2e/acceptance.mjs`](e2e/acceptance.mjs) runs both and goes through version 1's acceptance list item by item. CI runs it on every pull request.
 
 ## Licence
 

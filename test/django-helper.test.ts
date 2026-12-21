@@ -135,12 +135,12 @@ describe("the Django helper", () => {
     expect(setup.resources[0]).toMatchObject({ name: "bookings", body: { date: "2027-01-10", seats: 2, note: "{marker}" } });
 
     const ids = makeDjangoAccounts(demo, [
-      { email: "sentinly-customer-1-abc123@sentinly.test", password: "pw-one-123456", role: "customer" },
-      { email: "sentinly-staff-1-abc123@sentinly.test", password: "pw-two-123456", role: "staff" },
+      { email: "sentinly-customer-1-abc123@example.com", password: "pw-one-123456", role: "customer" },
+      { email: "sentinly-staff-1-abc123@example.com", password: "pw-two-123456", role: "staff" },
     ]);
     expect(ids).toHaveLength(2);
     const count = () =>
-      spawnSync(python, ["-c", "import os,sys,django;sys.path.insert(0,'.');os.environ['DJANGO_SETTINGS_MODULE']='demo_site.settings';django.setup();from django.contrib.auth.models import User;print(User.objects.filter(groups__name='staff', username__endswith='@sentinly.test').count())"], { cwd: demo, env: process.env, encoding: "utf8" }).stdout.trim();
+      spawnSync(python, ["-c", "import os,sys,django;sys.path.insert(0,'.');os.environ['DJANGO_SETTINGS_MODULE']='demo_site.settings';django.setup();from django.contrib.auth.models import User;print(User.objects.filter(groups__name='staff', username__endswith='@example.com').count())"], { cwd: demo, env: process.env, encoding: "utf8" }).stdout.trim();
     expect(count()).toBe("1");
     expect(removeDjangoAccounts(demo, "abc123")).toBe(2);
     expect(count()).toBe("0");

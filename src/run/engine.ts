@@ -79,6 +79,16 @@ async function waitReady(config: Config, http: HttpClient, timeoutMs: number): P
 
 const KIND_ORDER = { plain: 0, create: 1, record: 2, unmatched: 3 } as const;
 
+/**
+ * An action that deletes or closes the caller's own account, like DELETE /users/me. Tried
+ * last of all, once nothing else in the run needs the test accounts.
+ */
+export function endsOwnAccount(method: string, path: string): boolean {
+  const own = /\/(me|self|account|my-account)$/i;
+  const closing = /\/(me|self|account|my-account)\/(delete|deactivate|close|disable|cancel)$/i;
+  return (method === "DELETE" && own.test(path)) || ((method === "POST" || method === "PATCH" || method === "PUT") && closing.test(path));
+}
+
 /** Reset if set, otherwise delete what this run made. Returns what's left. */
 async function finishCleanUp(loaded: LoadedConfig, pass: MainPass | undefined, journal: Journal | undefined, log: (line: string) => void): Promise<string[]> {
   if (loaded.config.reset) {
@@ -236,6 +246,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
     await pass.learnProfiles();
 
     const ordered = [...map.actions].sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || compareActions(a, b));
+    const lastOfAll: typeof ordered = [];
     for (const action of ordered) {
       if (action.needsBody) {
         pass.skipped.push({ action: action.key, reason: "no body for this edit (see sentinly doctor)" });
@@ -246,7 +257,8 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
         pass.skipped.push({ action: action.key, reason: "a write Sentinly can't undo without reset: set reset to have it tried" });
         continue;
       }
-      if (action.kind === "plain") await pass.tryPlainAction(action);
+      if (action.kind === "plain" && endsOwnAccount(action.method, action.path)) lastOfAll.push(action);
+      else if (action.kind === "plain") await pass.tryPlainAction(action);
       else if (action.kind === "create") await pass.tryCreateAction(action);
       else if (action.kind === "record") await pass.tryRecordAction(action);
       else await pass.tryUnmatchedAction(action);
@@ -288,6 +300,9 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
       });
       run.tries.push(...checks);
     }
+    // Last of all: actions that delete the caller's own account. Nothing after them signs in.
+    for (const action of lastOfAll) await pass.tryPlainAction(action);
+    if (lastOfAll.length) log(`tried last, since they close the account: ${lastOfAll.map((a) => a.key).join(", ")}`);
     log(`${run.tries.length} tries`);
   } catch (err) {
     if (!(err instanceof RunStopped)) {

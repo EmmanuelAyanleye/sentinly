@@ -143,7 +143,7 @@ describe("sample bodies", () => {
         },
         {},
       ),
-    ).toEqual({ code: "sentinlyxxxx", date: "2027-01-10", email: "sentinly@sentinly.test", seats: 1 });
+    ).toEqual({ code: "sentinlyxxxx", date: "2027-01-10", email: "sentinly-{unique}@example.com", seats: 1 });
   });
 
   it("prefers the owner's create values and the schema's own suggestions", () => {
@@ -349,5 +349,13 @@ only:
     expect(a).toEqual(b);
     const sorted = [...a.actions].sort(compareActions);
     expect(sorted.map((x) => x.key)).toEqual(a.actions.map((x) => x.key));
+  });
+});
+
+describe("sample emails", () => {
+  it("gives a field named like an email an address, even with no format, unique on each send", async () => {
+    const { sampleObject } = await import("../src/actions/bodies.js");
+    const schema = { type: "object", properties: { email: { type: "string" }, backup_email: { type: "string" }, emailed: { type: "boolean" }, full_name: { type: "string" } }, required: ["email", "backup_email", "emailed", "full_name"] };
+    expect(sampleObject(schema, {})).toEqual({ backup_email: "sentinly-{unique}@example.com", email: "sentinly-{unique}@example.com", emailed: true, full_name: "sentinly" });
   });
 });

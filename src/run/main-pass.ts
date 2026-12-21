@@ -89,6 +89,8 @@ export class MainPass {
   protected readonly sessions = new Map<string, Session>();
   protected readonly accounts: TestAccount[];
   protected readonly marked: Marked[] = [];
+  /** Actions signed out gets a 2xx on in the main pass: their answers aren't private. */
+  protected readonly openToAll = new Set<string>();
   protected readonly markers = new Map<string, string>();
   protected readonly main = new Map<string, RecordRef>();
   readonly records: RecordRef[] = [];
@@ -311,7 +313,9 @@ export class MainPass {
       const notes: string[] = [];
       if (answer.status >= 200 && answer.status < 300 && privateFields(answer.json).length) notes.push("private_field");
       if (isChatty(answer.status, answer.text)) notes.push("chatty_error");
-      if (caller && !action.public && isCacheable(answer) && !isLoginAnswer(answer)) notes.push("cacheable");
+      // Signed out gets through: the answer is for everyone (like a health check), so caching it is fine.
+      if (!caller && entry.pass === "main" && answer.status >= 200 && answer.status < 300) this.openToAll.add(action.key);
+      if (caller && !action.public && !this.openToAll.has(action.key) && isCacheable(answer) && !isLoginAnswer(answer)) notes.push("cacheable");
       if (notes.length) entry.notes = notes;
       if (this.keepAnswers) entry.answer = answer.text.slice(0, 4000);
       this.learn(caller, action, answer);

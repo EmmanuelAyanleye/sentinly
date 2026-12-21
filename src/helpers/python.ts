@@ -2,17 +2,33 @@
 // FastAPI and Django helpers. Only ever reads: it never starts the app's server.
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, resolve, sep } from "node:path";
+import { dirname, join, relative, resolve, sep } from "node:path";
 
 export class HelperError extends Error {}
 
 const VENVS = [".venv", "venv", "env", ".env"];
 
+/**
+ * The folder and the ones above it, up to the repository's root (the first with .git) and at
+ * most 3 levels up. A backend in a subfolder often keeps its .venv and .env at the root.
+ */
+export function projectFolders(dir: string): string[] {
+  const out = [resolve(dir)];
+  for (let i = 0; i < 3 && !existsSync(join(out.at(-1)!, ".git")); i++) {
+    const up = dirname(out.at(-1)!);
+    if (up === out.at(-1)) break;
+    out.push(up);
+  }
+  return existsSync(join(out.at(-1)!, ".git")) ? out : [out[0]!];
+}
+
 /** The project's Python: its virtual environment's when there is one, else python3 or python. */
 export function findPython(dir: string): { command: string; relative: string } {
-  for (const v of VENVS) {
-    for (const bin of [join(v, "bin", "python"), join(v, "Scripts", "python.exe")]) {
-      if (existsSync(join(dir, bin))) return { command: resolve(dir, bin), relative: bin.split(sep).join("/") };
+  for (const folder of projectFolders(dir)) {
+    for (const v of VENVS) {
+      for (const bin of [join(v, "bin", "python"), join(v, "Scripts", "python.exe")]) {
+        if (existsSync(join(folder, bin))) return { command: resolve(folder, bin), relative: relative(dir, join(folder, bin)).split(sep).join("/") };
+      }
     }
   }
   for (const name of ["python3", "python"]) {
@@ -128,7 +144,12 @@ export const isLocalHost = (host: string): boolean => LOCAL_HOSTS.has(host.toLow
 export function remoteDatabaseSetting(dir: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
   const sources: Array<[string, Record<string, string | undefined>]> = [
     ["the environment", env],
-    ...[".env", ".env.local", ".env.development"].filter((f) => existsSync(join(dir, f))).map((f) => [f, readDotEnv(join(dir, f))] as [string, Record<string, string>]),
+    ...projectFolders(dir).flatMap((folder) =>
+      [".env", ".env.local", ".env.development"]
+        .map((f) => join(folder, f))
+        .filter((f) => existsSync(f))
+        .map((f) => [relative(dir, f).split(sep).join("/"), readDotEnv(f)] as [string, Record<string, string>]),
+    ),
   ];
   for (const [where, values] of sources) {
     for (const [key, value] of Object.entries(values)) {

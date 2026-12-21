@@ -1,4 +1,5 @@
 // Build a request body that is valid for the record's owner, so a refusal means "not allowed", not "bad data".
+import { TEST_EMAIL_DOMAIN } from "../auth/test-email.js";
 import type { Schema } from "./types.js";
 
 export type BodySource = "update_body" | "recording" | "openapi" | "create_body";
@@ -30,7 +31,12 @@ function typeOf(schema: Schema): string | undefined {
   return undefined;
 }
 
-function sampleString(schema: Schema): string {
+/** A field that holds an email address, whatever its schema says. */
+const EMAIL_NAME = /^(e-?mail|.*_email|email_.*)$/i;
+
+function sampleString(schema: Schema, name = ""): string {
+  // An address the app will take, different on every send ({unique}), since apps keep emails unique.
+  if (schema.format === "email" || EMAIL_NAME.test(name)) return `sentinly-{unique}@${TEST_EMAIL_DOMAIN}`;
   switch (schema.format) {
     case "date":
       return "2027-01-10";
@@ -38,8 +44,6 @@ function sampleString(schema: Schema): string {
       return "2027-01-10T10:00:00Z";
     case "time":
       return "10:00:00";
-    case "email":
-      return "sentinly@sentinly.test";
     case "uuid":
       return "00000000-0000-4000-8000-000000000000";
     case "uri":
@@ -60,7 +64,7 @@ function sampleNumber(schema: Schema, integer: boolean): number {
 }
 
 /** A plausible value for a schema, preferring the values the schema itself suggests. */
-export function sampleValue(raw: Schema | undefined): unknown {
+export function sampleValue(raw: Schema | undefined, name = ""): unknown {
   const schema = simplify(raw);
   if (schema.const !== undefined) return schema.const;
   if (schema.example !== undefined) return schema.example;
@@ -69,7 +73,7 @@ export function sampleValue(raw: Schema | undefined): unknown {
   if (schema.enum?.length) return schema.enum.find((v) => v !== null) ?? schema.enum[0];
   switch (typeOf(schema)) {
     case "string":
-      return sampleString(schema);
+      return sampleString(schema, name);
     case "integer":
       return sampleNumber(schema, true);
     case "number":
@@ -101,7 +105,7 @@ export function sampleObject(raw: Schema, seed: Record<string, unknown>): Record
   }
   const out: Record<string, unknown> = {};
   for (const name of [...names].sort()) {
-    out[name] = name in seed ? seed[name] : sampleValue(props[name]);
+    out[name] = name in seed ? seed[name] : sampleValue(props[name], name);
   }
   return out;
 }
