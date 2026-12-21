@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { LoadedConfig } from "../config/load.js";
-import type { Config } from "../config/schema.js";
+import { signupRoleOf, type Config } from "../config/schema.js";
 import { HttpClient, joinUrl } from "../http.js";
 import { signupPassword } from "../run/keys.js";
 import { rememberSecret, snippet } from "../secrets.js";
@@ -12,7 +12,7 @@ import { makeDjangoAccounts, removeDjangoAccounts } from "../helpers/django.js";
 import { isSupabaseProject, makeSupabaseAccounts, removeSupabaseAccounts, supabaseStatus } from "../helpers/supabase.js";
 import { HelperError } from "../helpers/python.js";
 import { signIn, SignInError, type Credentials } from "./signin.js";
-import { fillPath, fillValue, readField, splitAction } from "./template.js";
+import { fillPath, fillValue, readField, readId, splitAction } from "./template.js";
 import { testEmail } from "./test-email.js";
 
 export interface TestAccount extends Credentials {
@@ -102,12 +102,15 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
   const { config } = loaded;
   if (config.accounts.method !== "signup") throw new Error("unreachable");
   const acc = config.accounts;
-  rememberSecret(acc.admin.password);
+  rememberSecret(acc.admin?.password);
+  const signedUp = signupRoleOf(config);
   const base = config.app.url;
 
   let adminHeaders: Record<string, string> | undefined;
   const asAdmin = async () => {
     if (!adminHeaders) {
+      // The config check asks for admin wherever it's needed.
+      if (!acc.admin) throw new AccountsError("accounts.admin is needed to give roles or make test organisations");
       try {
         adminHeaders = await signIn(http, base, config.auth, acc.admin);
       } catch (err) {
@@ -131,7 +134,7 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
       if (!ok(res.status)) {
         throw new AccountsError(`Creating test organisation ${tenant} with ${t.create} answered ${res.status} ${snippet(res.text)}`);
       }
-      const id = readField(res.json, t.id_field);
+      const id = readId(res.json, t.id_field);
       if (typeof id !== "string" && typeof id !== "number") {
         throw new AccountsError(`${t.create} answered without a "${t.id_field}" field. Set tenants.id_field`);
       }
@@ -154,24 +157,27 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
       if (!ok(res.status)) {
         throw new AccountsError(`Signing up ${who} with ${acc.signup} answered ${res.status} ${snippet(res.text)}`);
       }
-      const userId = readField(res.json, acc.user_id_field);
-      if (typeof userId !== "string" && typeof userId !== "number") {
+      // The new account's id: user_id_field, else an "id" one level down, like { employer: { id } }.
+      const userId = readId(res.json, acc.user_id_field);
+      // Only giving a role needs it: an account that keeps the role signup gave can do without.
+      const roleBody = acc.role_bodies[role];
+      if (userId === undefined && (role !== signedUp || roleBody)) {
         throw new AccountsError(`${acc.signup} answered without a "${acc.user_id_field}" field. Set accounts.user_id_field`);
       }
 
-      const roleBody = acc.role_bodies[role];
-      if (role !== acc.signup_role || roleBody) {
+      if (role !== signedUp || roleBody) {
+        if (!acc.set_role) throw new AccountsError(`accounts.set_role is needed to give ${who} its role`);
         const setRole = splitAction(acc.set_role);
         const roleVars = { ...vars, user_id: userId };
         const roleRes = await http.request(setRole.method, joinUrl(base, fillPath(setRole.path, roleVars)), {
           headers: await asAdmin(),
-          body: fillValue(roleBody ?? acc.set_role_body, roleVars),
+          body: fillValue(roleBody ?? acc.set_role_body ?? {}, roleVars),
         });
         if (!ok(roleRes.status)) {
           throw new AccountsError(`Giving ${who} its role with ${acc.set_role} answered ${roleRes.status}`);
         }
       }
-      created.push({ role, index, tenant, label: who, email, password: vars.password, userId, ...(orgId === undefined ? {} : { orgId }) });
+      created.push({ role, index, tenant, label: who, email, password: vars.password, ...(userId === undefined ? {} : { userId }), ...(orgId === undefined ? {} : { orgId }) });
     }
   }
   return created;

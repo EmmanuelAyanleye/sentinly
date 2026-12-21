@@ -13,7 +13,9 @@ import { isSupabaseProject } from "../helpers/supabase.js";
 import { HelperError } from "../helpers/python.js";
 
 /** Every blank in the written file starts with this, so doctor can find what's left. */
-export const BLANK = "<FILL IN";
+import { BLANK, findBlanks } from "../config/blanks.js";
+
+export { BLANK, findBlanks };
 
 export type Framework = "fastapi" | "django" | "flask" | "express" | "nestjs" | "nextjs" | "fastify" | "koa" | "laravel" | "rails" | "supabase" | "unknown";
 
@@ -40,6 +42,12 @@ export interface Detected {
   signup?: Route;
   setRole?: Route;
   logout?: Route;
+  /** The path every router is mounted under, like /api: it's part of url. */
+  prefix?: string;
+  /** A double-submit CSRF guard: the route that hands out the token, its field, and the header. */
+  csrf?: { from: string; field?: string; header: string };
+  /** The fields signup takes, read from a schema next to it, like ["name", "email", "password"]. */
+  signupFields?: string[];
   /** Routes whose path is built at run time (`${...}`): not listed, as the config would read them from the environment. */
   dynamic?: string[];
 }
@@ -144,6 +152,66 @@ export function readRoles(code: string): string[] {
 
 const find = (routes: Route[], method: string, re: RegExp) => routes.find((r) => r.method === method && re.test(r.path));
 
+/** The port the app listens on, from listen(4000), PORT ?? 4000 or PORT: ….default(4000). */
+export function readPort(code: string): number | undefined {
+  const m = /\.listen\(\s*(\d{2,5})\b/.exec(code) ?? /\bPORT\b[^\n]{0,80}?(?:\?\?|\|\||\bdefault\(|=)\s*["']?(\d{2,5})\b/.exec(code);
+  const port = m ? Number(m[1]) : NaN;
+  return port >= 1 && port <= 65535 ? port : undefined;
+}
+
+/** The top-level keys of a z.object({ … }) or a plain object, like name, email and password. */
+function objectKeys(inner: string): string[] {
+  let depth = 0;
+  let flat = "";
+  for (const ch of inner) {
+    if ("([{".includes(ch)) depth++;
+    else if (")]}".includes(ch)) depth--;
+    else if (depth === 0) flat += ch;
+  }
+  return flat
+    .split(",")
+    .map((part) => /^\s*["']?([A-Za-z_][A-Za-z0-9_]*)["']?\s*(?::|$)/.exec(part)?.[1])
+    .filter((k): k is string => k !== undefined);
+}
+
+/** The fields of a signup schema, like `const signupBody = z.object({ name: …, email, password: … })`. */
+export function readSignupFields(code: string): string[] | undefined {
+  const m = /\b(?:sign_?up|register)\w*\s*=\s*z\s*\.\s*(?:strict)?[oO]bject\(\s*\{/i.exec(code);
+  if (!m) return undefined;
+  let depth = 1;
+  let i = m.index + m[0].length;
+  const start = i;
+  for (; i < code.length && depth > 0; i++) {
+    if (code[i] === "{") depth++;
+    else if (code[i] === "}") depth--;
+  }
+  const keys = objectKeys(code.slice(start, i - 1));
+  return keys.length ? keys : undefined;
+}
+
+/**
+ * The one path every router is mounted under, like app.use("/api", api). Routes are read without
+ * it, so it goes on the app's address. Two or more mount paths: none, since they can't share one.
+ */
+export function readMountPrefix(code: string, routes: Route[] = []): string | undefined {
+  const all = new Set([...code.matchAll(/\b(?:app|server)\s*\.\s*use\(\s*["'`](\/[\w\-/]*[\w-])["'`]\s*,/g)].map((m) => m[1]!));
+  // A router: a plain name, like app.use("/api", api). An inline middleware isn't one.
+  const routers = new Set([...code.matchAll(/\b(?:app|server)\s*\.\s*use\(\s*["'`](\/[\w\-/]*[\w-])["'`]\s*,\s*[A-Za-z_$][\w$]*\s*\)/g)].map((m) => m[1]!));
+  if (all.size !== 1 || routers.size !== 1) return undefined;
+  const prefix = [...routers][0]!;
+  // Routes that already start with it were written in full.
+  return routes.some((r) => r.path === prefix || r.path.startsWith(`${prefix}/`)) ? undefined : prefix;
+}
+
+/** A double-submit CSRF guard: a GET route named for the token, the header writes echo it in, and its field. */
+export function readCsrf(code: string, routes: Route[]): Detected["csrf"] {
+  const route = find(routes, "GET", /csrf|xsrf/i);
+  if (!route) return undefined;
+  const header = /["'`](x-(?:csrf|xsrf)-token)["'`]/i.exec(code)?.[1] ?? "X-CSRF-Token";
+  const field = /\b(csrfToken|csrf_token|xsrfToken|xsrf_token|csrf)\s*:/.exec(code)?.[1];
+  return { from: `GET ${route.path}`, header, ...(field ? { field } : {}) };
+}
+
 export function detect(dir: string): Detected {
   const framework = detectFramework(dir);
   const files = sourceFiles(dir);
@@ -153,9 +221,16 @@ export function detect(dir: string): Detected {
   const health = /["'`](\/(?:api\/)?(?:health|healthz|ping|status))["'`]/.exec(code)?.[1];
   const tokenish = /access_token|Bearer|jwt|Authorization/i.test(code);
   const cookieish = /res\.cookie\(|set_cookie|Set-Cookie|session/i.test(code);
+  const port = framework === "unknown" || !["fastapi", "django", "supabase"].includes(framework) ? readPort(code) : undefined;
+  const csrf = readCsrf(code, routes);
+  const prefix = framework === "fastapi" ? undefined : readMountPrefix(code, routes);
+  const signupFields = readSignupFields(code);
   return {
     framework,
-    url: DEFAULT_URL[framework],
+    url: `${port ? `http://localhost:${port}` : DEFAULT_URL[framework]}${prefix ?? ""}`,
+    ...(prefix ? { prefix } : {}),
+    ...(csrf ? { csrf } : {}),
+    ...(signupFields ? { signupFields } : {}),
     ...(framework === "fastapi" ? { openapi: "/openapi.json" } : {}),
     ...(health ? { ready: health } : {}),
     routes,
@@ -212,7 +287,8 @@ export function guessResources(routes: Route[]): Array<{ name: string; create: R
 /** A value read from the source or typed in: plain when it's only path characters, else a JSON string. */
 const q = (value: string) => (/^(?:[A-Z]+ )?\/[A-Za-z0-9_\-./]*$/.test(value) ? value : JSON.stringify(value));
 /** A role name: a plain word, so it's safe as a YAML key and in a list. */
-export const ROLE_NAME = /^[A-Za-z][A-Za-z0-9_-]*$/;
+/** As sentinly.yml spells a role: lowercase. */
+export const ROLE_NAME = /^[a-z][a-z0-9_-]*$/;
 const blank = (what: string) => JSON.stringify(`${BLANK}: ${what}>`);
 
 /** The sentinly.yml text. Guesses are written as values; blanks as "<FILL IN: …>" strings with a comment. */
@@ -224,7 +300,7 @@ export function writeConfigText(d: Detected, a: Answers): string {
   const resources = guessResources(d.routes);
   const L: string[] = [];
   L.push("# Written by sentinly init. Check the guesses, fill every <FILL IN …>, then run: sentinly doctor");
-  L.push("version: 1", "app:", `  url: ${JSON.stringify(a.url ?? d.url)}        # must be localhost, 127.0.0.1 or ::1`);
+  L.push("version: 1", "app:", `  url: ${JSON.stringify(a.url ?? d.url)}        # must be localhost, 127.0.0.1 or ::1${d.prefix ? `; the routes below are served under ${d.prefix}` : ""}`);
   L.push(d.ready ? `  ready: ${q(d.ready)}` : "  # ready: /health                # a route that answers 2xx once the app is up");
   L.push(`framework: ${d.framework === "unknown" ? "none" : ["fastapi", "supabase", "django"].includes(d.framework) ? d.framework : "none"}`);
   L.push("actions:");
@@ -269,11 +345,31 @@ export function writeConfigText(d: Detected, a: Answers): string {
   L.push(`  login: ${d.login ? q(`${d.login.method} ${d.login.path}`) : blank('the login action, like "POST /api/login"')}`);
   L.push('  body: { email: "{email}", password: "{password}" }');
   if (d.auth === "token") L.push("  token_field: access_token        # where the token is in the login answer");
+  if (d.csrf) {
+    L.push("  csrf:                             # every write, the login too, sends back a token from this route");
+    L.push(`    from: ${q(d.csrf.from)}`);
+    L.push(`    field: ${d.csrf.field ?? blank(`where the token is in the answer of ${d.csrf.from}, like csrfToken (or use cookie: <its cookie's name>)`)}`);
+    L.push(`    header: ${d.csrf.header}`);
+  }
+  // The signup body: the fields read from its schema, else email and password.
+  const signupBody = () => {
+    const fields = d.signupFields ?? ["email", "password"];
+    const value = (f: string) =>
+      /e-?mail/i.test(f) ? '"{email}"' : /pass/i.test(f) ? '"{password}"' : a.tenants && /^(org|organi[sz]ation|team|tenant|company)_?id$/i.test(f) ? '"{org_id}"' : '"sentinly"';
+    const parts = fields.map((f) => `${f}: ${value(f)}`);
+    if (a.tenants && !fields.some((f) => /_?id$/i.test(f))) parts.push('org_id: "{org_id}"');
+    return `{ ${parts.join(", ")} }${fields.some((f) => !/e-?mail|pass/i.test(f)) ? "   # check the other fields' values" : ""}`;
+  };
+  const signInRoles = allRoles.filter((r) => !keys.includes(r));
   L.push("accounts:");
-  if (d.signup && d.setRole) {
+  if (d.signup && !d.setRole && signInRoles.length === 1 && !a.tenants) {
+    L.push(`  method: signup                    # every test account signs up as ${signInRoles[0]}`);
+    L.push(`  signup: ${q(`${d.signup.method} ${d.signup.path}`)}`);
+    L.push(`  signup_body: ${signupBody()}`);
+  } else if (d.signup && d.setRole) {
     L.push("  method: signup");
     L.push(`  signup: ${q(`${d.signup.method} ${d.signup.path}`)}`);
-    L.push(`  signup_body: { email: "{email}", password: "{password}"${a.tenants ? ', org_id: "{org_id}"' : ""} }`);
+    L.push(`  signup_body: ${signupBody()}`);
     if (roles[0]) L.push(`  signup_role: ${roles[0]}              # the role a new signup gets`);
     L.push(`  set_role: ${q(`${d.setRole.method} ${d.setRole.path.replace(/\{[^}]+\}$/, "{user_id}")}`)}`);
     L.push('  set_role_body: { role: "{role}" }');
@@ -332,7 +428,7 @@ export interface InitOutcome {
 export function runInit(dir: string, answers: Answers, options: { force?: boolean; file?: string; log?: (line: string) => void } = {}): InitOutcome {
   const file = options.file ?? "sentinly.yml";
   const path = join(dir, file);
-  if (existsSync(path) && !options.force) throw new InitError(`${file} already exists. Use --force to write over it.`);
+  if (existsSync(path) && !options.force) throw new InitError(alreadyThere(file));
   checkAnswers(answers);
   const d = detect(dir);
   const helped = helperText(dir, d.framework, answers, options.log ?? (() => {}));
@@ -384,12 +480,15 @@ function helperText(dir: string, framework: Framework, a: Answers, log: (line: s
   }
 }
 
+/** What init says when the config is already there. */
+export const alreadyThere = (file: string): string => `${file} already exists. To write over it, run the same command with --force at the end, like: sentinly init --force`;
+
 /** Typed answers go into the YAML: refuse what isn't a plain role name or a plain URL. */
 export function checkAnswers(a: Answers): void {
   const names = [...(a.roles ?? []), ...(a.canAccessOthers ?? []), ...(a.plans ?? []), ...(a.keys ?? [])];
   const bad = names.filter((n) => !ROLE_NAME.test(n));
   if (bad.length) {
-    throw new InitError(`Role names must be plain words (letters, digits, _ and -): ${bad.map((b) => JSON.stringify(b)).join(", ")}`);
+    throw new InitError(`Role names must be lowercase plain words (letters, digits, _ and -): ${bad.map((b) => JSON.stringify(b)).join(", ")}`);
   }
   if (a.url !== undefined) {
     let ok = !/\s/.test(a.url);
@@ -402,15 +501,3 @@ export function checkAnswers(a: Answers): void {
   }
 }
 
-/** Lines that still hold a blank in a value, as "line N: …". A blank inside a comment is only a hint. */
-export function findBlanks(text: string): string[] {
-  return text
-    .split("\n")
-    .map((line, i) => ({ line, n: i + 1 }))
-    .filter(({ line }) => {
-      const at = line.indexOf(BLANK);
-      const hash = line.search(/(^|\s)#/);
-      return at !== -1 && (hash === -1 || at < hash);
-    })
-    .map(({ line, n }) => `line ${n}: ${line.trim()}`);
-}

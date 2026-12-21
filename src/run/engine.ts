@@ -3,6 +3,7 @@ import { collectActions } from "../actions/collect.js";
 import { compareActions } from "../actions/types.js";
 import { listedAccounts, newRunId, prepareAccounts, removeHelperAccounts, runCommand, signInAll, type Session, type TestAccount } from "../auth/accounts.js";
 import type { Credentials } from "../auth/signin.js";
+import { CsrfError, prepareCsrf } from "../auth/csrf.js";
 import { ensureTestDatabaseConfirmed, type ConfirmOptions } from "../config/confirm.js";
 import type { LoadedConfig } from "../config/load.js";
 import { assertLocalAddress } from "../config/safety.js";
@@ -212,7 +213,13 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
   };
   let leftovers: string[] = [];
   try {
-    // 3. Accounts.
+    // 3. Accounts. Behind a CSRF guard, signed out (and signup) get a token of their own first.
+    try {
+      await prepareCsrf(http, config.app.url, config.auth);
+    } catch (err) {
+      if (err instanceof CsrfError) throw new RunError(err.message);
+      throw err;
+    }
     accounts = await prepareAccounts(loaded, http, runId);
     if (journal && config.accounts.method === "signup") {
       journal.setMade(accounts.filter((a) => !a.keyOf).length, config.tenants?.create ? 2 : 0);

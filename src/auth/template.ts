@@ -99,3 +99,14 @@ export function toForm(body: unknown): Record<string, string> {
   }
   return out;
 }
+
+/**
+ * A new record's or account's id: the named field, else (for the default "id") an id one level
+ * down, as apps often wrap what they made: { job: { id } }, { data: { id } }.
+ */
+export function readId(json: unknown, field: string): string | number | undefined {
+  const scalar = (v: unknown) => (typeof v === "string" || typeof v === "number" ? v : undefined);
+  const direct = scalar(readField(json, field));
+  if (direct !== undefined || field !== "id" || json === null || typeof json !== "object" || Array.isArray(json)) return direct;
+  return Object.keys(json).map((k) => scalar(readField(json, `${k}.id`))).find((v) => v !== undefined);
+}

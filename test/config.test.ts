@@ -87,7 +87,7 @@ describe("config", () => {
     expect(cfg.app.url).toBe("http://localhost:8000");
     expect(cfg.can_access_others).toEqual(["staff", "admin"]);
     expect(cfg.resources.bookings?.routes).toHaveLength(2);
-    expect(cfg.accounts.method === "signup" && cfg.accounts.admin.password).toBe("secret");
+    expect(cfg.accounts.method === "signup" && cfg.accounts.admin?.password).toBe("secret");
   });
 
   it("accepts the scenario-check settings", () => {

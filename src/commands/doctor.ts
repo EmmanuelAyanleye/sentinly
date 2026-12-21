@@ -1,4 +1,5 @@
 // `sentinly doctor`: check the config before a run, one line per check.
+import { CsrfError, prepareCsrf } from "../auth/csrf.js";
 import { collectActions, type ActionMap } from "../actions/collect.js";
 import { HarError } from "../actions/har.js";
 import { OpenApiError } from "../actions/openapi.js";
@@ -151,6 +152,16 @@ async function checkAccounts(loaded: LoadedConfig, http: HttpClient, confirm: Co
   const runId = newRunId();
   try {
     let accounts;
+    if (config.auth.csrf) {
+      try {
+        await prepareCsrf(http, config.app.url, config.auth);
+        checks.push({ name: "CSRF token can be fetched", ok: true, detail: `${config.auth.csrf.from}, sent back in ${config.auth.csrf.header}` });
+      } catch (err) {
+        if (!(err instanceof CsrfError)) throw err;
+        checks.push({ name: "CSRF token can be fetched", ok: false, detail: err.message, fix: "Check auth.csrf: from, and field or cookie" });
+        return checks;
+      }
+    }
     try {
       accounts = await prepareAccounts(loaded, http, runId);
     } catch (err) {

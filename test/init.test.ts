@@ -178,3 +178,65 @@ describe("sentinly init", () => {
     expect((await runDoctor({ cwd: dir, env: {} })).checks[0]?.name).toBe("Config is valid");
   });
 });
+
+describe("init on an Express app like the first outside tester's", () => {
+  /** A server/ folder with routers mounted under /api, a CSRF route, and one kind of account. */
+  const project = () =>
+    tempDir({
+      "server/package.json": JSON.stringify({ dependencies: { express: "^5.0.0" } }),
+      "server/src/config.ts": "export const config = z.object({ PORT: z.coerce.number().int().min(1).max(65_535).default(4000) })\n",
+      "server/src/app.ts": "const api = express.Router()\napp.use('/api', api)\napp.use(securityHeaders, unknownRoute)\n",
+      "server/src/csrf.ts": "export const route = (req, res) => res.json({ csrfToken: token })\nconst header = req.get('X-CSRF-Token')\n",
+      "server/src/routes/auth.ts": [
+        "const signupBody = z.object({ name: text('name', 80), company: text('company name', 80), email, password: newPassword })",
+        "router.get('/auth/csrf', csrfRoute(config))",
+        "router.post('/auth/signup', signupLimit, async (req, res) => {})",
+        "router.post('/auth/login', async (req, res) => {})",
+        "router.post('/auth/logout', (req, res) => {})",
+        "router.get('/health', (req, res) => {})",
+      ].join("\n"),
+      "server/src/routes/jobs.ts": "router.post('/jobs', h)\nrouter.get('/jobs/:jobId', h)\nrouter.delete('/jobs/:jobId', h)\n",
+    });
+
+  it("reads the port, the /api mount, the CSRF guard and the signup fields from the code", async () => {
+    const { readPort, readMountPrefix, readSignupFields, readCsrf } = await import("../src/commands/init.js");
+    const d = detect(project());
+    expect(d.url).toBe("http://localhost:4000/api");
+    expect(d.csrf).toEqual({ from: "GET /auth/csrf", field: "csrfToken", header: "X-CSRF-Token" });
+    expect(d.signupFields).toEqual(["name", "company", "email", "password"]);
+    expect(readPort("server.listen(8080, () => {})")).toBe(8080);
+    expect(readPort("const port = process.env.PORT ?? 5001")).toBe(5001);
+    expect(readPort("no port here, only 2026")).toBeUndefined();
+    expect(readMountPrefix("app.use('/api', api)\napp.use('/static', express.static('x'))")).toBeUndefined();
+    expect(readMountPrefix("app.use('/api', (req, res, next) => next())")).toBeUndefined();
+    expect(readMountPrefix("app.use('/api', api)", [{ method: "GET", path: "/api/jobs" }])).toBeUndefined();
+    expect(readMountPrefix("app.use('/api', api)", [{ method: "GET", path: "/jobs" }])).toBe("/api");
+    expect(readSignupFields("const registerSchema = z.object({ email: z.string().email(), password: z.string().min(8) })")).toEqual(["email", "password"]);
+    expect(readCsrf("nothing", [{ method: "GET", path: "/csrf-token" }])).toEqual({ from: "GET /csrf-token", header: "X-CSRF-Token" });
+  });
+
+  it("writes one role that signs up, with the CSRF guard, and leaves no blank for either", () => {
+    const dir = project();
+    const outcome = runInit(dir, { roles: ["employer"], canAccessOthers: [] });
+    const text = readFileSync(join(dir, "sentinly.yml"), "utf8");
+    expect(text).toContain('url: "http://localhost:4000/api"');
+    expect(text).toContain("  csrf:");
+    expect(text).toContain("    from: GET /auth/csrf\n    field: csrfToken\n    header: X-CSRF-Token");
+    expect(text).toContain("  method: signup                    # every test account signs up as employer");
+    expect(text).toContain('  signup_body: { name: "sentinly", company: "sentinly", email: "{email}", password: "{password}" }');
+    expect(text).not.toContain("set_role");
+    expect(outcome.blanks.join(" ")).not.toMatch(/account|login|csrf/i);
+  });
+
+  it("says how to write over a config that's there, and wants lowercase role names", async () => {
+    const { alreadyThere, checkAnswers } = await import("../src/commands/init.js");
+    const { roleNameOf, STAFF_LIKE } = await import("../src/commands/init-cli.js");
+    const dir = project();
+    runInit(dir, { roles: ["employer"] });
+    expect(() => runInit(dir, { roles: ["employer"] })).toThrow(alreadyThere("sentinly.yml"));
+    expect(alreadyThere("sentinly.yml")).toContain("sentinly init --force");
+    expect(["Employer", " Pro Customer ", "read.only"].map(roleNameOf)).toEqual(["employer", "pro_customer", "read_only"]);
+    expect(() => checkAnswers({ roles: ["Employer"] })).toThrow(/lowercase/);
+    expect(["employer", "applicant", "staff", "admin", "superuser"].filter((r) => STAFF_LIKE.test(r))).toEqual(["staff", "admin", "superuser"]);
+  });
+});
