@@ -169,7 +169,8 @@ describe("the main pass", () => {
     const second = (await run()).result;
     const shape = (r: RunResult) => r.tries.map((t) => [t.action, t.role, t.target, t.result, t.leaks.join()]);
     expect(shape(second)).toEqual(shape(first));
-  });
+    // Two whole runs, every pass included: more than the default 5 s on a slow machine.
+  }, 30_000);
 
   it("stops before any request when the address isn't local", async () => {
     let calls = 0;
