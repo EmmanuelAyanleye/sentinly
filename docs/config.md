@@ -62,7 +62,7 @@ reset: python manage.py flush --no-input
 |---|---|---|
 | `create` | | The action that makes one |
 | `body` | `{}` | Its body. Put `"{marker}"` in a text field |
-| `id_field` | `id` | Where the new record's id is in the answer. With the default, an `id` one level down counts too, like `{ "job": { "id": … } }` |
+| `id_field` | `id` | Where the new record's id is in the answer. With the default, an `id` one level down counts too, under a key named for the record (`{ "job": { "id": … } }` for `jobs`) or when it's the only object there with an id |
 | `routes` | `[]` | Every action on one record. Matched by path when left out |
 | `update_body` | | The body for edits. Built from the OpenAPI schema when left out; required without one |
 | `destructive` | `[]` | Actions beyond DELETE that use a record up, like a cancel. Each try gets a fresh copy |

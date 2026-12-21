@@ -11,6 +11,7 @@ import { rememberSecret, snippet } from "../secrets.js";
 import { makeDjangoAccounts, removeDjangoAccounts } from "../helpers/django.js";
 import { isSupabaseProject, makeSupabaseAccounts, removeSupabaseAccounts, supabaseStatus } from "../helpers/supabase.js";
 import { HelperError } from "../helpers/python.js";
+import { csrfHeaders, CsrfError, fetchCsrf } from "./csrf.js";
 import { signIn, SignInError, type Credentials } from "./signin.js";
 import { fillPath, fillValue, readField, readId, splitAction } from "./template.js";
 import { testEmail } from "./test-email.js";
@@ -134,7 +135,7 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
       if (!ok(res.status)) {
         throw new AccountsError(`Creating test organisation ${tenant} with ${t.create} answered ${res.status} ${snippet(res.text)}`);
       }
-      const id = readId(res.json, t.id_field);
+      const id = readId(res.json, t.id_field, ["org", "organisation", "organization", "team", "workspace", "tenant", "company"]);
       if (typeof id !== "string" && typeof id !== "number") {
         throw new AccountsError(`${t.create} answered without a "${t.id_field}" field. Set tenants.id_field`);
       }
@@ -151,14 +152,26 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
       const who = label(role, index, tenant);
 
       const signup = splitAction(acc.signup);
+      // Behind a CSRF guard, each signup gets a token and cookie of its own: an app that signs the
+      // session in at signup must never sign in a session anyone else (like signed out) uses.
+      let own: Record<string, string> | undefined;
+      if (config.auth.csrf) {
+        try {
+          own = csrfHeaders(config.auth.csrf, await fetchCsrf(http, base, config.auth.csrf));
+        } catch (err) {
+          if (err instanceof CsrfError) throw new AccountsError(`Signing up ${who}: ${err.message}`);
+          throw err;
+        }
+      }
       const res = await http.request(signup.method, joinUrl(base, fillPath(signup.path, vars)), {
         body: fillValue(acc.signup_body, vars),
+        ...(own ? { headers: own } : {}),
       });
       if (!ok(res.status)) {
         throw new AccountsError(`Signing up ${who} with ${acc.signup} answered ${res.status} ${snippet(res.text)}`);
       }
       // The new account's id: user_id_field, else an "id" one level down, like { employer: { id } }.
-      const userId = readId(res.json, acc.user_id_field);
+      const userId = readId(res.json, acc.user_id_field, [role, "user", "account"]);
       // Only giving a role needs it: an account that keeps the role signup gave can do without.
       const roleBody = acc.role_bodies[role];
       if (userId === undefined && (role !== signedUp || roleBody)) {

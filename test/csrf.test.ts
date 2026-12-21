@@ -214,3 +214,136 @@ describe("loading a config that isn't ready", () => {
     expect(() => parseConfig('version: 1\napp: { url: "${APP_URL}" }\npassword: "${PW_B}${PW_A}"\n', {})).toThrow("The config uses environment variables that aren't set: APP_URL, PW_A, PW_B");
   });
 });
+
+/**
+ * A correct app whose CSRF secret lives in the session, and which signs that same session in at
+ * signup and at login (express-session with a csurf-style guard). Every write needs the session's
+ * token. Notes answer with two objects that have ids: { author: { id }, note: { id } }.
+ */
+async function startSessionApp() {
+  const sessions = new Map<string, { csrf: string; userId?: string }>();
+  const users: Array<{ id: string; email: string; password: string }> = [];
+  const notes = new Map<string, { id: string; owner: string; text: string }>();
+  const signupSessions: string[] = [];
+  const deletes: string[] = [];
+  let nextNote = 100;
+  const server = await startServer((req, res, raw) => {
+    const url = req.url ?? "/";
+    const body = raw ? (JSON.parse(raw) as Record<string, string>) : {};
+    const sid = cookieOf(req.headers.cookie, "sid");
+    const session = sid ? sessions.get(sid) : undefined;
+    const me = users.find((u) => u.id === session?.userId);
+    if (url === "/api/health") return sendJson(res, 200, { ok: true });
+    if (url === "/api/auth/csrf") {
+      if (session) return sendJson(res, 200, { csrfToken: session.csrf });
+      const fresh = randomBytes(8).toString("hex");
+      sessions.set(fresh, { csrf: randomBytes(8).toString("hex") });
+      return sendJson(res, 200, { csrfToken: sessions.get(fresh)!.csrf }, { "Set-Cookie": `sid=${fresh}; Path=/; HttpOnly` });
+    }
+    if (req.method !== "GET" && (!session || req.headers["x-csrf-token"] !== session.csrf)) return sendJson(res, 403, { error: "csrf_invalid" });
+    if (url === "/api/auth/signup" && req.method === "POST") {
+      const user = { id: `u_${users.length + 1}`, email: body.email!, password: body.password! };
+      users.push(user);
+      session!.userId = user.id; // signed in on the same session, no new id
+      signupSessions.push(sid!);
+      return sendJson(res, 201, { user: { id: user.id } });
+    }
+    if (url === "/api/auth/login" && req.method === "POST") {
+      const user = users.find((u) => u.email === body.email && u.password === body.password);
+      if (!user) return sendJson(res, 401, {});
+      session!.userId = user.id;
+      return sendJson(res, 200, { user: { id: user.id } }, { "Set-Cookie": `sid=${sid}; Path=/; HttpOnly` });
+    }
+    if (url === "/api/me") return me ? sendJson(res, 200, { id: me.id, email: me.email }) : sendJson(res, 401, {});
+    if (!me) return sendJson(res, 401, {});
+    if (url === "/api/notes" && req.method === "POST") {
+      const note = { id: String(nextNote++), owner: me.id, text: body.text ?? "" };
+      notes.set(note.id, note);
+      return sendJson(res, 201, { author: { id: me.id }, note });
+    }
+    const one = /^\/api\/notes\/([^/]+)$/.exec(url);
+    if (one) {
+      const note = notes.get(one[1]!);
+      if (!note || note.owner !== me.id) return sendJson(res, 404, {});
+      if (req.method === "DELETE") {
+        deletes.push(note.id);
+        notes.delete(note.id);
+      }
+      return sendJson(res, 200, { note });
+    }
+    return sendJson(res, 404, {});
+  });
+  return { ...server, sessions, users, notes, signupSessions, deletes };
+}
+
+const sessionConfig = (url: string, resource = "notes") => `version: 1
+app:
+  url: ${url}/api
+  ready: /health
+actions:
+  extra:
+    - GET /me
+resources:
+  ${resource}:
+    create: POST /notes
+    body: { text: "{marker}" }
+    routes:
+      - GET /notes/{id}
+      - DELETE /notes/{id}
+auth:
+  type: cookie
+  login: POST /auth/login
+  body: { email: "{email}", password: "{password}" }
+  csrf:
+    from: GET /auth/csrf
+    field: csrfToken
+accounts:
+  method: signup
+  signup: POST /auth/signup
+  signup_body: { email: "{email}", password: "{password}" }
+roles: [employer]
+can_access_others: []
+reset: "true"
+`;
+
+describe("an app that signs the CSRF session in at signup", () => {
+  let session: Awaited<ReturnType<typeof startSessionApp>> | undefined;
+  afterEach(async () => session?.close());
+  const mapIt = async (resource = "notes") => {
+    session = await startSessionApp();
+    const dir = tempDir({ "sentinly.yml": sessionConfig(session.url, resource) });
+    return runMainPass(loadConfig("sentinly.yml", dir, {}), new HttpClient(), { confirm: { yes: true }, runId: "s1" });
+  };
+
+  it("signs each account up on a session of its own, so signed out is still signed out", async () => {
+    const r = await mapIt();
+    expect(session!.signupSessions).toHaveLength(2);
+    expect(new Set(session!.signupSessions).size).toBe(2);
+    expect(main(r, "GET /me", "anonymous", "none")).toMatchObject({ status: 401, result: "denied", leaks: [] });
+    expect(main(r, "POST /notes", "anonymous", "none")).toMatchObject({ status: 401, result: "denied" });
+    expect(main(r, "GET /me", "employer", "none")).toMatchObject({ status: 200, result: "allowed" });
+  });
+
+  it("takes the note's id from { author, note } by the resource's name", async () => {
+    const r = await mapIt();
+    expect(main(r, "GET /notes/{id}", "employer", "own")).toMatchObject({ status: 200, result: "allowed" });
+    expect(session!.deletes.every((id) => Number(id) >= 100)).toBe(true);
+  });
+
+  it("makes no record, and so deletes nothing, when two objects have ids and neither is named for it", async () => {
+    const r = await mapIt("memos");
+    expect(r.records.filter((x) => x.resource === "memos")).toEqual([]);
+    expect(r.tries.filter((t) => t.action === "DELETE /notes/{id}" && t.target === "own" && t.result !== "skipped")).toEqual([]);
+    expect(session!.deletes).toEqual([]);
+  });
+});
+
+describe("a new record's id, one level down", () => {
+  it("is taken by name, or when it's the only one, and never guessed between two", () => {
+    expect(readId({ employer: { id: 1 }, job: { id: 100 } }, "id", ["jobs"])).toBe(100);
+    expect(readId({ employer: { id: 1 }, job: { id: 100 } }, "id", ["notes"])).toBeUndefined();
+    expect(readId({ employer: { id: 1 }, job: { id: 100 } }, "id")).toBeUndefined();
+    expect(readId({ data: { id: 5 }, meta: { page: 1 } }, "id", ["jobs"])).toBe(5);
+    expect(readId({ user: { id: "u_1" } }, "id", ["employer", "user", "account"])).toBe("u_1");
+  });
+});

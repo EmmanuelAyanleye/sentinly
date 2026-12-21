@@ -102,11 +102,20 @@ export function toForm(body: unknown): Record<string, string> {
 
 /**
  * A new record's or account's id: the named field, else (for the default "id") an id one level
- * down, as apps often wrap what they made: { job: { id } }, { data: { id } }.
+ * down, as apps often wrap what they made: { job: { id } }. Only where it's sure to be the right
+ * one: under a key named for what was made (job or jobs, for jobs), or the only object there with
+ * an id. { employer: { id }, job: { id } } with no name to go by gives none: guessing the
+ * employer's id as the job's would aim later tries, deletes included, at the wrong record.
  */
-export function readId(json: unknown, field: string): string | number | undefined {
+export function readId(json: unknown, field: string, names: string[] = []): string | number | undefined {
   const scalar = (v: unknown) => (typeof v === "string" || typeof v === "number" ? v : undefined);
   const direct = scalar(readField(json, field));
   if (direct !== undefined || field !== "id" || json === null || typeof json !== "object" || Array.isArray(json)) return direct;
-  return Object.keys(json).map((k) => scalar(readField(json, `${k}.id`))).find((v) => v !== undefined);
+  const withId = Object.entries(json as Record<string, unknown>)
+    .map(([key, v]) => ({ key: key.toLowerCase(), id: v !== null && typeof v === "object" && !Array.isArray(v) ? scalar((v as Record<string, unknown>).id) : undefined }))
+    .filter((x): x is { key: string; id: string | number } => x.id !== undefined);
+  const wanted = new Set(names.flatMap((n) => [n, n.replace(/s$/, ""), `${n}s`]).map((n) => n.toLowerCase()));
+  const named = withId.filter((x) => wanted.has(x.key));
+  if (named.length === 1) return named[0]!.id;
+  return withId.length === 1 ? withId[0]!.id : undefined;
 }
