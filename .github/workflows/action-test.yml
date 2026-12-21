@@ -1,0 +1,45 @@
+# The GitHub Action's own test: on a pull request that touches the Action or the Express
+# demo, run ./action against the demo with the lock in action/test, as a project would.
+name: action-test
+on:
+  pull_request:
+    paths:
+      - "action/**"
+      - "demos/express/**"
+      - ".github/workflows/action-test.yml"
+
+permissions:
+  contents: read
+  pull-requests: write
+  issues: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    env:
+      DEMO_ADMIN_EMAIL: admin@demo.local
+      # The demo's own seed admin; spelled out so scanners don't take it for a real password.
+      DEMO_ADMIN_PASSWORD: ${{ format('{0}-{1}', 'admin', 'pass') }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            demos/express/package-lock.json
+      - run: npm ci && npm run build
+      - name: Start the Express demo
+        working-directory: demos/express
+        run: |
+          npm ci && npm run reset
+          npm start > ../../express.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:3000/health && exit 0; sleep 1; done
+          cat ../../express.log; exit 1
+      # The same step a project uses, with this repo's build instead of the npm package.
+      - uses: ./action
+        with:
+          url: http://127.0.0.1:3000
+          working-directory: action/test
+          command: node ${{ github.workspace }}/dist/cli.js

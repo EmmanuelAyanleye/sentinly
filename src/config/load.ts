@@ -84,5 +84,9 @@ export function loadConfig(path = DEFAULT_CONFIG, cwd = process.cwd(), env = pro
   } catch {
     throw new ConfigError(`No config file at ${abs}`, ["Run `sentinly init` to create one, or pass --config <path>"]);
   }
-  return { config: parseConfig(text, env), path: abs, dir: dirname(abs) };
+  const config = parseConfig(text, env);
+  // --url (or SENTINLY_URL): the address to use this time, like the one a CI workflow starts the app on.
+  // The local-only check applies to it like any other address.
+  if (env.SENTINLY_URL) config.app.url = env.SENTINLY_URL;
+  return { config, path: abs, dir: dirname(abs) };
 }
