@@ -1,0 +1,27 @@
+# .github/workflows/sentinly.yml in your project: check every pull request against
+# sentinly.lock, comment the changes, and fail when who-can-do-what changed.
+#
+# Your workflow starts your app and its test database; the Action only runs
+# `sentinly check` against the address you give it. Commit sentinly.yml and
+# sentinly/sentinly.lock first (sentinly init, then sentinly map).
+name: sentinly
+on: pull_request
+
+permissions:
+  contents: read
+  pull-requests: write
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker compose up -d                 # your app and its test database
+      - run: npx wait-on http://localhost:8000/health
+      - uses: EmmanuelAyanleye/sentinly/action@main   # until the first release is tagged
+        with:
+          url: http://localhost:8000
+        env:
+          # Whatever your sentinly.yml reads with ${...}, like the test super admin.
+          SENTINLY_ADMIN_EMAIL: ${{ secrets.SENTINLY_ADMIN_EMAIL }}
+          SENTINLY_ADMIN_PASSWORD: ${{ secrets.SENTINLY_ADMIN_PASSWORD }}

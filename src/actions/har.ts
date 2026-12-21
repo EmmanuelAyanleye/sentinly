@@ -77,8 +77,10 @@ export function readHar(path: string, configDir: string): HarEntry[] {
 }
 
 /** The app's own requests from a recording, as actions with real ids turned into {placeholders}. */
-export function actionsFromHar(entries: HarEntry[], appUrl: string): Action[] {
+export function actionsFromHar(entries: HarEntry[], appUrl: string, alsoUrl?: string): Action[] {
   const app = new URL(appUrl);
+  // With --url, the recording was still made on the config's own address: both count.
+  const also = alsoUrl && alsoUrl !== appUrl ? new URL(alsoUrl) : undefined;
   const basePath = app.pathname.replace(/\/+$/, "");
   const byKey = new Map<string, Action>();
 
@@ -94,7 +96,7 @@ export function actionsFromHar(entries: HarEntry[], appUrl: string): Action[] {
     } catch {
       continue;
     }
-    if (!sameOrigin(url, app) || ASSET_EXT.test(url.pathname)) continue;
+    if (!(sameOrigin(url, app) || (also && sameOrigin(url, also))) || ASSET_EXT.test(url.pathname)) continue;
 
     let path = url.pathname;
     if (basePath && path.startsWith(`${basePath}/`)) path = path.slice(basePath.length);

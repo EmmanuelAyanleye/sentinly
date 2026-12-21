@@ -180,7 +180,7 @@ function bodyFor(action: FoundAction, config: Config): Pick<FoundAction, "body" 
 export async function collectActions(loaded: LoadedConfig, http: HttpClient): Promise<ActionMap> {
   const { config } = loaded;
   const fromOpenApi = config.actions.openapi ? actionsFromOpenApi(await loadOpenApi(loaded, http, config.actions.openapi)) : [];
-  const fromHar = config.actions.har ? actionsFromHar(readHar(config.actions.har, loaded.dir), config.app.url) : [];
+  const fromHar = config.actions.har ? actionsFromHar(readHar(config.actions.har, loaded.dir), config.app.url, loaded.urlInFile) : [];
   const fromConfig = configActions(config);
 
   const ignored = new Set(config.actions.ignore.map((t) => shapeOf(...parts(t))));
