@@ -48,6 +48,13 @@ export interface ReportInput {
   command?: string;
 }
 
+/** A try's request as sent: the line, a variant's own headers, then the body. */
+export function requestText(t: Try): string {
+  const headers = Object.entries(t.request.headers ?? {}).map(([k, v]) => `${k}: ${v}`);
+  const body = t.request.body !== undefined ? [JSON.stringify(t.request.body, null, 2)] : [];
+  return [`${t.request.method} ${t.request.path}`, ...headers, ...(body.length && headers.length ? [""] : []), ...body].join("\n");
+}
+
 export function renderReport({ run, lock, command = "npx sentinly" }: ReportInput): string {
   const entries = lock.entries;
   // One request per entry, for the details: the try the entry was made from.
@@ -96,7 +103,7 @@ export function renderReport({ run, lock, command = "npx sentinly" }: ReportInpu
       notes: e.notes ?? [],
       stuck: e.stuck ?? [],
       verdict: e.verdict,
-      request: t ? `${t.request.method} ${t.request.path}${t.request.body !== undefined ? `\n${JSON.stringify(t.request.body, null, 2)}` : ""}` : "",
+      request: t ? requestText(t) : "",
       sentence: sentence(e),
       hint: e.colour === "red" || e.colour === "yellow" ? hint(e) : "",
       replay: `${command} replay ${e.id}`,

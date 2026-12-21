@@ -10,6 +10,8 @@ export interface TryRequest {
   /** Path with real ids filled in, as sent. */
   path: string;
   body?: unknown;
+  /** Headers a variant added, like X-HTTP-Method-Override. Never the sign-in. */
+  headers?: Record<string, string>;
 }
 
 export interface Try {

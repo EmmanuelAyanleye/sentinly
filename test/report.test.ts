@@ -3,7 +3,7 @@ import { parseConfig } from "../src/config/load.js";
 import { buildEntries, type LockEntry } from "../src/lock/entries.js";
 import { makeLock } from "../src/lock/file.js";
 import { hint, sentence, thingOf } from "../src/report/hints.js";
-import { BLIND_SPOTS, esc, FEEDBACK_URL, renderReport } from "../src/report/page.js";
+import { BLIND_SPOTS, esc, FEEDBACK_URL, renderReport, requestText } from "../src/report/page.js";
 import type { RunResult } from "../src/run/engine.js";
 import type { Try } from "../src/run/results.js";
 import { minimalConfig } from "./helpers.js";
@@ -73,6 +73,15 @@ describe("sentences and fixes", () => {
     expect(hint(entry({ pass: "variant:method_override" }))).toMatch(/X-HTTP-Method-Override/);
     expect(hint(entry({ pass: "broken_token:alg_none", why: "a broken token (alg_none) is accepted" }))).toMatch(/signature and expiry/);
     expect(hint(entry({ stuck: ["role"], why: "extra field stuck: role" }))).toMatch(/Never take role/);
+  });
+});
+
+describe("a request as shown", () => {
+  it("includes the headers a variant added, then the body", () => {
+    const t = { request: { method: "POST", path: "/api/bookings/2/comments/96", headers: { "X-HTTP-Method-Override": "DELETE" } } } as unknown as Try;
+    expect(requestText(t)).toBe("POST /api/bookings/2/comments/96\nX-HTTP-Method-Override: DELETE");
+    const b = { request: { method: "PATCH", path: "/x", body: { a: 1 } } } as unknown as Try;
+    expect(requestText(b)).toBe('PATCH /x\n{\n  "a": 1\n}');
   });
 });
 

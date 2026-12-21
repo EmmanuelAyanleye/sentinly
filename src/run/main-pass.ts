@@ -270,7 +270,8 @@ export class MainPass {
       caller: labelOf(caller),
       target,
       ...(targetOwner ? { targetOwner } : {}),
-      request,
+      // A variant's own headers are part of what got through: keep them with the request.
+      request: options.headers && Object.keys(options.headers).length ? { ...request, headers: options.headers } : request,
       result: "error",
       ...(ownerStatus !== undefined ? { ownerStatus } : {}),
       fields: [],
