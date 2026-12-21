@@ -7,6 +7,7 @@ import type { RunResult } from "../run/engine.js";
 import { readLockForMap, writeMapLock, type WrittenLock } from "../lock/file.js";
 import { mergeScoped, type Scope } from "../lock/scope.js";
 import { runAndBuild } from "./check.js";
+import { frameworkOf } from "./init.js";
 import { writeReport } from "../report/write.js";
 
 export interface MapOptions {
@@ -38,7 +39,7 @@ export async function runMap(options: MapOptions = {}): Promise<MapOutcome> {
   const { result, saved, entries } = await runAndBuild(loaded, { ...options, ...(old ? { old } : {}) });
   const all = old && options.scope ? mergeScoped(old.entries, entries, options.scope, loaded.config) : entries;
   const written = writeMapLock(loaded.dir, loaded.config, all, options.force, old);
-  const report = writeReport(loaded.dir, { run: result, lock: written.lock });
+  const report = writeReport(loaded.dir, { run: result, lock: written.lock, framework: frameworkOf(loaded.dir, loaded.config.framework) });
   return { result, saved, written, report };
 }
 

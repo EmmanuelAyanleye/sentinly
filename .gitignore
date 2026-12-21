@@ -17,6 +17,8 @@ sentinly/report.html
 sentinly/runs/
 sentinly/sentinly.lock.new
 e2e/*/sentinly/
+demos/*/sentinly/
+demos/*/sentinly.helper.yml
 
 # Secrets
 .env

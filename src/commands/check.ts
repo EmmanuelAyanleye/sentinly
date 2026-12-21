@@ -1,5 +1,6 @@
 // `sentinly check`: the same run as map, compared with the lock file. Reports
 // only what changed, plus entries still marked wrong. Never changes the lock.
+import { frameworkOf } from "./init.js";
 import { join } from "node:path";
 import { writeFileSync } from "node:fs";
 import type { ConfirmOptions } from "../config/confirm.js";
@@ -73,7 +74,7 @@ export async function runCheck(options: RunOptionsBase = {}): Promise<CheckOutco
   const proposed: Lock = makeLock(loaded.config, carryVerdicts(mergeScoped(lock.entries, entries, scope, loaded.config), lock));
   ensureGitignore(loaded.dir);
   writeFileSync(join(loaded.dir, STATE_DIR, PROPOSED_FILE), formatLock(proposed));
-  const report = writeReport(loaded.dir, { run: result, lock: proposed });
+  const report = writeReport(loaded.dir, { run: result, lock: proposed, framework: frameworkOf(loaded.dir, loaded.config.framework) });
 
   const before = { ...lock, entries: lock.entries.filter((e) => inScope(scope, e)) };
   const after = { ...proposed, entries: proposed.entries.filter((e) => inScope(scope, e)) };

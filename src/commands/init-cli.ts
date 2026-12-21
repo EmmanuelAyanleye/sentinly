@@ -43,7 +43,8 @@ export async function askInit(dir: string, given: Answers): Promise<Answers> {
 
 export function formatInit(o: InitOutcome): string {
   const lines = [
-    `Wrote ${o.path} and the sentinly/ folder.`,
+    o.helper ? `Wrote ${o.path} and the sentinly/ folder with the ${o.helper === "fastapi" ? "FastAPI" : o.helper} helper: nothing to fill in.` : `Wrote ${o.path} and the sentinly/ folder.`,
+    ...(o.helperSkipped ? [`The ${o.framework} helper couldn't set it up (${o.helperSkipped}), so this is the general setup.`] : []),
     `Guessed: ${o.framework === "unknown" ? "no known framework" : o.framework}, ${o.guessed.routes} routes, ${o.guessed.resources} record types, roles ${o.guessed.roles.join(", ") || "(none found)"}.`,
   ];
   if (o.blanks.length) {

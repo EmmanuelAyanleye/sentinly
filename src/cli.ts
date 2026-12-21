@@ -45,7 +45,7 @@ program
     };
     try {
       const answers = opts.yes || opts.json || !process.stdin.isTTY ? given : await askInit(process.cwd(), given);
-      const outcome = runInit(process.cwd(), answers, { force: opts.force, file: opts.file });
+      const outcome = runInit(process.cwd(), answers, { force: opts.force, file: opts.file, log: (line) => console.error(redact(line)) });
       console.log(opts.json ? JSON.stringify(outcome, null, 2) : formatInit(outcome));
       process.exitCode = EXIT.ok;
     } catch (err) {

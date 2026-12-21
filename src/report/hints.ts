@@ -1,5 +1,6 @@
 // Plain sentences and suggested fixes for findings, from templates. No AI.
 import { splitAction } from "../auth/template.js";
+import { frameworkHint } from "../helpers/hints.js";
 import type { LockEntry } from "../lock/entries.js";
 
 function single(w: string): string {
@@ -78,9 +79,9 @@ export function sentence(e: LockEntry): string {
 }
 
 /** A suggested fix for the first reason the entry is red or yellow. */
-export function hint(e: LockEntry): string {
+export function hint(e: LockEntry, framework?: string): string {
   for (const reason of e.why.split("; ")) {
-    const found = hintFor(e, reason);
+    const found = frameworkHint(framework, e, reason) ?? hintFor(e, reason);
     if (found) return found;
   }
   return "";

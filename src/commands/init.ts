@@ -5,6 +5,9 @@
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { ensureGitignore } from "../config/confirm.js";
+import { helperConfigText, type HelperSetup } from "../helpers/config-text.js";
+import { fastapiSetup } from "../helpers/fastapi.js";
+import { HelperError } from "../helpers/python.js";
 
 /** Every blank in the written file starts with this, so doctor can find what's left. */
 export const BLANK = "<FILL IN";
@@ -314,29 +317,63 @@ export function writeConfigText(d: Detected, a: Answers): string {
 export interface InitOutcome {
   path: string;
   framework: Framework;
+  /** The framework helper that wrote the file, when one did. */
+  helper?: string;
+  /** Why the helper couldn't, when it was tried and init fell back to questions and blanks. */
+  helperSkipped?: string;
   blanks: string[];
   guessed: { routes: number; resources: number; roles: string[] };
 }
 
 /** Write sentinly.yml and the sentinly/ folder. */
-export function runInit(dir: string, answers: Answers, options: { force?: boolean; file?: string } = {}): InitOutcome {
+export function runInit(dir: string, answers: Answers, options: { force?: boolean; file?: string; log?: (line: string) => void } = {}): InitOutcome {
   const file = options.file ?? "sentinly.yml";
   const path = join(dir, file);
   if (existsSync(path) && !options.force) throw new InitError(`${file} already exists. Use --force to write over it.`);
   checkAnswers(answers);
   const d = detect(dir);
-  const text = writeConfigText(d, answers);
+  const helped = helperText(dir, d.framework, answers, options.log ?? (() => {}));
+  const text = helped.text ?? writeConfigText(d, answers);
   writeFileSync(path, text);
   ensureGitignore(dir);
   return {
     path: relative(process.cwd(), path) || file,
     framework: d.framework,
+    ...(helped.text ? { helper: d.framework } : {}),
+    ...(helped.skipped ? { helperSkipped: helped.skipped } : {}),
     blanks: findBlanks(text),
-    guessed: { routes: d.routes.length, resources: guessResources(d.routes).length, roles: answers.roles ?? d.roles },
+    guessed: helped.setup
+      ? { routes: helped.setup.resources.reduce((n, r) => n + r.routes.length + 1, 0), resources: helped.setup.resources.length, roles: helped.setup.roles }
+      : { routes: d.routes.length, resources: guessResources(d.routes).length, roles: answers.roles ?? d.roles },
   };
 }
 
 export class InitError extends Error {}
+
+/** The framework a config is for: its own setting, or what the project's files say when it's auto. */
+export function frameworkOf(dir: string, setting: string): string {
+  return setting === "auto" ? detectFramework(dir) : setting;
+}
+
+/** The framework helpers init can hand over to. */
+const HELPERS: Partial<Record<Framework, (dir: string, a: Answers) => HelperSetup>> = {
+  fastapi: (dir, a) => fastapiSetup(dir, { ...(a.url ? { url: a.url } : {}), ...(a.roles ? { roles: a.roles } : {}), ...(a.canAccessOthers ? { canAccessOthers: a.canAccessOthers } : {}) }),
+};
+
+/** The whole file from a helper, or why it couldn't write it (init then asks and leaves blanks as usual). */
+function helperText(dir: string, framework: Framework, a: Answers, log: (line: string) => void): { text?: string; skipped?: string; setup?: HelperSetup } {
+  const helper = HELPERS[framework];
+  if (!helper) return {};
+  if (a.plans?.length || a.keys?.length) return { skipped: "plan and API key roles aren't handled by the helper yet" };
+  log(`The ${framework} helper loads the app's code with the project's own Python to read its routes. It doesn't start the server or send any request.`);
+  try {
+    const setup = helper(dir, a);
+    return { text: helperConfigText(setup), setup };
+  } catch (err) {
+    if (err instanceof HelperError) return { skipped: err.message };
+    throw err;
+  }
+}
 
 /** Typed answers go into the YAML: refuse what isn't a plain role name or a plain URL. */
 export function checkAnswers(a: Answers): void {
