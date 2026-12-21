@@ -77,3 +77,54 @@ export function runPython<T>(dir: string, python: string, script: string, args: 
     throw new HelperError("The project's Python didn't print what the helper expected.");
   }
 }
+
+/** Settings that usually name the app's database, in the environment or a .env file. */
+const DB_SETTING = /^(DATABASE_URL|[A-Z0-9_]+_DATABASE_URL|SQLALCHEMY_DATABASE_URI|DB_HOST|DATABASE_HOST|PGHOST|PGHOSTADDR|POSTGRES_HOST|MYSQL_HOST|MONGO_URL|MONGO_URI|MONGODB_URI|MONGODB_URL)$/;
+const LOCAL_HOSTS = new Set(["localhost", "127.0.0.1", "::1", "[::1]"]);
+
+/** A KEY=value .env file, without running anything in it. */
+function readDotEnv(file: string): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const line of read(file).split(/\r?\n/)) {
+    const m = /^\s*(?:export\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*?)\s*$/.exec(line);
+    if (m) out[m[1]!] = m[2]!.replace(/^(['"])(.*)\1$/, "$2");
+  }
+  return out;
+}
+
+/** The hosts a setting points to: a URL's host(s), or the value itself. Empty when it's a local file or socket. */
+export function hostsOf(value: string): string[] {
+  const v = value.trim();
+  if (!v || /^sqlite/i.test(v)) return [];
+  const url = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?([^/?#]*)/i.exec(v);
+  const hostPart = url ? decodeURIComponent(url[1]!) : v;
+  if (!hostPart || hostPart.startsWith("/")) return [];
+  // "a:5432,b:5432" or "[::1]:5432"
+  return hostPart
+    .split(",")
+    .map((h) => h.trim())
+    .filter(Boolean)
+    .map((h) => (h.startsWith("[") ? h.slice(0, h.indexOf("]") + 1) : h.replace(/:\d+$/, "")));
+}
+
+export const isLocalHost = (host: string): boolean => LOCAL_HOSTS.has(host.toLowerCase()) || host.startsWith("/");
+
+/**
+ * Before a helper runs the app's own code (an import can open its database), look at the
+ * usual database settings in the environment and the project's .env files. Returns why the
+ * helper must not run, when one points at another machine.
+ */
+export function remoteDatabaseSetting(dir: string, env: NodeJS.ProcessEnv = process.env): string | undefined {
+  const sources: Array<[string, Record<string, string | undefined>]> = [
+    ["the environment", env],
+    ...[".env", ".env.local", ".env.development"].filter((f) => existsSync(join(dir, f))).map((f) => [f, readDotEnv(join(dir, f))] as [string, Record<string, string>]),
+  ];
+  for (const [where, values] of sources) {
+    for (const [key, value] of Object.entries(values)) {
+      if (!DB_SETTING.test(key) || !value) continue;
+      const remote = hostsOf(value).find((h) => !isLocalHost(h));
+      if (remote) return `${key} in ${where} points to ${remote}, not this machine, and reading the app would load its code, which can connect to it`;
+    }
+  }
+  return undefined;
+}

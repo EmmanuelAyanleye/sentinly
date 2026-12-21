@@ -6,6 +6,7 @@ import { runInit } from "../src/commands/init.js";
 import { parseConfig } from "../src/config/load.js";
 import { helperConfigText } from "../src/helpers/config-text.js";
 import { bodyFor, buildFastApiSetup, fastapiSetup, findFastApiApp, type Probe } from "../src/helpers/fastapi.js";
+import { remoteDatabaseSetting } from "../src/helpers/python.js";
 import type { LockEntry } from "../src/lock/entries.js";
 import { hint } from "../src/report/hints.js";
 import { tempDir } from "./helpers.js";
@@ -110,6 +111,26 @@ describe("the FastAPI helper", () => {
   it("finds the app object in the project's files", () => {
     const dir = tempDir({ "requirements.txt": "fastapi\n", "src/server.py": "from fastapi import FastAPI\n\napi: FastAPI = FastAPI(title='x')\n" });
     expect(findFastApiApp(dir)).toMatchObject({ module: "src.server", variable: "api" });
+  });
+
+  it("never loads the app's code when a database setting points to another machine", () => {
+    const app = "open('imported.txt', 'w').close()\nfrom fastapi import FastAPI\napp = FastAPI()\n";
+    for (const env of ["DATABASE_URL=postgresql://u:p@203.0.113.10:5432/prod", "export DB_HOST='db.example.com'", 'APP_DATABASE_URL="mysql://u@[2001:db8::1]:3306/x"']) {
+      const dir = tempDir({ "requirements.txt": "fastapi\n", "main.py": app, ".env": `${env}\n` });
+      const outcome = runInit(dir, { roles: ["customer", "admin"] });
+      expect(outcome.helperSkipped).toMatch(/not this machine/);
+      expect(existsSync(join(dir, "imported.txt"))).toBe(false);
+    }
+    expect(remoteDatabaseSetting(tempDir(), { DATABASE_URL: "postgresql://u:p@localhost:5432/test", PGHOST: "127.0.0.1", MONGO_URL: "mongodb://[::1]:27017" })).toBeUndefined();
+    expect(remoteDatabaseSetting(tempDir(), { SQLALCHEMY_DATABASE_URI: "sqlite:///./test.db", POSTGRES_HOST: "/var/run/postgresql" })).toBeUndefined();
+    expect(remoteDatabaseSetting(tempDir(), { DATABASE_URL: "postgresql://u:p@localhost:5432,10.0.0.9:5432/x" })).toMatch(/10\.0\.0\.9/);
+    expect(remoteDatabaseSetting(tempDir(), { PGHOST: "203.0.113.10" })).toMatch(/PGHOST in the environment points to 203\.0\.113\.10/);
+  });
+
+  it("says it loads the app's code before it does", () => {
+    const lines: string[] = [];
+    runInit(tempDir({ "requirements.txt": "fastapi\n", "main.py": "app = FastAPI(\n" }), { roles: ["customer", "admin"] }, { log: (l) => lines.push(l) });
+    expect(lines.join(" ")).toContain("loads the app's code with the project's own Python");
   });
 
   it("falls back to the general setup when the app can't be read, and says why", () => {

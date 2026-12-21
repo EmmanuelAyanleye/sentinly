@@ -3,7 +3,7 @@
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { HelperResource, HelperSetup } from "./config-text.js";
-import { findPython, HelperError, moduleOf, pythonFiles, read, runPython } from "./python.js";
+import { findPython, HelperError, moduleOf, pythonFiles, read, remoteDatabaseSetting, runPython } from "./python.js";
 
 interface ProbeRoute {
   path: string;
@@ -75,6 +75,9 @@ export function findFastApiApp(dir: string): { module: string; variable: string;
 export function probeFastApi(dir: string): { probe: Probe; python: string; app: NonNullable<ReturnType<typeof findFastApiApp>> } {
   const app = findFastApiApp(dir);
   if (!app) throw new HelperError("No `app = FastAPI(...)` found in the project's Python files.");
+  // Importing the app runs its module code, which often opens the database: never toward another machine.
+  const remote = remoteDatabaseSetting(dir);
+  if (remote) throw new HelperError(remote);
   const python = findPython(dir);
   const probe = runPython<Probe>(dir, python.command, PROBE, [app.module, app.variable]);
   return { probe, python: python.relative, app };

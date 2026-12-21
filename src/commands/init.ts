@@ -326,13 +326,13 @@ export interface InitOutcome {
 }
 
 /** Write sentinly.yml and the sentinly/ folder. */
-export function runInit(dir: string, answers: Answers, options: { force?: boolean; file?: string } = {}): InitOutcome {
+export function runInit(dir: string, answers: Answers, options: { force?: boolean; file?: string; log?: (line: string) => void } = {}): InitOutcome {
   const file = options.file ?? "sentinly.yml";
   const path = join(dir, file);
   if (existsSync(path) && !options.force) throw new InitError(`${file} already exists. Use --force to write over it.`);
   checkAnswers(answers);
   const d = detect(dir);
-  const helped = helperText(dir, d.framework, answers);
+  const helped = helperText(dir, d.framework, answers, options.log ?? (() => {}));
   const text = helped.text ?? writeConfigText(d, answers);
   writeFileSync(path, text);
   ensureGitignore(dir);
@@ -361,10 +361,11 @@ const HELPERS: Partial<Record<Framework, (dir: string, a: Answers) => HelperSetu
 };
 
 /** The whole file from a helper, or why it couldn't write it (init then asks and leaves blanks as usual). */
-function helperText(dir: string, framework: Framework, a: Answers): { text?: string; skipped?: string; setup?: HelperSetup } {
+function helperText(dir: string, framework: Framework, a: Answers, log: (line: string) => void): { text?: string; skipped?: string; setup?: HelperSetup } {
   const helper = HELPERS[framework];
   if (!helper) return {};
   if (a.plans?.length || a.keys?.length) return { skipped: "plan and API key roles aren't handled by the helper yet" };
+  log(`The ${framework} helper loads the app's code with the project's own Python to read its routes. It doesn't start the server or send any request.`);
   try {
     const setup = helper(dir, a);
     return { text: helperConfigText(setup), setup };
