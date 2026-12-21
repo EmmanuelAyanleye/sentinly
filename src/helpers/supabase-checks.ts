@@ -289,6 +289,15 @@ export async function functionChecks(input: CheckInput, schema: Schema): Promise
   const fns = input.functions.filter((f) => !input.onlyActions || input.onlyActions.has(`POST /functions/v1/${f}`));
   if (!fns.length) return [];
   const api = input.status.apiUrl.replace(/\/+$/, "");
+  // A function's first call boots its worker and loads its imports, which can take a while and
+  // fail: call each once until it answers with anything but a server error (up to a minute).
+  for (const fn of fns) {
+    for (let i = 0; i < 12; i++) {
+      const warm = await call(`${api}/functions/v1/${fn}`, { method: "POST", headers: { ...authHeaders(input.status), "Content-Type": "application/json" }, body: "{}" });
+      if (warm && warm.status < 500) break;
+      await new Promise((r) => setTimeout(r, 5000));
+    }
+  }
   const { ids, undo } = makeRows(input, schema);
   const tries: Try[] = [];
   try {
@@ -303,12 +312,15 @@ export async function functionChecks(input: CheckInput, schema: Schema): Promise
           if (first) body.id = first;
           const t = baseTry(`POST /functions/v1/${fn}`, "edge_function", caller, target, owner, `/functions/v1/${fn}`, "POST");
           t.request.body = body;
-          const res = await call(`${api}/functions/v1/${fn}`, { method: "POST", headers: { ...authHeaders(input.status, caller), "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          const send = () => call(`${api}/functions/v1/${fn}`, { method: "POST", headers: { ...authHeaders(input.status, caller), "Content-Type": "application/json" }, body: JSON.stringify(body) });
+          // A server error is tried once more: an edge worker can restart between calls.
+          let res = await send();
+          if (!res || res.status >= 500) res = (await send()) ?? res;
           if (res) t.status = res.status;
           const ok = res !== undefined && res.status >= 200 && res.status < 300;
           t.result = !res ? "error" : ok ? "allowed" : res.status >= 500 ? "error" : "denied";
           // What matters is whose data came back, not that the function answered.
-          if (ok && owner.label !== caller.label && res.text.includes(markerOf(input.runId, owner.label))) t.leaks = [owner.label];
+          if (ok && owner.label !== caller.label && res?.text.includes(markerOf(input.runId, owner.label))) t.leaks = [owner.label];
           if (ok && t.leaks.length === 0 && target !== "own") t.result = "denied";
           tries.push(t);
         }
