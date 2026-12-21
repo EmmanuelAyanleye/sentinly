@@ -77,7 +77,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci && npm run build && npm run build:binary
+      # No install scripts: esbuild's only checks its binary, which comes as a package anyway.
+      - run: npm ci --ignore-scripts && npm run build && npm run build:binary
       - name: Set it up and map the FastAPI demo with no Node installed
         env:
           # The demo's own seed admin; spelled out so scanners don't take it for a real password.

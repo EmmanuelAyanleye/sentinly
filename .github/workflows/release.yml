@@ -1,9 +1,15 @@
 # On a version tag (v0.1.0), build the single-file download for each system and attach
 # them to a GitHub release. Publishing to npm is done by hand: npm publish.
+# A pull request that changes this workflow or the build script builds them all too,
+# without releasing, so a broken runner or build shows before a tag.
 name: release
 on:
   push:
     tags: ["v*"]
+  pull_request:
+    paths:
+      - ".github/workflows/release.yml"
+      - "scripts/build-binary.mjs"
   workflow_dispatch:
 
 permissions:
@@ -13,7 +19,8 @@ jobs:
   binary:
     strategy:
       matrix:
-        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-13, windows-latest]
+        # macos-15-intel is GitHub's last Intel image (supported until August 2027).
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, macos-15-intel, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -21,7 +28,8 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - run: npm ci && npm run build && npm run build:binary
+      # No install scripts: esbuild's only checks its binary, which comes as a package anyway.
+      - run: npm ci --ignore-scripts && npm run build && npm run build:binary
       - name: It runs
         shell: bash
         run: ./bin/sentinly-* --version
