@@ -37,7 +37,21 @@ const django: Hint = (e, why) => {
   return undefined;
 };
 
-const BY_FRAMEWORK: Record<string, Hint> = { fastapi, django };
+const supabase: Hint = (e, why) => {
+  const table = /\/rest\/v1\/([^/?]+)/.exec(e.action)?.[1];
+  if ((e.stuck ?? []).length) {
+    return `Users can change ${e.stuck!.join(", ")} on their own row. Take that column out of their reach: revoke update (${e.stuck!.join(", ")}) on ${table ?? "the table"} from authenticated, or a with check that keeps it as it was.`;
+  }
+  if (e.pass === "storage") return "Check the folder in the storage policy too, like (storage.foldername(name))[1] = auth.uid()::text, not only the bucket.";
+  if (e.pass === "edge_function") return "Read with the caller's own token (a client made with their Authorization header) instead of the service role key, or check the record's owner first.";
+  if (e.pass === "rls" && e.role === "anonymous") return `Turn on row-level security (alter table ${table ?? "<table>"} enable row level security) and add policies for signed-in owners only.`;
+  if (e.pass === "rls" && /another account's|data back/.test(why)) {
+    return `Compare the owner with the caller in this table's ${e.action.split(" ")[0] === "GET" ? "select" : e.action.split(" ")[0] === "DELETE" ? "delete" : e.action.split(" ")[0] === "POST" ? "insert" : "update"} policy, like using (user_id = (select auth.uid())), unless the role may act on others' rows.`;
+  }
+  return undefined;
+};
+
+const BY_FRAMEWORK: Record<string, Hint> = { fastapi, django, supabase };
 
 export function frameworkHint(framework: string | undefined, e: LockEntry, why: string): string | undefined {
   return framework ? BY_FRAMEWORK[framework]?.(e, why) : undefined;

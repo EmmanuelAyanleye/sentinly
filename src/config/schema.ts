@@ -172,6 +172,12 @@ export const configSchema = z
     denied_when: z.array(deniedRule).default([]),
     extra_fields: z.array(z.string().min(1)).default([]),
     max_pages: z.number().int().min(1).max(100).default(5),
+    // For the Supabase helper: where a user's role lives, like public.profiles.role.
+    // Without it, the helper puts the role in the user's app_metadata.
+    supabase: z
+      .object({ role_column: z.string().regex(/^\w+\.\w+\.\w+$/, "schema.table.column, like public.profiles.role").optional() })
+      .strict()
+      .optional(),
     reset: z.string().min(1).optional(),
   })
   .strict()

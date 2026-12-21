@@ -1,5 +1,5 @@
 // Run Sentinly against both demo apps and check what each section promises.
-// Needs the demos running (FastAPI on 8000, Express on 3000, Django on 8001) and `npm run build`.
+// Needs the demos running (FastAPI on 8000, Express on 3000, Django on 8001, Supabase via supabase start) and `npm run build`.
 // Usage: node e2e/demo-checks.mjs
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -544,6 +544,53 @@ for (const demo of ["fastapi", "express"]) {
   const redActions = new Set(HOLES_D.filter((h) => h[5] === "red").map((h) => h[1]));
   const stray = (lock?.entries ?? []).filter((e) => e.colour === "red" && !redActions.has(e.action));
   check("django", "nothing outside the planted holes is red", lock !== undefined && stray.length === 0, stray.slice(0, 3).map((e) => `${e.action} ${e.role}>${e.target} [${e.pass}]`).join("; "));
+  rmSync(join(demoDir, file), { force: true });
+  rmSync(join(demoDir, "sentinly"), { recursive: true, force: true });
+}
+
+// ---- section 15: the Supabase helper sets up the Supabase demo and catches its holes ----
+{
+  const demoDir = join(here, "..", "demos", "supabase");
+  const file = "sentinly.helper.yml";
+  const cli = (args) => spawnSync(process.execPath, [join(here, "..", "dist", "cli.js"), ...args], { cwd: demoDir, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const parse = (out) => {
+    try {
+      return JSON.parse(out);
+    } catch {
+      return undefined;
+    }
+  };
+  const init = cli(["init", "--yes", "--json", "--file", file, "--can-access-others", "staff,admin"]);
+  const made = init.status === 0 ? parse(init.stdout) : undefined;
+  check("supabase", "the Supabase helper writes sentinly.yml with nothing to fill in", made?.helper === "supabase" && made.blanks.length === 0, `${init.stderr.slice(0, 200)} ${made?.helperSkipped ?? ""}`);
+  const text = existsSync(join(demoDir, file)) ? readFileSync(join(demoDir, file), "utf8") : "";
+  check("supabase", "it reads the local stack: roles, the role column, row-level security", ["framework: supabase", "method: helper", "roles: [customer, staff, admin]", "role_column: public.profiles.role", "Row-level security is off on: invoices"].every((t) => text.includes(t)), text.slice(0, 300));
+  const doctor = cli(["doctor", "--yes", "--json", "--config", file]);
+  const result = parse(doctor.stdout);
+  const failed = (result?.checks ?? []).filter((c) => !c.ok).map((c) => `${c.name}: ${c.detail}`);
+  check("supabase", "the helper's config passes doctor, its users made with the local admin key", doctor.status === 0 && result?.ok && result.checks.some((c) => c.detail?.startsWith("6 of 6 signed in")), failed.join("; ").slice(0, 300));
+  const map = cli(["map", "--yes", "--json", "--force", "--no-open", "--config", file]);
+  const lockFile = join(demoDir, "sentinly", "sentinly.lock");
+  const lock = map.status === 0 && existsSync(lockFile) ? JSON.parse(readFileSync(lockFile, "utf8")) : undefined;
+  const HOLES_S = [
+    ["S1", "PATCH /rest/v1/profiles", "customer", "own", "extra_fields", "red"],
+    ["S2", "GET /rest/v1/bookings", "customer", "other", "rls", "red"],
+    ["S3", "GET /rest/v1/invoices", "anonymous", "other:customer", "rls", "red"],
+    ["S4", "GET /storage/v1/object/receipts/{path}", "customer", "other", "storage", "red"],
+    ["S5", "POST /functions/v1/booking-summary", "customer", "other", "edge_function", "red"],
+    ["customers deleting others' bookings", "DELETE /rest/v1/bookings", "customer", "other", "rls", "green"],
+    ["customers creating bookings for others", "POST /rest/v1/bookings", "customer", "other", "rls", "green"],
+    ["staff reading others' bookings", "GET /rest/v1/bookings", "staff", "other", "rls", "expected"],
+  ];
+  for (const [id, action, role, target, pass, colour] of HOLES_S) {
+    const e = lock?.entries.find((x) => x.action === action && x.role === role && x.target === target && x.pass === pass);
+    check("supabase", `${id} is ${colour}`, e?.colour === colour, e ? `${e.colour}: ${e.why}` : map.stderr.slice(-300) || "no such entry");
+  }
+  const redActions = new Set(["PATCH /rest/v1/profiles", "GET /rest/v1/bookings", "GET /rest/v1/invoices", "PATCH /rest/v1/invoices", "DELETE /rest/v1/invoices", "POST /rest/v1/invoices", "GET /storage/v1/object/receipts/{path}", "POST /functions/v1/booking-summary"]);
+  const stray = (lock?.entries ?? []).filter((e) => e.colour === "red" && !redActions.has(e.action));
+  check("supabase", "nothing outside the planted holes is red", lock !== undefined && stray.length === 0, stray.slice(0, 3).map((e) => `${e.action} ${e.role}>${e.target} [${e.pass}] ${e.why}`).join("; "));
+  const leftovers = parse(map.stdout)?.result?.leftovers ?? parse(map.stdout)?.leftovers;
+  check("supabase", "the run leaves no test users or files behind", Array.isArray(leftovers) && leftovers.length === 0, JSON.stringify(leftovers));
   rmSync(join(demoDir, file), { force: true });
   rmSync(join(demoDir, "sentinly"), { recursive: true, force: true });
 }

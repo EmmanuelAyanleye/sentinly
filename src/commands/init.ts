@@ -8,6 +8,8 @@ import { ensureGitignore } from "../config/confirm.js";
 import { helperConfigText, type HelperSetup } from "../helpers/config-text.js";
 import { djangoSetup } from "../helpers/django.js";
 import { fastapiSetup } from "../helpers/fastapi.js";
+import { supabaseSetup } from "../helpers/supabase-run.js";
+import { isSupabaseProject } from "../helpers/supabase.js";
 import { HelperError } from "../helpers/python.js";
 
 /** Every blank in the written file starts with this, so doctor can find what's left. */
@@ -82,7 +84,7 @@ const read = (path: string) => (existsSync(path) ? readFileSync(path, "utf8") : 
 export function detectFramework(dir: string): Framework {
   const pkg = read(join(dir, "package.json"));
   const py = read(join(dir, "requirements.txt")) + read(join(dir, "pyproject.toml"));
-  if (existsSync(join(dir, "supabase", "config.toml"))) return "supabase";
+  if (isSupabaseProject(dir)) return "supabase";
   if (/\bfastapi\b/i.test(py)) return "fastapi";
   if (/\bdjango\b/i.test(py)) return "django";
   if (/\bflask\b/i.test(py)) return "flask";
@@ -359,6 +361,7 @@ export function frameworkOf(dir: string, setting: string): string {
 /** The framework helpers init can hand over to. */
 const HELPERS: Partial<Record<Framework, (dir: string, a: Answers) => HelperSetup>> = {
   fastapi: (dir, a) => fastapiSetup(dir, { ...(a.url ? { url: a.url } : {}), ...(a.roles ? { roles: a.roles } : {}), ...(a.canAccessOthers ? { canAccessOthers: a.canAccessOthers } : {}) }),
+  supabase: (dir, a) => supabaseSetup(dir, { ...(a.roles ? { roles: a.roles } : {}), ...(a.canAccessOthers ? { canAccessOthers: a.canAccessOthers } : {}) }),
   django: (dir, a) => djangoSetup(dir, { ...(a.url ? { url: a.url } : {}), ...(a.roles ? { roles: a.roles } : {}), ...(a.canAccessOthers ? { canAccessOthers: a.canAccessOthers } : {}) }),
 };
 
@@ -367,7 +370,11 @@ function helperText(dir: string, framework: Framework, a: Answers, log: (line: s
   const helper = HELPERS[framework];
   if (!helper) return {};
   if (a.plans?.length || a.keys?.length) return { skipped: "plan and API key roles aren't handled by the helper yet" };
-  log(`The ${framework} helper loads the app's code with the project's own Python to read its routes. It doesn't start the server or send any request.`);
+  log(
+    framework === "supabase"
+      ? "The supabase helper reads the local stack (supabase status) and its database schema. It only works with a stack on this machine."
+      : `The ${framework} helper loads the app's code with the project's own Python to read its routes. It doesn't start the server or send any request.`,
+  );
   try {
     const setup = helper(dir, a);
     return { text: helperConfigText(setup), setup };

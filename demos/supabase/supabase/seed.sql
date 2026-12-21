@@ -1,0 +1,1 @@
+-- No seed data: Sentinly makes its own test users and records.

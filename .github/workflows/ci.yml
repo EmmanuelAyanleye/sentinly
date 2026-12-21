@@ -67,6 +67,19 @@ jobs:
           cat server.log; exit 1
       - run: python scripts/check_holes.py http://127.0.0.1:8001
 
+  demo-supabase:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: demos/supabase
+    steps:
+      - uses: actions/checkout@v4
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.7.0
+      - run: supabase start
+      - run: node scripts/check-holes.mjs
+
   demo-express:
     runs-on: ubuntu-latest
     defaults:
@@ -108,6 +121,9 @@ jobs:
           cache-dependency-path: |
             demos/fastapi/requirements.txt
             demos/django/requirements.txt
+      - uses: supabase/setup-cli@v1
+        with:
+          version: 3.7.0
       - run: npm ci && npm run build
       - run: pip install -r demos/fastapi/requirements.txt -r demos/django/requirements.txt
       - run: npm ci
@@ -117,6 +133,7 @@ jobs:
           (cd demos/fastapi && python -m app.reset && uvicorn app.main:app --port 8000 > ../../fastapi.log 2>&1 &)
           (cd demos/express && npm run reset && npm start > ../../express.log 2>&1 &)
           (cd demos/django && python manage.py reset_demo && python manage.py runserver 127.0.0.1:8001 --noreload > ../../django.log 2>&1 &)
+          (cd demos/supabase && supabase start > ../../supabase.log 2>&1)
           for url in http://127.0.0.1:8000/health http://127.0.0.1:3000/health http://127.0.0.1:8001/health; do
             for i in $(seq 1 30); do curl -sf "$url" > /dev/null && break; sleep 1; done
             curl -sf "$url" > /dev/null || { cat fastapi.log express.log django.log; exit 1; }
@@ -124,4 +141,4 @@ jobs:
       - run: node e2e/demo-checks.mjs
       - name: Demo app logs
         if: failure()
-        run: cat fastapi.log express.log django.log
+        run: cat fastapi.log express.log django.log supabase.log

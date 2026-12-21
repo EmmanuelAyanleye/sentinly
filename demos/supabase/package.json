@@ -1,0 +1,14 @@
+{
+  "name": "sentinly-demo-supabase",
+  "private": true,
+  "description": "Supabase demo app with planted holes, for the Sentinly Supabase helper",
+  "scripts": {
+    "start": "supabase start",
+    "stop": "supabase stop",
+    "reset": "supabase db reset",
+    "check-holes": "node scripts/check-holes.mjs"
+  },
+  "devDependencies": {
+    "supabase": "3.7.0"
+  }
+}

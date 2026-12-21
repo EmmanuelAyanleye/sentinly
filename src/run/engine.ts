@@ -13,6 +13,8 @@ import { dropLeftJournal, Journal, readLeftJournal, setLeftJournalAside, type Jo
 import { ANONYMOUS, MainPass, RunStopped, type RecordRef, type StopFlag } from "./main-pass.js";
 import { CheckedRun } from "./checks.js";
 import { actionInScope, type Scope } from "../lock/scope.js";
+import { supabaseChecks, type SupabaseCaller } from "../helpers/supabase-checks.js";
+import { prepareSupabase, supabaseActions } from "../helpers/supabase-run.js";
 
 export { ANONYMOUS, type RecordRef, type StopFlag };
 import { signupPassword } from "./keys.js";
@@ -126,7 +128,7 @@ async function cleanUpEarlierRun(loaded: LoadedConfig, http: HttpClient, left: J
   const made = [...(left.accounts ? [`${left.accounts} test accounts`] : []), ...(left.orgs ? [`${left.orgs} test organisations`] : [])];
   if (made.length) out.push(`${made.join(" and ")} from run ${left.runId} (set reset to remove them)`);
   // Accounts a helper made are removed the same way they were made.
-  out.push(...removeHelperAccounts(loaded, left.runId));
+  out.push(...(await removeHelperAccounts(loaded, left.runId)));
   dropLeftJournal(loaded.dir);
   return out;
 }
@@ -148,6 +150,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
 
   // 1. Local only, a test database, the app is up, and a clean start.
   assertLocalAddress(config.app.url);
+  const supabase = prepareSupabase(loaded, http);
   await ensureTestDatabaseConfirmed(loaded.dir, config.app.url, options.confirm ?? {});
   await waitReady(config, http, options.readyTimeoutMs ?? 30_000);
   if (config.reset) {
@@ -158,7 +161,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
 
   // 2. Actions.
   const found = await collectActions(loaded, http);
-  const known = [...found.actions.map((a) => a.key), ...found.skipped.map((a) => a.key)];
+  const known = [...found.actions.map((a) => a.key), ...found.skipped.map((a) => a.key), ...(supabase ? supabaseActions(supabase) : [])];
   const unknownActions = (scope.actions ?? []).filter((a) => !known.some((k) => actionInScope({ actions: [a] }, k)));
   if (unknownActions.length) {
     throw new ScopeError(`No action found matching ${unknownActions.map((a) => `"${a}"`).join(", ")}. sentinly doctor lists the actions it finds`);
@@ -260,15 +263,30 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
     await run.repeatPass();
     // Extra fields go last; each one that sticks on a record is repeated on the spot.
     await run.extraFieldsPass();
+    // Supabase: row-level security, storage and edge functions, which only the helper can reach.
+    if (supabase) {
+      const asCaller = (c: Session | undefined): SupabaseCaller =>
+        c ? { label: c.label, role: c.role, userId: String(c.userId), token: (c.headers.Authorization ?? "").replace(/^Bearer /, ""), index: c.index } : { label: "signed out", role: ANONYMOUS };
+      const checks = await supabaseChecks({
+        ...supabase,
+        callers: run.callers().filter((c) => !c?.keyOf).map(asCaller),
+        owners: sessions.filter((s) => !s.keyOf).map(asCaller),
+        runId,
+        ...(config.can_access_others ? { mayCross: config.can_access_others } : {}),
+        ...(scope.actions?.length ? { onlyActions: new Set(supabaseActions(supabase).filter((a) => actionInScope(scope, a))) } : {}),
+        log,
+      });
+      run.tries.push(...checks);
+    }
     log(`${run.tries.length} tries`);
   } catch (err) {
     if (!(err instanceof RunStopped)) {
       await finishCleanUp(loaded, pass, journal, log).catch(() => []);
-      if (!config.reset) removeHelperAccounts(loaded, runId);
+      if (!config.reset) await removeHelperAccounts(loaded, runId).catch(() => []);
       throw err;
     }
     const left = await finishCleanUp(loaded, pass, journal, log);
-    const all = [...left, ...madeByRun(), ...(config.reset ? [] : removeHelperAccounts(loaded, runId))];
+    const all = [...left, ...madeByRun(), ...(config.reset ? [] : await removeHelperAccounts(loaded, runId))];
     throw new RunError(`Stopped before the end. ${all.length ? `Still in the app: ${all.join("; ")}` : "Everything this run made was removed."}`);
   } finally {
     process.off("SIGINT", onSignal);
@@ -277,7 +295,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
 
   // 7. Clean up.
   leftovers = [...earlier, ...(await finishCleanUp(loaded, pass, journal, log))];
-  if (!config.reset) leftovers.push(...madeByRun(), ...removeHelperAccounts(loaded, runId));
+  if (!config.reset) leftovers.push(...madeByRun(), ...(await removeHelperAccounts(loaded, runId)));
 
   const roleRank = new Map([ANONYMOUS, ...config.roles].map((r, i) => [r, i]));
   const tries = [...pass.tries].sort((a, b) => {
