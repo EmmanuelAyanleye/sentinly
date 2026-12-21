@@ -358,6 +358,68 @@ for (const demo of ["fastapi", "express"]) {
   check(demo, "the report fits a phone", html.includes('name="viewport" content="width=device-width, initial-scale=1"') && html.includes("@media (max-width: 600px)"));
 }
 
+// ---- section 11: check, approve, wrong until fixed, replay ----
+function withConfig(demo, name, edit) {
+  const dir = join(here, demo);
+  writeFileSync(join(dir, name), edit(readFileSync(join(dir, "sentinly.yml"), "utf8")));
+  return name;
+}
+for (const demo of ["fastapi", "express"]) {
+  const { code, json } = sentinly(demo, ["check"]);
+  check(demo, "check on the same code finds no changes and exits 0", code === 0 && json?.changes?.length === 0, `exit ${code}, ${json?.changes?.length} changes`);
+}
+// Scoped to one role, a check on the same code finds no changes either.
+const SCOPED = { fastapi: ["staff", "broken_token"], express: ["anonymous", "customer", "broken_token"] };
+for (const demo of ["fastapi", "express"]) {
+  for (const role of SCOPED[demo]) {
+    const { code, json } = sentinly(demo, ["check", "--role", role]);
+    const changes = (json?.changes ?? []).slice(0, 3).map((c) => `${c.kind} ${c.entry?.action} ${c.entry?.role} ${c.entry?.pass}`);
+    check(demo, `check --role ${role} on the same code finds no changes`, code === 0 && json?.changes?.length === 0, `exit ${code}: ${changes.join("; ")}`);
+  }
+}
+// A role that doesn't exist stops with exit 2 instead of passing with nothing tried.
+{
+  const { code } = sentinly("express", ["check", "--role", "custmer"]);
+  check("express", "check --role with a typo stops with exit 2", code === 2, `exit ${code}`);
+}
+// Every planted red hole's replay reproduces it.
+for (const demo of ["fastapi", "express"]) {
+  const lock = readLockFile(demo);
+  const notReproduced = [];
+  for (const [id, action, role, target, pass, colour] of COLOURS[demo]) {
+    if (colour !== "red") continue;
+    const e = lock.entries.find((x) => x.action === action && x.role === role && x.target === target && x.pass === pass);
+    const { json } = e ? sentinly(demo, ["replay", e.id]) : { json: undefined };
+    if (!json?.reproduced) notReproduced.push(`${id}${json?.now ? ` (now ${json.now.result}, ${json.now.colour})` : ""}`);
+  }
+  check(demo, "every red hole's replay reproduces it", notReproduced.length === 0, notReproduced.join(", "));
+}
+
+{
+  // A planted change: the invoice is declared public, so only its entries change.
+  const planted = withConfig("express", "planted.yml", (y) => y.replace(/^public:/m, "public:\n  - GET /api/bookings/{id}/invoice"));
+  const first = sentinly("express", ["check", "--config", planted]);
+  const actions = new Set((first.json?.changes ?? []).map((c) => c.entry.action));
+  check("express", "a planted change makes check exit 1 and shows exactly that change", first.code === 1 && actions.size === 1 && actions.has("GET /api/bookings/{id}/invoice"), [...actions].join(", "));
+  const approved = sentinly("express", ["approve", "--all", "--config", planted]);
+  check("express", "approve takes every change into the lock", approved.code === 0 && approved.json?.approved?.length === first.json?.changes?.length);
+  const second = sentinly("express", ["check", "--config", planted]);
+  check("express", "after approve, the next check exits 0", second.code === 0, `exit ${second.code}`);
+
+  // An entry marked wrong keeps check at 1 until its result changes, then shows as fixed.
+  const lockPath = lockOf("express");
+  const lock = readLockFile("express");
+  const target = lock.entries.find((e) => e.action === "GET /api/bookings/{id}/summary" && e.role === "customer" && e.target === "other" && e.pass === "main");
+  writeFileSync(lockPath, readFileSync(lockPath, "utf8").split("\n").map((l) => (target && l.includes(`"id":"${target.id}"`) ? l.replace(/"verdict":"\w+","approved":(true|false)/, '"verdict":"wrong","approved":false') : l)).join("\n"));
+  const open = sentinly("express", ["check", "--config", planted]);
+  check("express", "an entry marked wrong keeps check at exit 1", open.code === 1 && (open.json?.open ?? []).some((e) => e.id === target?.id));
+  const fixedCfg = withConfig("express", "fixed.yml", (y) => y.replace(/^public:/m, "public:\n  - GET /api/bookings/{id}/invoice\n  - GET /api/bookings/{id}/summary"));
+  const fixed = sentinly("express", ["check", "--config", fixedCfg]);
+  check("express", "once its result changes, it shows as fixed", (fixed.json?.fixed ?? []).some((f) => f.before.id === target?.id) && !(fixed.json?.open ?? []).some((e) => e.id === target?.id));
+  sentinly("express", ["approve", "--all", "--config", fixedCfg]);
+  check("express", "approving the fix brings check back to 0", sentinly("express", ["check", "--config", fixedCfg]).code === 0);
+  for (const f of [planted, fixedCfg]) rmSync(join(here, "express", f));
+}
 // Without reset, writes Sentinly can't undo are never sent, and what it leaves is listed.
 {
   const dir = join(here, "fastapi");

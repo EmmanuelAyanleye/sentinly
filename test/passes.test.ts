@@ -175,6 +175,8 @@ reset: "true"
     const extra = tries("extra_fields", (t) => t.action === "PATCH /api/me" && t.role === "customer")[0];
     expect(extra?.request.body).toMatchObject({ role: "admin", is_admin: true, verified: true });
     expect(extra?.stuck).toEqual(["role"]);
+    // ...and was put back, so later tries start from the account as it was.
+    expect(app.users.filter((u) => /^sentinly-customer-/.test(u.email)).map((u) => u.role)).toEqual(["customer", "customer"]);
     // Editing a booking with extra fields stuck nothing in this app.
     expect(tries("extra_fields", (t) => t.action === "PUT /api/bookings/{id}/note" && t.role === "customer")[0]?.stuck).toEqual([]);
 

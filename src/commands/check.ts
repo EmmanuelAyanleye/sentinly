@@ -1,0 +1,118 @@
+// `sentinly check`: the same run as map, compared with the lock file. Reports
+// only what changed, plus entries still marked wrong. Never changes the lock.
+import { join } from "node:path";
+import { writeFileSync } from "node:fs";
+import type { ConfirmOptions } from "../config/confirm.js";
+import { STATE_DIR } from "../config/confirm.js";
+import { loadConfig, type LoadedConfig } from "../config/load.js";
+import { HttpClient, type FetchLike } from "../http.js";
+import { buildEntries, type LockEntry } from "../lock/entries.js";
+import { carryVerdicts, diffLocks, formatLock, lockPath, makeLock, readLock, type Lock } from "../lock/file.js";
+import { contextFromLock, inScope, mergeScoped, type Scope } from "../lock/scope.js";
+import { sentence } from "../report/hints.js";
+import { writeReport } from "../report/write.js";
+import { runMainPass, type RunResult } from "../run/engine.js";
+import { ensureGitignore } from "../run/store.js";
+import { saveRun } from "../run/store.js";
+
+export class CheckError extends Error {}
+
+/** Where check leaves the map it found, for approve. In runs/, so never committed. */
+export const PROPOSED_FILE = join("runs", "proposed.lock");
+
+export interface RunOptionsBase {
+  configPath?: string;
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  fetchImpl?: FetchLike;
+  confirm?: ConfirmOptions;
+  log?: (line: string) => void;
+  scope?: Scope;
+}
+
+export interface Change {
+  kind: "added" | "removed" | "changed";
+  /** The entry as it is now (or as it was, when removed). */
+  entry: LockEntry;
+  before?: LockEntry;
+}
+
+export interface CheckOutcome {
+  changes: Change[];
+  /** Entries marked wrong whose result hasn't changed. */
+  open: LockEntry[];
+  /** Entries marked wrong whose result changed: ready to approve. */
+  fixed: Array<{ before: LockEntry; after?: LockEntry }>;
+  exit: 0 | 1;
+  saved: string;
+  report: string;
+  result: RunResult;
+}
+
+/** Run the app and build its entries, saving the raw results. Shared by map, check and replay. */
+export async function runAndBuild(loaded: LoadedConfig, options: RunOptionsBase & { keepAnswers?: boolean; save?: boolean; old?: Lock }) {
+  const http = new HttpClient(options.fetchImpl);
+  const result = await runMainPass(loaded, http, {
+    confirm: options.confirm ?? {},
+    ...(options.log ? { log: options.log } : {}),
+    ...(options.scope ? { scope: options.scope } : {}),
+    ...(options.keepAnswers ? { keepAnswers: true } : {}),
+    ...(options.old ? { corsMarked: options.old.entries.filter((e) => e.pass === "main" && e.notes?.includes("cors_any_origin")).map((e) => `${e.action}\n${e.role}\n${e.target}`) } : {}),
+  });
+  const saved = options.save === false ? "" : saveRun(loaded.dir, result);
+  return { result, saved, entries: buildEntries(result.tries, loaded.config, contextFromLock(options.old?.entries, options.scope)) };
+}
+
+export async function runCheck(options: RunOptionsBase = {}): Promise<CheckOutcome> {
+  const loaded = loadConfig(options.configPath, options.cwd, options.env);
+  const lock = readLock(lockPath(loaded.dir));
+  if (!lock) throw new CheckError("There's no sentinly/sentinly.lock yet. Run sentinly map first, then review and commit it.");
+  const scope = options.scope ?? {};
+  const { result, saved, entries } = await runAndBuild(loaded, { ...options, old: lock });
+
+  const proposed: Lock = makeLock(loaded.config, carryVerdicts(mergeScoped(lock.entries, entries, scope, loaded.config), lock));
+  ensureGitignore(loaded.dir);
+  writeFileSync(join(loaded.dir, STATE_DIR, PROPOSED_FILE), formatLock(proposed));
+  const report = writeReport(loaded.dir, { run: result, lock: proposed });
+
+  const before = { ...lock, entries: lock.entries.filter((e) => inScope(scope, e)) };
+  const after = { ...proposed, entries: proposed.entries.filter((e) => inScope(scope, e)) };
+  const diff = diffLocks(before, after);
+  const changes: Change[] = [
+    ...diff.added.map((entry) => ({ kind: "added" as const, entry })),
+    ...diff.changed.map((c) => ({ kind: "changed" as const, entry: c.after, before: c.before })),
+    ...diff.removed.map((entry) => ({ kind: "removed" as const, entry })),
+  ];
+  const now = new Map(after.entries.map((e) => [e.id, e]));
+  const open: LockEntry[] = [];
+  const fixed: CheckOutcome["fixed"] = [];
+  for (const e of before.entries.filter((x) => x.verdict === "wrong")) {
+    const n = now.get(e.id);
+    if (n && n.result === e.result && n.colour === e.colour) open.push(e);
+    else fixed.push({ before: e, ...(n ? { after: n } : {}) });
+  }
+  return { changes, open, fixed, exit: changes.length || open.length ? 1 : 0, saved, report, result };
+}
+
+const mark = { added: "+", removed: "-", changed: "~" } as const;
+
+export function formatCheck(o: CheckOutcome): string {
+  const lines: string[] = [];
+  if (o.changes.length === 0) lines.push("No changes since your last approval.");
+  else lines.push(`${o.changes.length} change${o.changes.length === 1 ? "" : "s"} since your last approval:`);
+  for (const c of o.changes) {
+    const what = c.kind === "changed" ? `${c.before!.colour} → ${c.entry.colour}` : c.entry.colour;
+    lines.push(`  ${mark[c.kind]} ${c.entry.id}  ${what.padEnd(16)} ${sentence(c.entry)}`);
+  }
+  if (o.fixed.length) {
+    lines.push("", "Fixed (marked wrong before, different now). Approve the new result:");
+    for (const f of o.fixed) lines.push(`  ✓ ${f.before.id}  ${sentence(f.before)}`);
+  }
+  if (o.open.length) {
+    lines.push("", `Still marked wrong (${o.open.length}):`);
+    for (const e of o.open) lines.push(`  ✗ ${e.id}  ${sentence(e)}`);
+  }
+  if (o.changes.length) lines.push("", "Approve what's right with: sentinly approve <ids> (or --all). Replay one with: sentinly replay <id>");
+  lines.push(`Report: ${o.report}`);
+  return lines.join("\n");
+}

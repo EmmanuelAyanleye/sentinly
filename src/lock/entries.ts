@@ -130,7 +130,15 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
 }
 
 /** Turn a run's tries into sorted lock entries, all unreviewed. */
-export function buildEntries(tries: Try[], config: Config): LockEntry[] {
+/**
+ * What a run can't see for itself when it ran only part of the app: from the lock's
+ * entries outside the scope. Signed out's results decide whether a broken token proves anything.
+ */
+export interface EntryContext {
+  openSignedOut?: Iterable<string>;
+}
+
+export function buildEntries(tries: Try[], config: Config, context: EntryContext = {}): LockEntry[] {
   const groups = new Map<string, Try[]>();
   for (const t of tries) {
     const key = `${t.action}\n${t.role}\n${t.target}\n${passOf(t)}`;
@@ -138,7 +146,10 @@ export function buildEntries(tries: Try[], config: Config): LockEntry[] {
     list.push(t);
     groups.set(key, list);
   }
-  const openSignedOut = new Set(tries.filter((t) => t.pass === "main" && t.role === "anonymous" && t.result === "allowed").map((t) => t.action));
+  const openSignedOut = new Set([
+    ...tries.filter((t) => t.pass === "main" && t.role === "anonymous" && t.result === "allowed").map((t) => t.action),
+    ...(context.openSignedOut ?? []),
+  ]);
   const entries: LockEntry[] = [];
   for (const list of groups.values()) {
     const worst = SEVERITY.find((r) => list.some((t) => t.result === r)) ?? list[0]!.result;
@@ -161,8 +172,13 @@ export function buildEntries(tries: Try[], config: Config): LockEntry[] {
     const { colour, why } = colourOf(base, { config, openSignedOut });
     entries.push({ id: entryId(base.action, base.role, base.target, base.pass), ...base, colour, why, verdict: "unreviewed", approved: false });
   }
+  return sortEntries(uniqueIds(entries), config);
+}
+
+/** The lock's one order: by action (path, then method), role, target, pass. */
+export function sortEntries(entries: LockEntry[], config: Config): LockEntry[] {
   const roleRank = new Map(["anonymous", ...config.roles, "broken_token"].map((r, i) => [r, i]));
-  return uniqueIds(entries).sort((a, b) => {
+  return [...entries].sort((a, b) => {
     const [am, ap] = [splitAction(a.action).method, splitAction(a.action).path];
     const [bm, bp] = [splitAction(b.action).method, splitAction(b.action).path];
     return (

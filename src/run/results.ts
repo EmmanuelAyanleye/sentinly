@@ -54,6 +54,8 @@ export interface Try {
   flaky?: boolean;
   /** Why it was skipped. */
   reason?: string;
+  /** The start of the answer, kept only for replay. */
+  answer?: string;
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);

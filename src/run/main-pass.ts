@@ -125,6 +125,12 @@ export class MainPass {
 
   /** Callers: signed out, then the first account of every role. */
   callers(): Caller[] {
+    const only = this.onlyRoles;
+    return this.allCallers().filter((c) => !only || only.has(c ? c.role : ANONYMOUS));
+  }
+
+  /** Every caller, whatever --role says: signed out, then the first account of every role. */
+  allCallers(): Caller[] {
     const out: Caller[] = [undefined];
     for (const role of this.config.roles) {
       const first = this.accounts.find((a) => a.role === role && a.tenant === 1);
@@ -132,6 +138,20 @@ export class MainPass {
     }
     return out;
   }
+
+  /** With --role: the roles that send requests. Every account is still made, as a target. */
+  onlyRoles?: Set<string>;
+  /**
+   * With --action: the actions that are tried. Every action stays known, so records
+   * and accounts can still be read back and deleted with the app's own actions.
+   */
+  onlyActions?: Set<string>;
+
+  protected tryable(action: FoundAction): boolean {
+    return !this.onlyActions || this.onlyActions.has(action.key);
+  }
+  /** For replay: keep the start of each answer on its try. */
+  keepAnswers = false;
 
   /** The account whose records an account works on: itself, or the owner of its API key. */
   protected recordOwner(account: TestAccount): TestAccount {
@@ -293,6 +313,7 @@ export class MainPass {
       if (isChatty(answer.status, answer.text)) notes.push("chatty_error");
       if (caller && !action.public && isCacheable(answer) && !isLoginAnswer(answer)) notes.push("cacheable");
       if (notes.length) entry.notes = notes;
+      if (this.keepAnswers) entry.answer = answer.text.slice(0, 4000);
       this.learn(caller, action, answer);
       this.collectLinks(answer, targetOwner ?? (caller ? this.recordOwner(caller).label : undefined));
     }
@@ -653,7 +674,7 @@ export class MainPass {
       const ours = new Set(this.records.filter((r) => r.resource === resource).map((r) => String(r.id)));
       const strangers = [...ids.keys()].filter((id) => !ours.has(id)).slice(0, SEEN_LIMIT);
       if (strangers.length === 0) continue;
-      const reads = this.actions.filter((a) => a.kind === "record" && a.resource === resource && a.method === "GET" && !a.parentParams?.length);
+      const reads = this.actions.filter((a) => this.tryable(a) && a.kind === "record" && a.resource === resource && a.method === "GET" && !a.parentParams?.length);
       for (const action of reads) {
         for (const caller of this.callers()) {
           for (const id of strangers) {
