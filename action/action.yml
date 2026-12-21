@@ -1,0 +1,87 @@
+name: Sentinly check
+description: Check who can see and do what in your app against sentinly.lock, comment the changes on the pull request, and fail on any.
+author: Sentinly
+branding:
+  icon: shield
+  color: blue
+
+inputs:
+  url:
+    description: Where your workflow started the app, like http://localhost:8000. Must be local.
+    required: true
+  config:
+    description: The config file, relative to working-directory.
+    default: sentinly.yml
+  working-directory:
+    description: The folder sentinly.yml and the sentinly/ folder are in.
+    default: .
+  version:
+    description: The Sentinly version to run from npm.
+    default: latest
+  command:
+    description: How to run Sentinly instead of npx sentinly@<version>, like "node dist/cli.js" to test a build.
+    default: ""
+  comment:
+    description: Comment the changes on the pull request ("true" or "false").
+    default: "true"
+  github-token:
+    description: The token for the comment. Needs pull-requests write permission.
+    default: ${{ github.token }}
+
+outputs:
+  exit-code:
+    description: 0 for no changes, 1 for changes, 2 when Sentinly couldn't run.
+    value: ${{ steps.check.outputs.exit-code }}
+  changes:
+    description: How many entries changed.
+    value: ${{ steps.check.outputs.changes }}
+
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-node@v4
+      with:
+        node-version: 22
+
+    - id: check
+      shell: bash
+      working-directory: ${{ inputs.working-directory }}
+      env:
+        SENTINLY_URL: ${{ inputs.url }}
+        SENTINLY_CONFIG: ${{ inputs.config }}
+        SENTINLY_VERSION: ${{ inputs.version }}
+        SENTINLY_COMMAND: ${{ inputs.command }}
+      run: |
+        set +e
+        out="$RUNNER_TEMP/sentinly-check.json"
+        if [ -n "$SENTINLY_COMMAND" ]; then
+          $SENTINLY_COMMAND check --json --yes --config "$SENTINLY_CONFIG" > "$out"
+        else
+          npx --yes "sentinly@$SENTINLY_VERSION" check --json --yes --config "$SENTINLY_CONFIG" > "$out"
+        fi
+        code=$?
+        echo "exit-code=$code" >> "$GITHUB_OUTPUT"
+        echo "changes=$(node -e 'try{const r=require(process.argv[1]);console.log((r.changes||[]).length)}catch{console.log(0)}' "$out")" >> "$GITHUB_OUTPUT"
+        echo "json=$out" >> "$GITHUB_OUTPUT"
+
+    - name: Comment on the pull request
+      if: always() && inputs.comment == 'true' && (github.event_name == 'pull_request' || github.event_name == 'pull_request_target')
+      shell: bash
+      env:
+        GITHUB_TOKEN: ${{ inputs.github-token }}
+        SENTINLY_JSON: ${{ steps.check.outputs.json }}
+        SENTINLY_EXIT: ${{ steps.check.outputs.exit-code }}
+      run: node "$GITHUB_ACTION_PATH/comment.mjs"
+
+    - name: Fail on changes
+      if: steps.check.outputs.exit-code != '0'
+      shell: bash
+      env:
+        SENTINLY_EXIT: ${{ steps.check.outputs.exit-code }}
+      run: |
+        if [ "$SENTINLY_EXIT" = "1" ]; then
+          echo "::error title=Sentinly::Who can do what changed. See the pull request comment, then approve what's expected with sentinly approve and commit sentinly.lock."
+        else
+          echo "::error title=Sentinly::Sentinly couldn't run (exit $SENTINLY_EXIT). See the check step's output."
+        fi
+        exit 1

@@ -5,6 +5,7 @@ import { formatActions, formatDoctor, runDoctor } from "./commands/doctor.js";
 import { formatApprove, runApprove } from "./commands/approve.js";
 import { askInit, formatInit, InitCancelled, runInit, type Answers } from "./commands/init-cli.js";
 import { formatCheck, runCheck } from "./commands/check.js";
+import { sentence } from "./report/hints.js";
 import { formatMap, runMap } from "./commands/map.js";
 import { formatReplay, runReplay } from "./commands/replay.js";
 import { startReview } from "./commands/review.js";
@@ -59,6 +60,7 @@ program
   .command("doctor")
   .description("Check the config: address is local, app is reachable, action sources can be read, every account can sign in")
   .option("--config <path>", "config file", "sentinly.yml")
+  .option("--url <address>", "the app's address this time, instead of app.url (must still be local)")
   .option("--json", "print JSON for CI or an AI coding tool")
   .option("--yes", "confirm the app runs against a test database without asking")
   .option("--actions", "also list every action found and what it was matched to")
@@ -80,6 +82,7 @@ program
   .command("map")
   .description("Sign in as every account, try every action, and write the lock file (or sentinly.lock.new if one exists)")
   .option("--config <path>", "config file", "sentinly.yml")
+  .option("--url <address>", "the app's address this time, instead of app.url (must still be local)")
   .option("--json", "print JSON for CI or an AI coding tool")
   .option("--yes", "confirm the app runs against a test database without asking")
   .option("--force", "overwrite sentinly.lock even when it exists")
@@ -109,6 +112,7 @@ program
   .command("check")
   .description("Run again and report only what changed since the lock file, plus entries still marked wrong. Never changes the lock")
   .option("--config <path>", "config file", "sentinly.yml")
+  .option("--url <address>", "the app's address this time, instead of app.url (must still be local)")
   .option("--json", "print JSON for CI or an AI coding tool")
   .option("--yes", "confirm the app runs against a test database without asking")
   .option("--role <roles...>", "only send requests as these roles (anonymous for signed out)")
@@ -121,7 +125,13 @@ program
       log: opts.json ? undefined : (line) => console.error(redact(line)),
     });
     const { result: _run, ...rest } = outcome;
-    console.log(redact(opts.json ? JSON.stringify(rest, null, 2) : formatCheck(outcome)));
+    // Each change and open entry with its plain sentence, for a pull request comment or an AI tool.
+    const json = {
+      ...rest,
+      changes: rest.changes.map((c) => ({ ...c, sentence: sentence(c.entry) })),
+      open: rest.open.map((e) => ({ ...e, sentence: sentence(e) })),
+    };
+    console.log(redact(opts.json ? JSON.stringify(json, null, 2) : formatCheck(outcome)));
     process.exitCode = outcome.exit;
   });
 
@@ -131,6 +141,7 @@ program
   .argument("[ids...]", "entry ids to approve")
   .option("--all", "approve every change from the last check")
   .option("--config <path>", "config file", "sentinly.yml")
+  .option("--url <address>", "the app's address this time, instead of app.url (must still be local)")
   .option("--json", "print JSON")
   .option("--yes", "accepted so scripts can pass it to every command; approve asks nothing")
   .action((ids: string[], opts: { all?: boolean; config: string; json?: boolean }) => {
@@ -143,6 +154,7 @@ program
   .command("review")
   .description("Open a page on this machine to mark each entry expected or wrong; marks save straight into the lock file")
   .option("--config <path>", "config file", "sentinly.yml")
+  .option("--url <address>", "the app's address this time, instead of app.url (must still be local)")
   .option("--port <port>", "port on 127.0.0.1 (default: any free one)")
   .option("--no-open", "don't open the page in the browser")
   .option("--json", "print the address as JSON")
@@ -160,6 +172,7 @@ program
   .description("Send the request behind one entry again and show the answer, with a curl command")
   .argument("<id>", "entry id, from check, the report or the lock file")
   .option("--config <path>", "config file", "sentinly.yml")
+  .option("--url <address>", "the app's address this time, instead of app.url (must still be local)")
   .option("--json", "print JSON")
   .option("--yes", "confirm the app runs against a test database without asking")
   .action(async (id: string, opts: { config: string; json?: boolean; yes?: boolean }) => {
@@ -177,6 +190,12 @@ function scopeOf(opts: ScopeOpts): Scope {
   const roles = (opts.role ?? []).flatMap((r) => r.split(",")).map((r) => r.trim()).filter(Boolean);
   return { ...(roles.length ? { roles } : {}), ...(opts.action?.length ? { actions: opts.action } : {}) };
 }
+
+// --url on any command: the config's app.url is replaced for this run (see loadConfig).
+program.hook("preAction", (_program, command) => {
+  const url = command.opts<{ url?: string }>().url;
+  if (url) process.env.SENTINLY_URL = url;
+});
 
 program.parseAsync().catch((err: unknown) => {
   const message = redact(String((err as Error).message ?? err));

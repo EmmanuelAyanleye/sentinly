@@ -1,0 +1,5 @@
+# Made by Sentinly. The lock file is committed; these are not.
+report.html
+runs/
+state.json
+sentinly.lock.new
