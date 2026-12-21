@@ -31,16 +31,14 @@ const newUnique = (): string => randomBytes(4).toString("hex");
  * one everywhere within it). A repeat sends this, since an app refuses a unique field twice.
  */
 export function withFreshUnique<T>(value: T): T {
+  // Only the values issued before this call: a new one swapped in must never be swapped again.
+  const before = [...issued];
   const fresh = new Map<string, string>();
   const swap = (text: string): string => {
     let out = text;
-    for (const old of issued) {
+    for (const old of before) {
       if (!out.includes(old)) continue;
-      if (!fresh.has(old)) {
-        const next = newUnique();
-        fresh.set(old, next);
-        issued.add(next);
-      }
+      if (!fresh.has(old)) fresh.set(old, newUnique());
       out = out.replaceAll(old, fresh.get(old)!);
     }
     return out;
@@ -51,7 +49,10 @@ export function withFreshUnique<T>(value: T): T {
     if (v !== null && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
     return v;
   };
-  return walk(value) as T;
+  const out = walk(value) as T;
+  // So a later repeat can swap these in turn.
+  for (const next of fresh.values()) issued.add(next);
+  return out;
 }
 
 function fill(value: unknown, vars: Vars): unknown {
