@@ -1,0 +1,117 @@
+# sentinly.yml
+
+`sentinly init` writes this file, and a framework helper fills all of it in. This page lists every key, for checking the guesses and filling the blanks. `sentinly doctor` checks the result.
+
+Values in `${NAME}` come from environment variables, so passwords don't sit in the file. `{email}`, `{password}`, `{role}`, `{user_id}`, `{org_id}` and `{marker}` are filled in by Sentinly.
+
+Actions are written `METHOD /path`, like `PATCH /api/bookings/{id}`. Any spelling of a placeholder matches (`{id}`, `{booking_id}`).
+
+```yaml
+version: 1
+app:
+  url: http://localhost:8000
+  ready: /health
+framework: auto
+actions:
+  openapi: /openapi.json
+resources:
+  bookings:
+    create: POST /api/bookings
+    body: { date: "2027-01-10", seats: 2, note: "{marker}" }
+    routes: [GET /api/bookings/{id}, PATCH /api/bookings/{id}, DELETE /api/bookings/{id}]
+auth:
+  type: token
+  login: POST /api/login
+  body: { email: "{email}", password: "{password}" }
+accounts:
+  method: signup
+  signup: POST /api/signup
+  signup_body: { email: "{email}", password: "{password}" }
+  set_role: PATCH /api/admin/users/{user_id}
+  set_role_body: { role: "{role}" }
+  admin: { email: "${SENTINLY_ADMIN_EMAIL}", password: "${SENTINLY_ADMIN_PASSWORD}" }
+roles: [customer, staff, admin]
+can_access_others: [staff, admin]
+reset: python manage.py flush --no-input
+```
+
+## The app
+
+| Key | Default | What it is |
+|---|---|---|
+| `version` | | Always `1` |
+| `app.url` | | Where the app runs. Must be `localhost`, `127.0.0.1` or `::1`. `--url` replaces it for one run |
+| `app.ready` | | A path that answers 2xx once the app is up. Waited for before a run |
+| `framework` | `auto` | `auto`, `fastapi`, `django`, `supabase` or `none`. Picks the helper and the fix hints' terms |
+| `reset` | | A command that resets the test database, run before and after each run. Strongly recommended: without it, Sentinly only sends writes it can undo |
+
+## Where actions come from
+
+| Key | Default | What it is |
+|---|---|---|
+| `actions.openapi` | | An OpenAPI description: a path on the app, or a file |
+| `actions.har` | | A browser recording (`.har`) of someone using the app. Ids in its paths become `{id}`, and its bodies are used for edits |
+| `actions.extra` | `[]` | More actions, typed by hand |
+| `actions.ignore` | `[]` | Actions never to try, like `POST /api/logout` |
+
+## Records
+
+`resources` names each kind of record users own, and how one is made. Each test account makes its own, with a unique marker in a text field, so another account's data is recognised when it comes back.
+
+| Key | Default | What it is |
+|---|---|---|
+| `create` | | The action that makes one |
+| `body` | `{}` | Its body. Put `"{marker}"` in a text field |
+| `id_field` | `id` | Where the new record's id is in the answer |
+| `routes` | `[]` | Every action on one record. Matched by path when left out |
+| `update_body` | | The body for edits. Built from the OpenAPI schema when left out; required without one |
+| `destructive` | `[]` | Actions beyond DELETE that use a record up, like a cancel. Each try gets a fresh copy |
+| `parent` | | The resource this one belongs to, like comments to a post |
+
+## Signing in
+
+| `auth.type` | Keys | What it is |
+|---|---|---|
+| `token` | `login`, `body`, `token_field` (`access_token`), `header` (`Authorization`), `scheme` (`Bearer`), `encoding` (`json` or `form`) | Log in, then send the token from the answer |
+| `cookie` | `login`, `body`, `encoding` | Log in, then send the cookies it set |
+| `header` | `header`, `scheme` | Each account's `token` is sent as is |
+
+## Test accounts
+
+Two accounts per role, plus one per role in a second organisation when `tenants` is set.
+
+| `accounts.method` | Keys | What it does |
+|---|---|---|
+| `signup` | `signup`, `signup_body`, `user_id_field` (`id`), `signup_role`, `set_role`, `set_role_body`, `role_bodies`, `admin` | Signs each account up through the app, then the test super admin (`admin`) gives it its role. `role_bodies` holds per-role bodies for roles that are really plans, like `pro_customer: { role: customer, plan: pro }` |
+| `seed` | `command`, `accounts` | Runs your command, then signs in as the accounts it lists |
+| `manual` | `accounts` | Signs in as the accounts it lists: per role, `email` and `password` (or `token`), and `tenant` (1 or 2) |
+| `helper` | | The Django or Supabase helper makes them straight in the local test database, and removes them after |
+
+## Roles and what's allowed
+
+| Key | Default | What it is |
+|---|---|---|
+| `roles` | | Every kind of user. Signed out (`anonymous`) is always added |
+| `can_access_others` | | Roles allowed to act on other accounts' records, like staff. Their tries are "expected", not red. Left out, every such try is "needs review" |
+| `tenants` | | For apps where users belong to organisations: `create` (the action that makes one), `body`, `id_field`, and `field`, the signup field that ties a user to one |
+| `can_access_other_tenants` | `[]` | Roles allowed across organisations, like a platform admin |
+| `only` | `{}` | Actions only some roles may use, like `GET /api/admin/stats: [admin]`. Any other role that gets through is red |
+| `public` | `[]` | Actions anyone may use on purpose. Shown as expected |
+| `api_keys` | `{}` | Roles that sign in with a key: `of` (the role that owns it), `create` and `body` (how one is made), `key_field` (`key`), `header` (`X-API-Key`), `scheme` |
+| `denied_when` | `[]` | The app's own signs that a request was refused, like `{ status: 200, body_contains: '"success":false' }` |
+| `extra_fields` | `[]` | More field names for the extra fields check, added to the built-in list (`role`, `is_admin`, `owner_id`, `user_id`, `org_id`, `verified`, `plan`) |
+| `max_pages` | `5` | How many pages of a list to follow |
+| `supabase.role_column` | | Supabase: where a user's role lives, like `public.profiles.role`. Left out, it goes in the user's `app_metadata` |
+
+## Files Sentinly writes
+
+| File | Commit it? | What it is |
+|---|---|---|
+| `sentinly.yml` | Yes | This file |
+| `sentinly/sentinly.lock` | Yes | The approved map: one entry per line, sorted |
+| `sentinly/sentinly.lock.new` | No | A new map when a lock already exists (`map --force` overwrites the lock) |
+| `sentinly/report.html` | No | The report |
+| `sentinly/runs/` | No | Each run's raw results |
+| `sentinly/state.json` | No | Your test-database confirmation and the project key |
+
+`sentinly/.gitignore` keeps the ones not to commit out of git.

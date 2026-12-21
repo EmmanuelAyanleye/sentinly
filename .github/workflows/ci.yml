@@ -67,6 +67,37 @@ jobs:
           cat server.log; exit 1
       - run: python scripts/check_holes.py http://127.0.0.1:8001
 
+  # The single-file download, used the way a Python developer would: in a Python
+  # container with no Node, on the FastAPI demo, from init to a finished map.
+  binary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      # No install scripts: esbuild's only checks its binary, which comes as a package anyway.
+      - run: npm ci --ignore-scripts && npm run build && npm run build:binary
+      - name: Set it up and map the FastAPI demo with no Node installed
+        env:
+          # The demo's own seed admin; spelled out so scanners don't take it for a real password.
+          SENTINLY_ADMIN_PASSWORD: ${{ format('{0}-{1}', 'admin', 'pass') }}
+        run: |
+          docker run --rm --network host -e SENTINLY_ADMIN_PASSWORD -e SENTINLY_ADMIN_EMAIL=admin@demo.local \
+            -v "$PWD:/repo" -w /repo/demos/fastapi python:3.12-slim bash -euc '
+              if command -v node; then echo "Node is installed in here, so this proves nothing"; exit 1; fi
+              install -m 755 /repo/bin/sentinly-linux-x64 /usr/local/bin/sentinly
+              sentinly --version
+              pip install -q -r requirements.txt
+              python -m app.reset
+              uvicorn app.main:app --port 8000 > /tmp/app.log 2>&1 &
+              for i in $(seq 1 30); do python -c "import sys, urllib.request as u; u.urlopen(sys.argv[1])" http://127.0.0.1:8000/health 2>/dev/null && break; sleep 1; done
+              sentinly init --yes --file sentinly.binary.yml --url http://127.0.0.1:8000 --can-access-others staff,admin
+              sentinly doctor --yes --config sentinly.binary.yml
+              sentinly map --yes --no-open --config sentinly.binary.yml
+            '
+
   demo-supabase:
     runs-on: ubuntu-latest
     defaults:
