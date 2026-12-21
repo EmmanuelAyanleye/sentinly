@@ -1,7 +1,7 @@
 // A whole run: check it's safe, make accounts, run every pass, clean up.
 import { collectActions } from "../actions/collect.js";
 import { compareActions } from "../actions/types.js";
-import { listedAccounts, newRunId, prepareAccounts, runCommand, signInAll, type Session, type TestAccount } from "../auth/accounts.js";
+import { listedAccounts, newRunId, prepareAccounts, removeHelperAccounts, runCommand, signInAll, type Session, type TestAccount } from "../auth/accounts.js";
 import type { Credentials } from "../auth/signin.js";
 import { ensureTestDatabaseConfirmed, type ConfirmOptions } from "../config/confirm.js";
 import type { LoadedConfig } from "../config/load.js";
@@ -100,7 +100,7 @@ async function cleanUpEarlierRun(loaded: LoadedConfig, http: HttpClient, left: J
   log(`Cleaning up after an earlier run that didn't finish (${left.runId}): ${left.records.length} records`);
   const listed = new Map(listedAccounts(config).map((a) => [a.label, a]));
   const loginFor = (owner: { label: string; email?: string }): Credentials | undefined => {
-    if (config.accounts.method === "signup") {
+    if (config.accounts.method === "signup" || config.accounts.method === "helper") {
       return owner.email ? { email: owner.email, password: signupPassword(loaded.dir, left.runId, owner.email) } : undefined;
     }
     return listed.get(owner.label);
@@ -125,6 +125,8 @@ async function cleanUpEarlierRun(loaded: LoadedConfig, http: HttpClient, left: J
   }
   const made = [...(left.accounts ? [`${left.accounts} test accounts`] : []), ...(left.orgs ? [`${left.orgs} test organisations`] : [])];
   if (made.length) out.push(`${made.join(" and ")} from run ${left.runId} (set reset to remove them)`);
+  // Accounts a helper made are removed the same way they were made.
+  out.push(...removeHelperAccounts(loaded, left.runId));
   dropLeftJournal(loaded.dir);
   return out;
 }
@@ -262,10 +264,11 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
   } catch (err) {
     if (!(err instanceof RunStopped)) {
       await finishCleanUp(loaded, pass, journal, log).catch(() => []);
+      if (!config.reset) removeHelperAccounts(loaded, runId);
       throw err;
     }
     const left = await finishCleanUp(loaded, pass, journal, log);
-    const all = [...left, ...madeByRun()];
+    const all = [...left, ...madeByRun(), ...(config.reset ? [] : removeHelperAccounts(loaded, runId))];
     throw new RunError(`Stopped before the end. ${all.length ? `Still in the app: ${all.join("; ")}` : "Everything this run made was removed."}`);
   } finally {
     process.off("SIGINT", onSignal);
@@ -274,7 +277,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
 
   // 7. Clean up.
   leftovers = [...earlier, ...(await finishCleanUp(loaded, pass, journal, log))];
-  if (!config.reset) leftovers.push(...madeByRun());
+  if (!config.reset) leftovers.push(...madeByRun(), ...removeHelperAccounts(loaded, runId));
 
   const roleRank = new Map([ANONYMOUS, ...config.roles].map((r, i) => [r, i]));
   const tries = [...pass.tries].sort((a, b) => {

@@ -2,7 +2,7 @@
 import { collectActions, type ActionMap } from "../actions/collect.js";
 import { HarError } from "../actions/har.js";
 import { OpenApiError } from "../actions/openapi.js";
-import { AccountsError, accountsWrite, prepareAccounts, runCommand, signInAll } from "../auth/accounts.js";
+import { AccountsError, accountsWrite, newRunId, prepareAccounts, removeHelperAccounts, runCommand, signInAll } from "../auth/accounts.js";
 import { existsSync, readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { ensureTestDatabaseConfirmed, NotConfirmedError, type ConfirmOptions } from "../config/confirm.js";
@@ -141,10 +141,11 @@ async function checkAccounts(loaded: LoadedConfig, http: HttpClient, confirm: Co
 
   const checks: Check[] = [];
   let made: { accounts: number; orgs: number } | undefined;
+  const runId = newRunId();
   try {
     let accounts;
     try {
-      accounts = await prepareAccounts(loaded, http);
+      accounts = await prepareAccounts(loaded, http, runId);
     } catch (err) {
       if (!(err instanceof AccountsError)) throw err;
       checks.push({ name: "Test accounts are ready", ok: false, detail: err.message, fix: `Check the accounts section (method: ${method})` });
@@ -172,13 +173,20 @@ async function checkAccounts(loaded: LoadedConfig, http: HttpClient, confirm: Co
     );
     return checks;
   } finally {
-    if (accountsWrite(config)) checks.push(await cleanUpAfterCheck(loaded, made));
+    if (accountsWrite(config)) checks.push(await cleanUpAfterCheck(loaded, made, runId));
   }
 }
 
 /** doctor's account check writes to the app: undo it with reset, or say what was left. */
-async function cleanUpAfterCheck(loaded: LoadedConfig, made: { accounts: number; orgs: number } | undefined): Promise<Check> {
+async function cleanUpAfterCheck(loaded: LoadedConfig, made: { accounts: number; orgs: number } | undefined, runId: string): Promise<Check> {
   const { config } = loaded;
+  // Accounts a helper made straight in the database go the same way, whether or not there's a reset.
+  if (config.accounts.method === "helper" && !config.reset) {
+    const left = removeHelperAccounts(loaded, runId);
+    return left.length
+      ? { name: "Test accounts removed", ok: false, detail: left.join("; "), fix: "Remove them by hand, or set reset" }
+      : { name: "Test accounts removed", ok: true, detail: "the helper removed them" };
+  }
   if (config.reset) {
     try {
       await runCommand(config.reset, loaded.dir);

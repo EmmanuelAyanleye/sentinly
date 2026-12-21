@@ -46,6 +46,27 @@ jobs:
           cat uvicorn.log; exit 1
       - run: python scripts/check_holes.py http://127.0.0.1:8000
 
+  demo-django:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: demos/django
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: demos/django/requirements.txt
+      - run: pip install -r requirements.txt
+      - run: python manage.py reset_demo
+      - name: Start the demo app
+        run: |
+          python manage.py runserver 127.0.0.1:8001 --noreload > server.log 2>&1 &
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8001/health && exit 0; sleep 1; done
+          cat server.log; exit 1
+      - run: python scripts/check_holes.py http://127.0.0.1:8001
+
   demo-express:
     runs-on: ubuntu-latest
     defaults:
@@ -67,7 +88,7 @@ jobs:
           cat server.log; exit 1
       - run: npm run check-holes -- http://127.0.0.1:3000
 
-  # Sentinly itself against both demo apps: the "done when" checks of every
+  # Sentinly itself against the demo apps: the "done when" checks of every
   # section from 4 on (e2e/demo-checks.mjs).
   demo-sentinly:
     runs-on: ubuntu-latest
@@ -84,20 +105,23 @@ jobs:
         with:
           python-version: "3.12"
           cache: pip
-          cache-dependency-path: demos/fastapi/requirements.txt
+          cache-dependency-path: |
+            demos/fastapi/requirements.txt
+            demos/django/requirements.txt
       - run: npm ci && npm run build
-      - run: pip install -r demos/fastapi/requirements.txt
+      - run: pip install -r demos/fastapi/requirements.txt -r demos/django/requirements.txt
       - run: npm ci
         working-directory: demos/express
-      - name: Start both demo apps
+      - name: Start the demo apps
         run: |
           (cd demos/fastapi && python -m app.reset && uvicorn app.main:app --port 8000 > ../../fastapi.log 2>&1 &)
           (cd demos/express && npm run reset && npm start > ../../express.log 2>&1 &)
-          for url in http://127.0.0.1:8000/health http://127.0.0.1:3000/health; do
+          (cd demos/django && python manage.py reset_demo && python manage.py runserver 127.0.0.1:8001 --noreload > ../../django.log 2>&1 &)
+          for url in http://127.0.0.1:8000/health http://127.0.0.1:3000/health http://127.0.0.1:8001/health; do
             for i in $(seq 1 30); do curl -sf "$url" > /dev/null && break; sleep 1; done
-            curl -sf "$url" > /dev/null || { cat fastapi.log express.log; exit 1; }
+            curl -sf "$url" > /dev/null || { cat fastapi.log express.log django.log; exit 1; }
           done
       - run: node e2e/demo-checks.mjs
       - name: Demo app logs
         if: failure()
-        run: cat fastapi.log express.log
+        run: cat fastapi.log express.log django.log

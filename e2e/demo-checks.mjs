@@ -1,5 +1,5 @@
 // Run Sentinly against both demo apps and check what each section promises.
-// Needs both demos running (FastAPI on 8000, Express on 3000) and `npm run build`.
+// Needs the demos running (FastAPI on 8000, Express on 3000, Django on 8001) and `npm run build`.
 // Usage: node e2e/demo-checks.mjs
 import { spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
@@ -502,6 +502,48 @@ for (const demo of ["fastapi", "express"]) {
   check("fastapi", "mapping with the helper's config gives every hole and trap its colour", lock !== undefined && wrong.length === 0, wrong.map((w) => w[0]).join(", ") || map.stderr.slice(0, 200));
   const stray = (lock?.entries ?? []).filter((e) => e.colour === "red" && !RED_ACTIONS.fastapi.has(e.action) && !RED_ANYWHERE.fastapi(e));
   check("fastapi", "and nothing outside the planted holes is red", lock !== undefined && stray.length === 0, stray.slice(0, 3).map((e) => `${e.action} ${e.role}>${e.target} [${e.pass}]`).join("; "));
+  rmSync(join(demoDir, file), { force: true });
+  rmSync(join(demoDir, "sentinly"), { recursive: true, force: true });
+}
+
+// ---- section 14: the Django helper sets up the Django demo with no hand-written config ----
+{
+  const demoDir = join(here, "..", "demos", "django");
+  const file = "sentinly.helper.yml";
+  const cli = (args) => spawnSync(process.execPath, [join(here, "..", "dist", "cli.js"), ...args], { cwd: demoDir, env, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+  const parse = (out) => {
+    try {
+      return JSON.parse(out);
+    } catch {
+      return undefined;
+    }
+  };
+  const init = cli(["init", "--yes", "--json", "--file", file, "--url", "http://127.0.0.1:8001", "--can-access-others", "staff,admin"]);
+  const made = init.status === 0 ? parse(init.stdout) : undefined;
+  check("django", "the Django helper writes sentinly.yml with nothing to fill in", made?.helper === "django" && made.blanks.length === 0, `${init.stderr.slice(0, 200)} ${made?.helperSkipped ?? ""}`);
+  const text = existsSync(join(demoDir, file)) ? readFileSync(join(demoDir, file), "utf8") : "";
+  check("django", "it reads the URL patterns, the bookings model, the groups and reset", ["create: POST /api/bookings", 'body: { date: "2027-01-10", seats: 2, note: "{marker}" }', "- GET /api/users/{user_id}", "method: helper", "roles: [customer, staff, admin]", "manage.py reset_demo"].every((t) => text.includes(t)));
+  const doctor = cli(["doctor", "--yes", "--json", "--config", file]);
+  const result = parse(doctor.stdout);
+  const failed = (result?.checks ?? []).filter((c) => !c.ok).map((c) => `${c.name}: ${c.detail}`);
+  check("django", "the helper's config passes doctor, its users made straight in the database", doctor.status === 0 && result?.ok && result.checks.some((c) => c.detail?.startsWith("6 of 6 signed in") && c.detail.endsWith("accounts by helper")), failed.join("; ").slice(0, 300));
+  const map = cli(["map", "--yes", "--json", "--force", "--no-open", "--config", file]);
+  const lockFile = join(demoDir, "sentinly", "sentinly.lock");
+  const lock = map.status === 0 && existsSync(lockFile) ? JSON.parse(readFileSync(lockFile, "utf8")) : undefined;
+  const HOLES_D = [
+    ["D1", "GET /api/bookings/{booking_id}", "customer", "other", "main", "red"],
+    ["D2", "POST /api/bookings/{booking_id}/cancel", "customer", "other", "main", "red"],
+    ["D3", "GET /api/users/{user_id}", "customer", "other", "main", "red"],
+    ["staff on others' bookings", "PATCH /api/bookings/{booking_id}", "staff", "other", "main", "expected"],
+    ["admin stats for staff", "GET /api/admin/stats", "staff", "none", "main", "green"],
+  ];
+  for (const [id, action, role, target, pass, colour] of HOLES_D) {
+    const e = lock?.entries.find((x) => x.action === action && x.role === role && x.target === target && x.pass === pass);
+    check("django", `${id} is ${colour}`, e?.colour === colour, e ? `${e.colour}: ${e.why}` : map.stderr.slice(0, 200) || "no such entry");
+  }
+  const redActions = new Set(HOLES_D.filter((h) => h[5] === "red").map((h) => h[1]));
+  const stray = (lock?.entries ?? []).filter((e) => e.colour === "red" && !redActions.has(e.action));
+  check("django", "nothing outside the planted holes is red", lock !== undefined && stray.length === 0, stray.slice(0, 3).map((e) => `${e.action} ${e.role}>${e.target} [${e.pass}]`).join("; "));
   rmSync(join(demoDir, file), { force: true });
   rmSync(join(demoDir, "sentinly"), { recursive: true, force: true });
 }

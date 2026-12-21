@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "
 import { join, relative } from "node:path";
 import { ensureGitignore } from "../config/confirm.js";
 import { helperConfigText, type HelperSetup } from "../helpers/config-text.js";
+import { djangoSetup } from "../helpers/django.js";
 import { fastapiSetup } from "../helpers/fastapi.js";
 import { HelperError } from "../helpers/python.js";
 
@@ -358,6 +359,7 @@ export function frameworkOf(dir: string, setting: string): string {
 /** The framework helpers init can hand over to. */
 const HELPERS: Partial<Record<Framework, (dir: string, a: Answers) => HelperSetup>> = {
   fastapi: (dir, a) => fastapiSetup(dir, { ...(a.url ? { url: a.url } : {}), ...(a.roles ? { roles: a.roles } : {}), ...(a.canAccessOthers ? { canAccessOthers: a.canAccessOthers } : {}) }),
+  django: (dir, a) => djangoSetup(dir, { ...(a.url ? { url: a.url } : {}), ...(a.roles ? { roles: a.roles } : {}), ...(a.canAccessOthers ? { canAccessOthers: a.canAccessOthers } : {}) }),
 };
 
 /** The whole file from a helper, or why it couldn't write it (init then asks and leaves blanks as usual). */

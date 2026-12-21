@@ -1,11 +1,15 @@
 // Get two signed-in test accounts for every role, by whichever method the config names.
 import { spawn } from "node:child_process";
+import { existsSync } from "node:fs";
+import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { LoadedConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl } from "../http.js";
 import { signupPassword } from "../run/keys.js";
 import { rememberSecret, snippet } from "../secrets.js";
+import { makeDjangoAccounts, removeDjangoAccounts } from "../helpers/django.js";
+import { HelperError } from "../helpers/python.js";
 import { signIn, SignInError, type Credentials } from "./signin.js";
 import { fillPath, fillValue, readField, splitAction } from "./template.js";
 
@@ -225,9 +229,51 @@ async function baseAccounts(loaded: LoadedConfig, http: HttpClient, runId: strin
     case "signup":
       return signupAccounts(loaded, http, runId);
     case "helper":
-      throw new AccountsError(
-        'accounts.method "helper" needs a framework helper, which arrives in a later version. Use signup, seed or manual for now',
-      );
+      return helperAccounts(loaded, runId);
+  }
+}
+
+/** Which helper makes the accounts: the config's framework, or Django when it's auto and manage.py is there. */
+function accountHelper(loaded: LoadedConfig): "django" | undefined {
+  const fw = loaded.config.framework;
+  if (fw === "django" || (fw === "auto" && existsSync(join(loaded.dir, "manage.py")))) return "django";
+  return undefined;
+}
+
+/** The helper makes each account straight in the local test database: a user in its role's group. */
+async function helperAccounts(loaded: LoadedConfig, runId: string): Promise<TestAccount[]> {
+  const { config } = loaded;
+  if (accountHelper(loaded) !== "django") {
+    throw new AccountsError('accounts.method "helper" works with the Django helper (framework: django). Use signup, seed or manual for other apps');
+  }
+  if (config.tenants) throw new AccountsError("The Django helper doesn't make organisations yet. Use signup, seed or manual with tenants");
+  const accounts = signInRoles(config).flatMap((role) =>
+    slots(config).map(({ index, tenant }) => {
+      const email = `sentinly-${role}-${index}-${runId}@sentinly.test`;
+      return { role, index, tenant, label: label(role, index, tenant), email, password: signupPassword(loaded.dir, runId, email) };
+    }),
+  );
+  let ids: Array<string | number>;
+  try {
+    ids = makeDjangoAccounts(loaded.dir, accounts.map(({ email, password, role }) => ({ email, password: password!, role })));
+  } catch (err) {
+    if (err instanceof HelperError) throw new AccountsError(err.message);
+    throw err;
+  }
+  return accounts.map((a, i) => ({ ...a, ...(ids[i] === undefined ? {} : { userId: ids[i] }) }));
+}
+
+/**
+ * Remove a run's helper-made accounts. Returns what's still in the app, if anything.
+ * Nothing to do for other methods: signup accounts go with reset.
+ */
+export function removeHelperAccounts(loaded: LoadedConfig, runId: string): string[] {
+  if (loaded.config.accounts.method !== "helper" || accountHelper(loaded) !== "django") return [];
+  try {
+    removeDjangoAccounts(loaded.dir, runId);
+    return [];
+  } catch (err) {
+    return [`the test accounts of run ${runId} (${(err as Error).message})`];
   }
 }
 
@@ -272,5 +318,5 @@ export async function signInAll(
 
 /** Does preparing these accounts write to the app's database? */
 export function accountsWrite(config: Config): boolean {
-  return config.accounts.method === "signup" || config.accounts.method === "seed";
+  return config.accounts.method === "signup" || config.accounts.method === "seed" || config.accounts.method === "helper";
 }
