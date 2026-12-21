@@ -6,7 +6,7 @@ import { HttpClient, type FetchLike } from "../http.js";
 import { runMainPass, type RunResult } from "../run/engine.js";
 import { saveRun } from "../run/store.js";
 import { buildEntries } from "../lock/entries.js";
-import { writeMapLock, type WrittenLock } from "../lock/file.js";
+import { readLockForMap, writeMapLock, type WrittenLock } from "../lock/file.js";
 
 export interface MapOptions {
   configPath?: string;
@@ -28,10 +28,12 @@ export interface MapOutcome {
 
 export async function runMap(options: MapOptions = {}): Promise<MapOutcome> {
   const loaded = loadConfig(options.configPath, options.cwd, options.env);
+  // Read the old lock first: one that can't be read stops here, before any request.
+  const old = readLockForMap(loaded.dir, options.force);
   const http = new HttpClient(options.fetchImpl);
   const result = await runMainPass(loaded, http, { confirm: options.confirm ?? {}, log: options.log });
   const saved = saveRun(loaded.dir, result);
-  const written = writeMapLock(loaded.dir, loaded.config, buildEntries(result.tries, loaded.config), options.force);
+  const written = writeMapLock(loaded.dir, loaded.config, buildEntries(result.tries, loaded.config), options.force, old);
   return { result, saved, written };
 }
 

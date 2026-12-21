@@ -2,7 +2,7 @@
 // always in the same order with the same keys, so a changed permission is one
 // changed line in a diff and two runs on the same code give the same bytes.
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { ensureGitignore, STATE_DIR } from "../config/confirm.js";
 import type { Config } from "../config/schema.js";
 import type { LockEntry } from "./entries.js";
@@ -60,12 +60,30 @@ export function formatLock(lock: Lock): string {
 
 export function readLock(path: string): Lock | undefined {
   if (!existsSync(path)) return undefined;
+  const text = readFileSync(path, "utf8");
+  // sentinly.lock is committed, so two branches that both re-mapped leave a merge conflict in it.
+  if (/^(<{7}|={7}|>{7})( |$)/m.test(text)) {
+    throw new LockError(`${basename(path)} has a merge conflict: fix it, or run sentinly map --force to write a new one.`);
+  }
   try {
-    const lock = JSON.parse(readFileSync(path, "utf8")) as Lock;
+    const lock = JSON.parse(text) as Lock;
     if (lock.version !== 1 || !Array.isArray(lock.entries)) throw new Error("not a version 1 lock file");
     return lock;
   } catch (err) {
-    throw new LockError(`${path} can't be read: ${(err as Error).message}`);
+    throw new LockError(`${basename(path)} can't be read (${(err as Error).message}): fix it, or run sentinly map --force to write a new one.`);
+  }
+}
+
+/**
+ * The lock a map starts from, read before the run so a broken one stops it at once.
+ * With force it's overwritten anyway: one that can't be read just keeps no verdicts.
+ */
+export function readLockForMap(projectDir: string, force = false): Lock | undefined {
+  try {
+    return readLock(lockPath(projectDir));
+  } catch (err) {
+    if (force && err instanceof LockError) return undefined;
+    throw err;
   }
 }
 
@@ -125,12 +143,12 @@ export interface WrittenLock {
  * map's rule: with no lock file, write sentinly.lock with every entry unreviewed.
  * With one, never overwrite it: write sentinly.lock.new. --force overwrites.
  */
-export function writeMapLock(projectDir: string, config: Config, entries: LockEntry[], force = false): WrittenLock {
+export function writeMapLock(projectDir: string, config: Config, entries: LockEntry[], force = false, old = readLockForMap(projectDir, force)): WrittenLock {
   ensureGitignore(projectDir);
   const path = lockPath(projectDir);
-  const old = readLock(path);
   const lock = makeLock(config, carryVerdicts(entries, old));
-  const asNew = old !== undefined && !force;
+  // With force the file is overwritten, readable or not.
+  const asNew = existsSync(path) && !force;
   const target = asNew ? lockPath(projectDir, NEW_LOCK_FILE) : path;
   writeFileSync(target, formatLock(lock));
   return { path: `${STATE_DIR}/${asNew ? NEW_LOCK_FILE : LOCK_FILE}`, asNew, lock, diff: diffLocks(old, lock) };

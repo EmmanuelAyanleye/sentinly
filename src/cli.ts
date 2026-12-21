@@ -58,6 +58,9 @@ program
   });
 
 program.parseAsync().catch((err: unknown) => {
-  console.error(redact(String((err as Error).message ?? err)));
+  const message = redact(String((err as Error).message ?? err));
+  // With --json, the error is JSON on stdout too, so a script never gets nothing.
+  if (process.argv.includes("--json")) console.log(JSON.stringify({ ok: false, error: message }, null, 2));
+  console.error(message);
   process.exitCode = EXIT.error;
 });

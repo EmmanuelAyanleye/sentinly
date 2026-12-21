@@ -8,6 +8,7 @@ import { SafetyError } from "../src/config/safety.js";
 import { HttpClient } from "../src/http.js";
 import { runMainPass, type RunResult } from "../src/run/engine.js";
 import { signupPassword } from "../src/run/keys.js";
+import { readLock } from "../src/lock/file.js";
 import { classify, fieldsOf, findLeaks } from "../src/run/results.js";
 import { startFakeBookings, type FakeBookings } from "./fake-bookings.js";
 import { tempDir } from "./helpers.js";
@@ -276,6 +277,20 @@ roles:`;
 });
 
 describe("sentinly map", () => {
+  it("stops before any request on a lock with a merge conflict, and --force writes a new one", async () => {
+    app = await startFakeBookings();
+    const dir = tempDir({ "sentinly.yml": config(app.url) });
+    mkdirSync(join(dir, "sentinly"));
+    writeFileSync(join(dir, "sentinly", "sentinly.lock"), '<<<<<<< HEAD\n{"version": 1, "entries": []}\n=======\n{"version": 1, "entries": []}\n>>>>>>> other\n');
+    await expect(runMap({ cwd: dir, env: {}, confirm: { yes: true } })).rejects.toThrow(
+      "sentinly.lock has a merge conflict: fix it, or run sentinly map --force to write a new one.",
+    );
+    expect(app.requests).toEqual([]);
+    const outcome = await runMap({ cwd: dir, env: {}, confirm: { yes: true }, force: true });
+    expect(outcome.written).toMatchObject({ path: "sentinly/sentinly.lock", asNew: false });
+    expect(readLock(join(dir, "sentinly", "sentinly.lock"))?.entries.length).toBeGreaterThan(0);
+  });
+
   it("saves the raw results in sentinly/runs/ with a .gitignore, and sums them up", async () => {
     app = await startFakeBookings();
     const dir = tempDir({ "sentinly.yml": config(app.url) });
