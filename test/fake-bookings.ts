@@ -46,6 +46,8 @@ export async function startFakeBookings(): Promise<FakeBookings> {
   const bookings: Booking[] = [{ id: 900, user_id: 1, note: "seeded", status: "active" }];
   const comments: Comment[] = [];
   const tokens = new Map<string, number>();
+  const remindersSeen = new Set<number>();
+  const historySeen = new Set<string>();
   const requests: string[] = [];
   let next = 1;
 
@@ -83,6 +85,10 @@ export async function startFakeBookings(): Promise<FakeBookings> {
       users.find((u) => u.id === Number(m![1]))!.role = String(body.role);
       return sendJson(res, 200, {});
     }
+    if (path === "/login" && (method === "GET" || method === "HEAD")) {
+      // A sign-in page, the same for everyone: a 2xx that counts as a refusal.
+      return res.writeHead(200, { "Content-Type": "text/html" }).end('<form method="post"><input type="password" name="password"></form>');
+    }
     if (path === "/API/BOOKINGS" && method === "POST") {
       // HOLE: the sign-in check only covers the route's own spelling, so this makes an ownerless booking.
       const b = { id: next++, user_id: 0, note: String(body.note ?? ""), status: "active" };
@@ -117,6 +123,46 @@ export async function startFakeBookings(): Promise<FakeBookings> {
       const b = { id: next++, user_id: me.id, note: String(body.note ?? ""), status: "active" };
       bookings.push(b);
       return sendJson(res, 201, b);
+    }
+    if ((m = /^\/api\/bookings\/(\d+)\/secret(\/?)$/.exec(path)) && method === "GET") {
+      // HOLE: a stranger gets a 200 refusal, but with a trailing slash the check is skipped.
+      const b = bookings.find((x) => x.id === Number(m![1]));
+      if (!b) return sendJson(res, 404, {});
+      if (canSee(b) || m[2] === "/") return sendJson(res, 200, { success: true, note: b.note });
+      return sendJson(res, 200, { success: false });
+    }
+    if ((m = /^\/api\/bookings\/(\d+)\/(remind|refund|history|peek|audit)$/.exec(path))) {
+      const b = bookings.find((x) => x.id === Number(m![1]));
+      if (!b) return sendJson(res, 404, {});
+      const mine = canSee(b);
+      if (m[2] === "remind") {
+        // Correct, but rate limited: each user's first reminder gets a 429.
+        if (!remindersSeen.has(me.id)) {
+          remindersSeen.add(me.id);
+          return sendJson(res, 429, { error: "slow down" }, { "Retry-After": "0" });
+        }
+        return mine ? sendJson(res, 200, { sent: true }) : sendJson(res, 404, {});
+      }
+      // Correct: a refusal answered as 200.
+      if (m[2] === "refund") return sendJson(res, 200, mine ? { success: true } : { success: false });
+      if (m[2] === "history") {
+        // Flaky: a stranger's first look gets through, the next doesn't.
+        const key = `${me.id}:${b.id}`;
+        if (!mine && historySeen.has(key)) return sendJson(res, 404, {});
+        historySeen.add(key);
+        return sendJson(res, 200, [{ status: b.status }]);
+      }
+      if (m[2] === "audit") {
+        // HOLE: anyone reads the audit trail, but after a stranger's first look the app
+        // rate limits them for good, so the repeat gets no real answer.
+        const key = `audit:${me.id}:${b.id}`;
+        if (!mine && historySeen.has(key)) return sendJson(res, 429, { error: "slow down" }, { "Retry-After": "0" });
+        historySeen.add(key);
+        return sendJson(res, 200, [{ note: b.note }]);
+      }
+      // HOLE: a refused peek still carries the note in a header.
+      res.setHeader("X-Note", encodeURIComponent(b.note));
+      return mine ? sendJson(res, 200, { id: b.id }) : sendJson(res, 404, {});
     }
     if ((m = /^\/api\/bookings\/(\d+)\/note$/.exec(path)) && method === "PUT") {
       const b = bookings.find((x) => x.id === Number(m![1]));

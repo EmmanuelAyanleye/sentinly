@@ -43,6 +43,13 @@ export interface Try {
   readBack?: ReadBack;
   /** Extra fields that were sent and then read back with the sent value. */
   stuck?: string[];
+  /**
+   * Yellow observations: private_field, chatty_error, cacheable, cors_any_origin,
+   * exists_differs, counts_others, guessable_ids.
+   */
+  notes?: string[];
+  /** True when a try that looked like a hole didn't happen again on its second run. */
+  flaky?: boolean;
   /** Why it was skipped. */
   reason?: string;
 }

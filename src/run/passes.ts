@@ -177,7 +177,11 @@ export class FullRun extends MainPass {
       const caller = this.callerFor(t.caller);
       const owner = this.accountFor(t.targetOwner);
       const rec = action.kind === "record" && owner ? this.mainRecord(action.resource!, owner.label) : undefined;
+      // A refusal judged from the body (a login page, a denied_when match) answered 2xx. A HEAD of it
+      // has no body to judge, so it's left out there; every other variant still runs.
+      const bodyRefusal = t.status !== undefined && t.status >= 200 && t.status < 300;
       for (const v of variantsFor(action.method, Boolean(rec), rec?.id)) {
+        if (bodyRefusal && v.method === "HEAD") continue;
         const options = { pass: `variant:${v.name}`, ...(v.headers ? { headers: v.headers } : {}) };
         if (rec && owner) {
           await this.tryOnRecord(action, caller, t.target, owner, rec, this.isWrite(action), undefined, {
@@ -445,11 +449,21 @@ export class FullRun extends MainPass {
       if (action.kind === "record" && this.isDestructive(action)) continue;
       if (action.kind === "plain" && !this.mayWritePlain(action)) continue;
       if (action.kind === "unmatched") continue;
-      for (const caller of signedIn) await this.extraFieldsTry(action, caller);
+      for (const caller of signedIn) {
+        const entry = await this.extraFieldsTry(action, caller);
+        // A field that stuck on a record is tried once more on a fresh record. On the
+        // account itself it can't be: the first try already changed the account.
+        if (entry && action.kind === "record" && (entry.stuck ?? []).length > 0) {
+          const before = this.tries.length;
+          const again = await this.replays.get(entry)?.();
+          this.tries.splice(before);
+          if (again && (again.stuck ?? []).join() !== (entry.stuck ?? []).join()) entry.flaky = true;
+        }
+      }
     }
   }
 
-  private async extraFieldsTry(action: FoundAction, caller: Session): Promise<void> {
+  private async extraFieldsTry(action: FoundAction, caller: Session): Promise<Try | undefined> {
     const mine = this.recordOwner(caller);
     const res = action.resource ? this.config.resources[action.resource] : undefined;
     const accountBefore = await this.readAccount(caller);
@@ -460,21 +474,21 @@ export class FullRun extends MainPass {
 
     if (action.kind === "record") {
       const rec = this.mainRecord(action.resource!, mine.label);
-      if (!rec || (action.body !== undefined && !isObject(action.body))) return;
+      if (!rec || (action.body !== undefined && !isObject(action.body))) return undefined;
       const base = (action.body === undefined ? {} : fillValue(action.body, { marker: this.writeMarker(mine.label) })) as Record<string, unknown>;
       sent = this.extraFields(action, caller, base);
-      if (Object.keys(sent).length === 0) return;
+      if (Object.keys(sent).length === 0) return undefined;
       const copy = await this.createRecord(rec.resource, this.sessions.get(mine.label)!, true);
-      if (!copy) return;
+      if (!copy) return undefined;
       recordBefore = (await this.readRecord(copy))?.json;
       entry = await this.tryOnRecord(action, caller, "own", mine, copy, false, undefined, { pass: "extra_fields", body: { ...base, ...sent } });
       recordAfter = await this.readMovedRecord(copy, sent);
     } else {
       const base = (res ? fillValue(res.body, { marker: this.markerFor(mine.label) }) : this.bodyFor(action, this.markerFor(mine.label))) ?? {};
-      if (!isObject(base)) return;
-      if (res?.parent) return;
+      if (!isObject(base)) return undefined;
+      if (res?.parent) return undefined;
       sent = this.extraFields(action, caller, base);
-      if (Object.keys(sent).length === 0) return;
+      if (Object.keys(sent).length === 0) return undefined;
       const marker = this.markerFor(mine.label);
       const { entry: made, created } = await this.attempt(
         action,
@@ -488,10 +502,13 @@ export class FullRun extends MainPass {
       entry = made;
       if (created) recordAfter = await this.readMovedRecord(created, sent);
     }
-    if (!entry) return;
+    if (!entry) return undefined;
     const accountAfter = await this.readAccount(caller);
     const stuck = new Set([...this.stuckFields(sent, recordBefore, recordAfter), ...this.stuckFields(sent, accountBefore, accountAfter)]);
     entry.stuck = [...stuck].sort();
+    // Sent again, the whole check runs again, with its own fresh record.
+    this.replays.set(entry, () => this.extraFieldsTry(action, caller));
+    return entry;
   }
 
   /** Read a record back as its owner; if it moved away, as the account whose id was sent as its new owner. */

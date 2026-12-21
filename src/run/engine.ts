@@ -11,7 +11,7 @@ import { HttpClient, joinUrl } from "../http.js";
 import { signIn } from "../auth/signin.js";
 import { dropLeftJournal, Journal, readLeftJournal, setLeftJournalAside, type JournalData } from "./journal.js";
 import { ANONYMOUS, MainPass, RunStopped, type RecordRef, type StopFlag } from "./main-pass.js";
-import { FullRun } from "./passes.js";
+import { CheckedRun } from "./checks.js";
 
 export { ANONYMOUS, type RecordRef, type StopFlag };
 import { signupPassword } from "./keys.js";
@@ -186,7 +186,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
     log(`${sessions.length} accounts signed in`);
 
     // 4. Records, then every action.
-    const run = new FullRun(loaded, http, runId, sessions, map.actions, log, stop, journal);
+    const run = new CheckedRun(loaded, http, runId, sessions, map.actions, log, stop, journal);
     pass = run;
     await pass.createAll();
     await pass.learnProfiles();
@@ -218,6 +218,15 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
     await run.paramSwapPass();
     await run.fileLinkPass();
     log(`parameter swaps and file links: ${run.tries.length} tries in all`);
+
+    // 6. Answer checks that need a request of their own, then the repeat of every
+    //    likely hole, before extra fields can change the test accounts themselves.
+    await run.corsCheck();
+    await run.existsCheck();
+    await run.countsCheck();
+    run.guessableCheck();
+    await run.repeatPass();
+    // Extra fields go last; each one that sticks on a record is repeated on the spot.
     await run.extraFieldsPass();
     log(`${run.tries.length} tries`);
   } catch (err) {
@@ -233,7 +242,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
     process.off("SIGTERM", onSignal);
   }
 
-  // 6. Clean up.
+  // 7. Clean up.
   leftovers = [...earlier, ...(await finishCleanUp(loaded, pass, journal, log))];
   if (!config.reset) leftovers.push(...madeByRun());
 

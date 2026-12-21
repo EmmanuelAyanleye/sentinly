@@ -149,11 +149,12 @@ describe("the main pass", () => {
     const { result } = await run();
     // Comment deletes are admin-only, but each comment went with its booking, so none is listed.
     // The ownerless booking a signed-out variant made can't be deleted by anyone: it's listed.
+    // (The repeat sends that create again and makes another: it's tracked and listed too.)
     const ownerless = app.bookings.filter((b) => b.user_id === 0).map((b) => b.id);
-    expect(ownerless.length).toBe(1);
+    expect(ownerless.length).toBeGreaterThan(0);
     expect(app.bookings.map((b) => b.id)).toEqual([900, ...ownerless]);
     expect(app.comments).toEqual([]);
-    expect(result.leftovers).toEqual([`bookings ${ownerless[0]} (made signed out)`, "4 test accounts (set reset to remove them)"]);
+    expect(result.leftovers).toEqual([...ownerless.reverse().map((id) => `bookings ${id} (made signed out)`), "4 test accounts (set reset to remove them)"]);
   });
 
   it("runs reset before and after instead of cleaning up by hand", async () => {
