@@ -345,8 +345,10 @@ app.post("/api/bookings", (req, res) => {
 });
 
 app.get("/api/bookings/:id", signedIn, (req, res) => {
-  // Correct: owner, staff or admin.
-  res.json(bookingOut(ownedBooking(req)));
+  // A planted change for the Action's test: no owner check any more.
+  const booking = one("SELECT * FROM bookings WHERE id = ?", idParam(req));
+  if (!booking) throw new HttpError(404, "No such booking");
+  res.json(bookingOut(booking));
 });
 
 app.patch("/api/bookings/:id", signedIn, (req, res) => {
