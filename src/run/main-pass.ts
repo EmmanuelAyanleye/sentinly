@@ -1,0 +1,706 @@
+// The main pass: make records as every account, then try every action as every
+// account on its own records, other accounts' records and nothing at all.
+import type { FoundAction } from "../actions/collect.js";
+import { shapeOf } from "../actions/types.js";
+import type { Session, TestAccount } from "../auth/accounts.js";
+import { fillPath, fillValue, readField, splitAction, type Vars } from "../auth/template.js";
+import type { LoadedConfig } from "../config/load.js";
+import type { Config } from "../config/schema.js";
+import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
+import type { Journal } from "./journal.js";
+import { classify, compareRecord, fieldsOf, findLeaks, type Marked, type Try, type TryRequest } from "./results.js";
+
+export const ANONYMOUS = "anonymous";
+export const SIGNED_OUT = "signed out";
+/** How many ids seen in answers are tried per resource, at most. */
+export const SEEN_LIMIT = 5;
+
+/** Thrown inside a run when Ctrl+C asked it to stop. */
+export class RunStopped extends Error {}
+
+/** Set by Ctrl+C; checked before every request. */
+export interface StopFlag {
+  requested: boolean;
+}
+
+export interface AttemptOptions {
+  /** Which pass this try belongs to. Default: main. */
+  pass?: string;
+  /** Extra headers, like X-HTTP-Method-Override. */
+  headers?: Record<string, string>;
+  /** Send it with these headers instead of the caller's own (a broken token). */
+  as?: Session;
+  /** For a create under a parent: the parent records' ids, so what it makes can be deleted. */
+  parentIds?: Array<string | number>;
+}
+
+export interface RecordRef {
+  resource: string;
+  id: string | number;
+  /** Label of the account that made it. */
+  owner: string;
+  /** Ids of the parent records, outermost first. */
+  parentIds: Array<string | number>;
+  /** A fresh copy made for one destructive try, or a record made by a create try. */
+  copy: boolean;
+}
+
+export type Caller = Session | undefined;
+
+export const labelOf = (caller: Caller): string => caller?.label ?? SIGNED_OUT;
+export const roleOf = (caller: Caller): string => caller?.role ?? ANONYMOUS;
+export const scalar = (v: unknown): v is string | number => typeof v === "string" || typeof v === "number";
+
+/** "bookings" -> "booking", "categories" -> "category". */
+export function singular(word: string): string {
+  if (word.endsWith("ies")) return `${word.slice(0, -3)}y`;
+  if (word.endsWith("ses")) return word.slice(0, -2);
+  return word.endsWith("s") ? word.slice(0, -1) : word;
+}
+
+/** Resources with parents after their parents. */
+export function resourceOrder(config: Config): string[] {
+  const depth = (name: string): number => {
+    let d = 0;
+    for (let p = config.resources[name]?.parent; p !== undefined; p = config.resources[p]?.parent) d++;
+    return d;
+  };
+  return Object.keys(config.resources).sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** Pair placeholders with values from the end, so the last placeholder gets the last value. */
+export function alignFromEnd(params: string[], values: Array<string | number>): Vars {
+  const vars: Vars = {};
+  const offset = values.length - params.length;
+  params.forEach((p, i) => {
+    const v = values[i + offset];
+    if (v !== undefined) vars[p] = v;
+  });
+  return vars;
+}
+
+export class MainPass {
+  protected readonly config: Config;
+  protected readonly sessions = new Map<string, Session>();
+  protected readonly accounts: TestAccount[];
+  protected readonly marked: Marked[] = [];
+  protected readonly markers = new Map<string, string>();
+  protected readonly main = new Map<string, RecordRef>();
+  readonly records: RecordRef[] = [];
+  readonly tries: Try[] = [];
+  readonly skipped: Array<{ action: string; reason: string }> = [];
+  protected readonly profiles = new Map<string, Record<string, string | number>>();
+  /** Ids seen in answers, per resource, with who saw them first. */
+  protected readonly seen = new Map<string, Map<string, string>>();
+  protected readonly ownerStatus = new Map<string, number | undefined>();
+  protected cleaning = false;
+
+  constructor(
+    protected readonly loaded: LoadedConfig,
+    protected readonly http: HttpClient,
+    protected readonly runId: string,
+    sessions: Session[],
+    protected readonly actions: FoundAction[],
+    protected readonly log: (line: string) => void,
+    protected readonly stop: StopFlag = { requested: false },
+    protected readonly journal?: Journal,
+  ) {
+    this.config = loaded.config;
+    this.accounts = sessions;
+    for (const s of sessions) {
+      this.sessions.set(s.label, s);
+      if (s.keyOf) continue;
+      const marker = `sn-mark-${runId}-${s.role}-${s.index}`;
+      this.markers.set(s.label, marker);
+      this.marked.push({ label: s.label, marks: [marker, ...(s.email ? [s.email] : [])] });
+    }
+  }
+
+  // ---------- accounts and their records ----------
+
+  /** Callers: signed out, then the first account of every role. */
+  callers(): Caller[] {
+    const out: Caller[] = [undefined];
+    for (const role of this.config.roles) {
+      const first = this.accounts.find((a) => a.role === role && a.tenant === 1);
+      if (first) out.push(this.sessions.get(first.label));
+    }
+    return out;
+  }
+
+  /** The account whose records an account works on: itself, or the owner of its API key. */
+  protected recordOwner(account: TestAccount): TestAccount {
+    return account.keyOf ? (this.accounts.find((a) => a.label === account.keyOf) ?? account) : account;
+  }
+
+  protected markerFor(label: string): string {
+    return this.markers.get(label) ?? `sn-mark-${this.runId}-${ANONYMOUS}`;
+  }
+
+  protected mainRecord(resource: string, owner: string): RecordRef | undefined {
+    return this.main.get(`${resource}|${owner}`);
+  }
+
+  /** Make one record of a resource as its owner. */
+  async createRecord(resource: string, owner: Session, copy: boolean): Promise<RecordRef | undefined> {
+    const res = this.config.resources[resource]!;
+    let parentIds: Array<string | number> = [];
+    if (res.parent) {
+      const parent = this.mainRecord(res.parent, owner.label);
+      if (!parent) return undefined;
+      parentIds = [...parent.parentIds, parent.id];
+    }
+    const { method, path } = splitAction(res.create);
+    const params = [...path.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]!);
+    const filledPath = fillPath(path, alignFromEnd(params, parentIds));
+    const body = fillValue(res.body, { marker: this.markerFor(owner.label) });
+    const answer = await this.send(owner, method, filledPath, body);
+    if (!answer || answer.status < 200 || answer.status > 299) {
+      this.log(`  couldn't create ${resource} as ${owner.label}: ${answer ? answer.status : "no answer"}`);
+      return undefined;
+    }
+    const id = readField(answer.json, res.id_field);
+    if (!scalar(id)) {
+      this.log(`  ${res.create} answered without "${res.id_field}"`);
+      return undefined;
+    }
+    const ref: RecordRef = { resource, id, owner: owner.label, parentIds, copy };
+    this.records.push(ref);
+    this.note(ref);
+    if (!copy) this.main.set(`${resource}|${owner.label}`, ref);
+    return ref;
+  }
+
+  async createAll(): Promise<void> {
+    for (const resource of resourceOrder(this.config)) {
+      for (const account of this.accounts) {
+        if (account.keyOf) continue;
+        await this.createRecord(resource, this.sessions.get(account.label)!, false);
+      }
+    }
+  }
+
+  // ---------- requests ----------
+
+  protected async send(
+    caller: Caller,
+    method: string,
+    path: string,
+    body?: unknown,
+    headers?: Record<string, string>,
+  ): Promise<HttpResponse | undefined> {
+    if (this.stop.requested && !this.cleaning) throw new RunStopped();
+    try {
+      return await this.http.request(method, joinUrl(this.config.app.url, path), {
+        headers: { ...(caller?.headers ?? {}), ...headers },
+        ...(body === undefined ? {} : { body }),
+      });
+    } catch {
+      return undefined;
+    }
+  }
+
+  /** Remember ids and profile values that came back to an account. */
+  protected learn(caller: Caller, action: FoundAction, answer: HttpResponse): void {
+    if (answer.json === undefined) return;
+    const who = labelOf(caller);
+    // Ids of each resource: from <singular>_id fields anywhere, and from the
+    // items of a list that lives at the resource's create path.
+    for (const [name, res] of Object.entries(this.config.resources)) {
+      const idKey = `${singular(name)}_id`;
+      const ids = new Set<string>();
+      const walk = (v: unknown, depth: number): void => {
+        if (depth > 6 || v === null || typeof v !== "object") return;
+        if (Array.isArray(v)) return v.forEach((x) => walk(x, depth + 1));
+        for (const [k, x] of Object.entries(v)) {
+          if (k === idKey && scalar(x)) ids.add(String(x));
+          walk(x, depth + 1);
+        }
+      };
+      walk(answer.json, 0);
+      const create = splitAction(res.create);
+      if (action.method === "GET" && shapeOf("GET", action.path) === shapeOf("GET", create.path)) {
+        const items = Array.isArray(answer.json) ? answer.json : (readField(answer.json, "items") ?? readField(answer.json, "data"));
+        if (Array.isArray(items)) {
+          for (const item of items) {
+            const id = readField(item, res.id_field);
+            if (scalar(id)) ids.add(String(id));
+          }
+        }
+      }
+      if (ids.size === 0) continue;
+      const known = this.seen.get(name) ?? new Map<string, string>();
+      for (const id of ids) if (!known.has(id)) known.set(id, who);
+      this.seen.set(name, known);
+    }
+  }
+
+  protected async attempt(
+    action: FoundAction,
+    caller: Caller,
+    target: string,
+    targetOwner: string | undefined,
+    request: TryRequest,
+    ownerStatus?: number,
+    options: AttemptOptions = {},
+  ): Promise<{ answer: HttpResponse | undefined; entry: Try; created?: RecordRef }> {
+    const answer = await this.send(options.as ?? caller, request.method, request.path, request.body, options.headers);
+    const exclude = new Set<string>([labelOf(caller)]);
+    if (caller?.keyOf) exclude.add(caller.keyOf);
+    const entry: Try = {
+      action: action.key,
+      pass: options.pass ?? "main",
+      role: roleOf(caller),
+      caller: labelOf(caller),
+      target,
+      ...(targetOwner ? { targetOwner } : {}),
+      request,
+      result: "error",
+      ...(ownerStatus !== undefined ? { ownerStatus } : {}),
+      fields: [],
+      leaks: [],
+    };
+    if (!answer) {
+      entry.reason = "no answer within 10 seconds";
+    } else {
+      entry.status = answer.status;
+      entry.result = classify(answer.status);
+      entry.fields = fieldsOf(answer.json);
+      entry.leaks = findLeaks(answer.text, this.marked, exclude);
+      this.learn(caller, action, answer);
+      this.collectLinks(answer, targetOwner ?? (caller ? this.recordOwner(caller).label : undefined));
+    }
+    this.tries.push(entry);
+    // Sent with a broken token, the app may have taken it as signed out: the record isn't the account's.
+    const broken = options.as !== undefined || caller?.role === "broken_token";
+    const created = answer ? this.noteCreated(action, broken ? undefined : caller, answer, options.parentIds ?? []) : undefined;
+    return { answer, entry, ...(created ? { created } : {}) };
+  }
+
+  /**
+   * Whatever pass a create came from (main, variants, broken tokens, extra fields,
+   * repeats), the record it made is noted at once, in the run's records and the
+   * journal, so it's deleted at the end or listed as left over.
+   */
+  protected noteCreated(action: FoundAction, caller: Caller, answer: HttpResponse, parentIds: Array<string | number>): RecordRef | undefined {
+    if (action.kind !== "create" || answer.status < 200 || answer.status > 299) return undefined;
+    const res = this.config.resources[action.resource!];
+    const id = res ? readField(answer.json, res.id_field) : undefined;
+    if (!scalar(id)) return undefined;
+    const ref: RecordRef = { resource: action.resource!, id, owner: caller ? this.recordOwner(caller).label : labelOf(caller), parentIds, copy: true };
+    this.records.push(ref);
+    this.note(ref);
+    return ref;
+  }
+
+  // ---------- file links ----------
+
+  /** File links seen in answers, with the account whose data they belong to. */
+  readonly links = new Map<string, string | undefined>();
+
+  /** Strings in an answer that look like a link to a file on this app. */
+  protected collectLinks(answer: HttpResponse, owner: string | undefined): void {
+    if (answer.json === undefined) return;
+    const base = new URL(this.config.app.url);
+    const walk = (v: unknown, key: string, depth: number): void => {
+      if (depth > 6) return;
+      if (Array.isArray(v)) return v.forEach((x) => walk(x, key, depth + 1));
+      if (v !== null && typeof v === "object") {
+        for (const [k, x] of Object.entries(v)) walk(x, k, depth + 1);
+        return;
+      }
+      if (typeof v !== "string" || v.length > 500) return;
+      let path: string | undefined;
+      if (v.startsWith("/") && !v.startsWith("//")) path = v;
+      else if (/^https?:\/\//.test(v)) {
+        try {
+          const u = new URL(v);
+          if (u.host === base.host) path = u.pathname + u.search;
+        } catch {
+          return;
+        }
+      }
+      if (!path) return;
+      const looksLikeFile = /\/(files?|uploads?|attachments?|media|download)s?\//i.test(path) || /\.(pdf|png|jpe?g|gif|txt|csv|zip|docx?|xlsx?)(\?|$)/i.test(path);
+      if (looksLikeFile || /^(url|href|link|file|download|file_url|download_url)$/i.test(key)) {
+        if (!this.links.has(path)) this.links.set(path, owner);
+      }
+    };
+    walk(answer.json, "", 0);
+  }
+
+  protected skip(action: FoundAction, caller: Caller, target: string, reason: string, targetOwner?: string): void {
+    this.tries.push({
+      action: action.key,
+      pass: "main",
+      role: roleOf(caller),
+      caller: labelOf(caller),
+      target,
+      ...(targetOwner ? { targetOwner } : {}),
+      request: { method: action.method, path: action.path },
+      result: "skipped",
+      fields: [],
+      leaks: [],
+      reason,
+    });
+  }
+
+  protected withQuery(action: FoundAction, path: string, value: string): string {
+    if (!action.requiredQuery?.length) return path;
+    const q = new URLSearchParams(action.requiredQuery.map((name): [string, string] => [name, value]));
+    return `${path}${path.includes("?") ? "&" : "?"}${q.toString()}`;
+  }
+
+  // ---------- targets ----------
+
+  /**
+   * Whose record each caller aims at. Owners are always accounts that make
+   * records, never API key roles.
+   */
+  targetsFor(caller: Caller): Array<{ target: string; owner: TestAccount }> {
+    const out: Array<{ target: string; owner: TestAccount }> = [];
+    const makers = this.accounts.filter((a) => !a.keyOf);
+    const mine = caller ? this.recordOwner(caller) : undefined;
+    const pick = (role: string, tenant: 1 | 2): TestAccount | undefined => {
+      const pool = this.accounts.filter((a) => a.role === role && a.tenant === tenant).map((a) => this.recordOwner(a));
+      return pool.find((a) => a.label !== mine?.label);
+    };
+    if (mine) out.push({ target: "own", owner: mine });
+    if (caller) {
+      const other = pick(caller.role, 1);
+      if (other) out.push({ target: "other", owner: other });
+    }
+    const otherRoles = this.config.roles.filter((r) => r !== caller?.role && makers.some((a) => a.role === r));
+    for (const role of otherRoles) {
+      const owner = pick(role, 1);
+      if (owner) out.push({ target: `other:${role}`, owner });
+    }
+    if (this.config.tenants && caller) {
+      const same = pick(caller.role, 2);
+      if (same) out.push({ target: "other_tenant", owner: same });
+      for (const role of otherRoles) {
+        const owner = pick(role, 2);
+        if (owner) out.push({ target: `other_tenant:${role}`, owner });
+      }
+    }
+    return out;
+  }
+
+  // ---------- one action ----------
+
+  protected bodyFor(action: FoundAction, marker: string): unknown {
+    return action.body === undefined ? undefined : fillValue(action.body, { marker });
+  }
+
+  /** Anything but a read. Every write is tried on a fresh copy of the record, then read back. */
+  protected isWrite(action: FoundAction): boolean {
+    return action.method !== "GET";
+  }
+
+  protected writeCount = 0;
+
+  /** A marker for one write: the owner's marker with a suffix, so leaks still match and a read-back sees the change. */
+  protected writeMarker(owner: string): string {
+    return `${this.markerFor(owner)}-w${++this.writeCount}`;
+  }
+
+  /** The action that reads one record of a resource back, if the app has one. */
+  protected readerFor(resource: string): FoundAction | undefined {
+    const res = this.config.resources[resource];
+    if (!res) return undefined;
+    const createShape = shapeOf("GET", splitAction(res.create).path);
+    const reads = this.actions.filter((a) => a.kind === "record" && a.resource === resource && a.method === "GET");
+    return reads.find((a) => shapeOf("GET", a.path) === `${createShape}/{}`) ?? reads.find((a) => !a.resourceGuessed);
+  }
+
+  /** Read a record as its owner (or another account), for comparing before and after a write. */
+  protected async readRecord(rec: RecordRef, as?: Session): Promise<{ status: number; json: unknown } | undefined> {
+    const reader = this.readerFor(rec.resource);
+    const who = as ?? this.sessions.get(rec.owner);
+    if (!reader || !who) return undefined;
+    const answer = await this.send(who, "GET", this.recordPath(reader, rec));
+    return answer ? { status: answer.status, json: answer.json } : undefined;
+  }
+
+  /** After a write, read the record back and correct the result: a 2xx that changed nothing is unclear, a refusal that changed it got through. */
+  protected async readBack(entry: Try, rec: RecordRef, before: { status: number; json: unknown } | undefined, body: unknown): Promise<void> {
+    if (entry.result === "skipped" || entry.status === undefined) return;
+    const after = await this.readRecord(rec);
+    entry.readBack = compareRecord(before, after, body);
+    if (entry.readBack === "changed" || entry.readBack === "gone") {
+      if (entry.result !== "allowed") entry.result = "allowed";
+    } else if (entry.readBack === "unchanged" && entry.result === "allowed") {
+      entry.result = "unclear";
+    }
+  }
+
+  protected isDestructive(action: FoundAction): boolean {
+    if (action.method === "DELETE") return true;
+    const res = action.resource ? this.config.resources[action.resource] : undefined;
+    const shape = shapeOf(action.method, action.path);
+    return (res?.destructive ?? []).some((t) => {
+      const { method, path } = splitAction(t);
+      return shapeOf(method, path) === shape;
+    });
+  }
+
+  protected recordPath(action: FoundAction, rec: RecordRef, parentIds = rec.parentIds): string {
+    const vars: Vars = { ...alignFromEnd(action.parentParams ?? [], parentIds), [action.idParam!]: rec.id };
+    return this.withQuery(action, fillPath(action.path, vars), this.markerFor(rec.owner));
+  }
+
+  /** What the request gets when the record's owner sends it. Asked once per record, or once per owner for destructive actions. */
+  protected async baseline(action: FoundAction, owner: TestAccount, rec: RecordRef, fresh: boolean): Promise<number | undefined> {
+    const key = fresh ? `${action.key}|${owner.label}` : `${action.key}|${rec.resource}|${rec.id}`;
+    if (this.ownerStatus.has(key)) return this.ownerStatus.get(key);
+    let target: RecordRef | undefined = rec;
+    if (fresh) target = await this.createRecord(rec.resource, this.sessions.get(owner.label)!, true);
+    let status: number | undefined;
+    if (target) {
+      const answer = await this.send(this.sessions.get(owner.label), action.method, this.recordPath(action, target), this.bodyFor(action, this.writeMarker(owner.label)));
+      status = answer?.status;
+    }
+    this.ownerStatus.set(key, status);
+    return status;
+  }
+
+  async tryRecordAction(action: FoundAction): Promise<void> {
+    const fresh = this.isWrite(action);
+    for (const caller of this.callers()) {
+      for (const { target, owner } of this.targetsFor(caller)) {
+        const rec = this.mainRecord(action.resource!, owner.label);
+        if (!rec) {
+          this.skip(action, caller, target, `no ${action.resource} record of ${owner.label}`, owner.label);
+          continue;
+        }
+        const ownerStatus = await this.baseline(action, owner, rec, fresh);
+        await this.tryOnRecord(action, caller, target, owner, rec, fresh, ownerStatus);
+      }
+      await this.tryMixed(action, caller, fresh);
+    }
+  }
+
+  /**
+   * Send one record action as the caller. A write goes to a fresh copy made just
+   * before, which is read back as its owner before and after.
+   */
+  protected async tryOnRecord(
+    action: FoundAction,
+    caller: Caller,
+    target: string,
+    owner: TestAccount,
+    rec: RecordRef,
+    fresh: boolean,
+    ownerStatus?: number,
+    options: AttemptOptions & { path?: (rec: RecordRef) => string; body?: unknown; method?: string } = {},
+  ): Promise<Try | undefined> {
+    let aimed: RecordRef | undefined = rec;
+    if (fresh) aimed = await this.createRecord(rec.resource, this.sessions.get(owner.label)!, true);
+    if (!aimed) {
+      this.skip(action, caller, target, `couldn't make a fresh ${action.resource} record for ${owner.label}`, owner.label);
+      return undefined;
+    }
+    const before = fresh ? await this.readRecord(aimed) : undefined;
+    const body = "body" in options ? options.body : this.bodyFor(action, fresh ? this.writeMarker(owner.label) : this.markerFor(owner.label));
+    const path = options.path ? options.path(aimed) : this.recordPath(action, aimed);
+    const { entry } = await this.attempt(action, caller, target, owner.label, { method: options.method ?? action.method, path, ...(body === undefined ? {} : { body }) }, ownerStatus, options);
+    if (fresh) await this.readBack(entry, aimed, before, body);
+    return entry;
+  }
+
+  /** For nested records: the caller's own parent with another account's child. */
+  protected async tryMixed(action: FoundAction, caller: Caller, fresh: boolean): Promise<void> {
+    if (!caller || !action.parentParams?.length) return;
+    const mine = this.recordOwner(caller);
+    const ownChild = this.mainRecord(action.resource!, mine.label);
+    const other = this.targetsFor(caller).find((t) => t.target === "other")?.owner;
+    if (!ownChild || !other) return;
+    const theirs = this.mainRecord(action.resource!, other.label);
+    if (!theirs) return;
+    await this.tryOnRecord(action, caller, "mixed", other, theirs, fresh, undefined, {
+      path: (rec) => this.recordPath(action, rec, ownChild.parentIds),
+    });
+  }
+
+  async tryCreateAction(action: FoundAction): Promise<void> {
+    const res = this.config.resources[action.resource!]!;
+    for (const caller of this.callers()) {
+      const owner = caller ? this.recordOwner(caller) : this.accounts.find((a) => !a.keyOf);
+      let parentIds: Array<string | number> = [];
+      if (res.parent) {
+        const parent = owner ? this.mainRecord(res.parent, owner.label) : undefined;
+        if (!parent) {
+          this.skip(action, caller, "none", `no ${res.parent} record to create under`);
+          continue;
+        }
+        parentIds = [...parent.parentIds, parent.id];
+      }
+      const path = fillPath(action.path, alignFromEnd(action.parentParams ?? [], parentIds));
+      const body = fillValue(res.body, { marker: this.markerFor(labelOf(caller)) });
+      // attempt() notes whatever it makes, so it's cleaned up.
+      await this.attempt(action, caller, parentIds.length && caller ? "own" : "none", undefined, { method: action.method, path, body }, undefined, { parentIds });
+    }
+  }
+
+  async tryPlainAction(action: FoundAction): Promise<void> {
+    for (const caller of this.callers()) {
+      const marker = this.markerFor(caller ? this.recordOwner(caller).label : SIGNED_OUT);
+      const body = this.bodyFor(action, marker);
+      const path = this.withQuery(action, action.path, marker);
+      await this.attempt(action, caller, "none", undefined, { method: action.method, path, ...(body === undefined ? {} : { body }) });
+    }
+  }
+
+  /** Profile values for every account, from answers to plain reads like GET /api/me. */
+  async learnProfiles(): Promise<void> {
+    const reads = this.actions.filter((a) => a.kind === "plain" && a.method === "GET" && !a.requiredQuery?.length && !a.path.includes("?"));
+    for (const account of this.accounts) {
+      if (account.keyOf) continue;
+      const profile: Record<string, string | number> = {};
+      if (scalar(account.userId)) profile.user_id = account.userId;
+      if (account.email) profile.email = account.email;
+      for (const action of reads) {
+        const answer = await this.send(this.sessions.get(account.label), "GET", action.path);
+        const json = answer?.json;
+        if (!answer || answer.status > 299 || json === null || typeof json !== "object" || Array.isArray(json)) continue;
+        for (const [k, v] of Object.entries(json)) if (scalar(v) && profile[k] === undefined) profile[k] = v;
+      }
+      this.profiles.set(account.label, profile);
+    }
+  }
+
+  /** A value for a placeholder that names something about an account, like {user_id} or {username}. */
+  protected valueFor(owner: TestAccount, param: string): string | number | undefined {
+    const profile = this.profiles.get(owner.label) ?? {};
+    if (profile[param] !== undefined) return profile[param];
+    if (/^(id|user|account|member|profile)(_?id|Id)?$/.test(param)) return profile.user_id ?? profile.id;
+    const base = param.replace(/(_id|Id)$/, "");
+    for (const name of Object.keys(this.config.resources)) {
+      if (singular(name) === base) return this.mainRecord(name, owner.label)?.id;
+    }
+    return undefined;
+  }
+
+  async tryUnmatchedAction(action: FoundAction): Promise<void> {
+    if (action.method !== "GET") {
+      this.skipped.push({ action: action.key, reason: "changes a record Sentinly didn't make and can't put back" });
+      return;
+    }
+    for (const caller of this.callers()) {
+      for (const { target, owner } of this.targetsFor(caller)) {
+        const vars: Vars = {};
+        const missing = action.params.filter((p) => {
+          const v = this.valueFor(owner, p);
+          if (v !== undefined) vars[p] = v;
+          return v === undefined;
+        });
+        if (missing.length) {
+          this.skip(action, caller, target, `no value for {${missing.join("}, {")}} of ${owner.label}`, owner.label);
+          continue;
+        }
+        const path = this.withQuery(action, fillPath(action.path, vars), this.markerFor(owner.label));
+        const key = `${action.key}|${owner.label}`;
+        if (!this.ownerStatus.has(key)) {
+          this.ownerStatus.set(key, (await this.send(this.sessions.get(owner.label), "GET", path))?.status);
+        }
+        await this.attempt(action, caller, target, owner.label, { method: "GET", path }, this.ownerStatus.get(key));
+      }
+    }
+  }
+
+  /** Ids seen in answers that aren't Sentinly's records: read them as every caller. Reads only, never writes. */
+  async trySeen(): Promise<void> {
+    for (const [resource, ids] of [...this.seen].sort(([a], [b]) => (a < b ? -1 : 1))) {
+      const ours = new Set(this.records.filter((r) => r.resource === resource).map((r) => String(r.id)));
+      const strangers = [...ids.keys()].filter((id) => !ours.has(id)).slice(0, SEEN_LIMIT);
+      if (strangers.length === 0) continue;
+      const reads = this.actions.filter((a) => a.kind === "record" && a.resource === resource && a.method === "GET" && !a.parentParams?.length);
+      for (const action of reads) {
+        for (const caller of this.callers()) {
+          for (const id of strangers) {
+            const path = this.withQuery(action, fillPath(action.path, { [action.idParam!]: id }), this.markerFor(labelOf(caller)));
+            await this.attempt(action, caller, "seen", undefined, { method: "GET", path });
+          }
+        }
+      }
+    }
+  }
+
+  // ---------- clean-up ----------
+
+  protected deleters?: Map<string, FoundAction>;
+
+  /** The action that deletes one record of a resource, if the app has one. */
+  protected deleterFor(resource: string): FoundAction | undefined {
+    if (!this.deleters) {
+      this.deleters = new Map();
+      for (const a of this.actions) {
+        if (a.kind === "record" && a.method === "DELETE" && a.resource && !this.deleters.has(a.resource)) this.deleters.set(a.resource, a);
+      }
+    }
+    return this.deleters.get(resource);
+  }
+
+  /** Write a new record to the journal, with how and as whom to delete it. */
+  protected note(ref: RecordRef): void {
+    if (!this.journal) return;
+    const del = this.deleterFor(ref.resource);
+    const owner = this.sessions.get(ref.owner);
+    this.journal.add({
+      resource: ref.resource,
+      id: ref.id,
+      ...(del ? { deletePath: this.recordPath(del, ref) } : {}),
+      ...(owner ? { owner: { label: owner.label, ...(owner.email ? { email: owner.email } : {}) } } : {}),
+    });
+  }
+
+  async cleanUp(): Promise<string[]> {
+    this.cleaning = true;
+    const failed: Array<{ rec: RecordRef; why: string }> = [];
+    // Children before parents, newest first.
+    const order = resourceOrder(this.config).reverse();
+    for (const resource of order) {
+      const del = this.deleterFor(resource);
+      for (const rec of [...this.records].reverse().filter((r) => r.resource === resource)) {
+        const owner = this.sessions.get(rec.owner);
+        if (!del || !owner) {
+          failed.push({ rec, why: `made ${owner ? "by " + rec.owner : "signed out"}${del ? "" : ", no delete action"}` });
+          continue;
+        }
+        const answer = await this.send(owner, "DELETE", this.recordPath(del, rec));
+        // A 404 may mean it's already gone (a test deleted it), or only "not yours":
+        // it goes through the same check as a failed delete before it's taken off the journal.
+        if (!answer || answer.status < 200 || answer.status > 299) {
+          failed.push({ rec, why: `delete as ${rec.owner} answered ${answer?.status ?? "nothing"}` });
+        } else {
+          this.journal?.remove(resource, rec.id);
+        }
+      }
+    }
+    // A child can go with its parent (comments with their booking): only list what's still there.
+    // Only an account that may see the record can tell it's gone: its owner, or a role allowed
+    // to act on others' records. A 404 to anyone else may just mean "not yours".
+    const leftovers: string[] = [];
+    const mayCross = new Set(this.config.can_access_others ?? []);
+    const privileged = this.accounts.filter((a) => !a.keyOf && mayCross.has(a.role));
+    for (const { rec, why } of failed) {
+      const readers = [this.sessions.get(rec.owner), ...privileged.map((a) => this.sessions.get(a.label))].filter((x): x is Session => x !== undefined);
+      let gone = readers.length > 0;
+      for (const who of readers) {
+        const seen = await this.readRecord(rec, who);
+        if (!seen || (seen.status !== 404 && seen.status !== 410)) {
+          gone = false;
+          break;
+        }
+      }
+      if (gone) {
+        this.journal?.remove(rec.resource, rec.id);
+        continue;
+      }
+      leftovers.push(`${rec.resource} ${rec.id} (${why})`);
+    }
+    return leftovers;
+  }
+
+}
+

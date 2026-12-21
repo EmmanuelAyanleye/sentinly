@@ -1,6 +1,9 @@
 // What one try is, and how its answer is read: result class, field names, leaked markers.
 
-export type ResultClass = "allowed" | "rejected" | "denied" | "error" | "other" | "skipped";
+export type ResultClass = "allowed" | "rejected" | "denied" | "error" | "other" | "skipped" | "unclear";
+
+/** What reading the record back as its owner showed after a write. */
+export type ReadBack = "changed" | "unchanged" | "gone" | "unknown";
 
 export interface TryRequest {
   method: string;
@@ -12,6 +15,8 @@ export interface TryRequest {
 export interface Try {
   /** "PATCH /api/bookings/{booking_id}" */
   action: string;
+  /** Which pass made it: main, extra_fields, variant:<name>, broken_token, param_swap or file_link. */
+  pass: string;
   /** The caller's role, or "anonymous" when signed out. */
   role: string;
   /** The caller's label, like "customer 1", or "signed out". */
@@ -34,8 +39,36 @@ export interface Try {
   fields: string[];
   /** Labels of other accounts whose markers came back in the answer. */
   leaks: string[];
+  /** After a write: what reading the record back as its owner showed. */
+  readBack?: ReadBack;
+  /** Extra fields that were sent and then read back with the sent value. */
+  stuck?: string[];
   /** Why it was skipped. */
   reason?: string;
+}
+
+const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+
+/**
+ * Compare a record read before and after a write. With an object body, only
+ * the fields the body set are compared, so fields the app changes by itself
+ * (timestamps) don't count.
+ */
+export function compareRecord(
+  before: { status: number; json: unknown } | undefined,
+  after: { status: number; json: unknown } | undefined,
+  body: unknown,
+): ReadBack {
+  if (!before || !after || before.status < 200 || before.status > 299) return "unknown";
+  if (after.status === 404 || after.status === 410) return "gone";
+  if (after.status < 200 || after.status > 299) return "unknown";
+  if (isObject(body) && isObject(before.json) && isObject(after.json)) {
+    const a = after.json;
+    const b = before.json;
+    const keys = Object.keys(body).filter((k) => k in a || k in b);
+    if (keys.length) return keys.some((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k])) ? "changed" : "unchanged";
+  }
+  return JSON.stringify(after.json) === JSON.stringify(before.json) ? "unchanged" : "changed";
 }
 
 /** The build spec's result classes. Only "allowed" counts as getting through. */

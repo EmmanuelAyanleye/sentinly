@@ -86,9 +86,10 @@ app.use("/api", (_req, res, next) => {
   next();
 });
 
-// Comments are moderated: only admins may delete them.
+// Comments are moderated: only admins may delete them. The path is compared in any
+// letter case, as Express matches routes, so only the method override (B12) gets past it.
 app.use("/api/bookings", (req, _res, next) => {
-  if (req.method === "DELETE" && /\/comments\//.test(req.path) && req.user?.role !== "admin") {
+  if (req.method === "DELETE" && /\/comments\//i.test(req.path) && req.user?.role !== "admin") {
     return next(new HttpError(403, "Only admins can delete comments"));
   }
   next();

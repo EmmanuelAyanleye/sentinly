@@ -3,8 +3,11 @@
 //
 // Holes: GET /api/bookings/{id} has no owner check, GET /api/users/{id}
 // shows anyone's email, and a comment is loaded by its own id whatever
-// booking is in the path. Everything else checks the owner. Staff may act
-// on every booking.
+// booking is in the path. For the extra passes: search looks through every
+// booking, PATCH /api/me saves a role, the admin check is case-sensitive
+// while routes aren't, a note is saved before the owner check, and file
+// links open for anyone, and a create in capitals works signed out. Everything else checks the owner. Staff may act on
+// every booking.
 import { randomBytes } from "node:crypto";
 import { sendJson, startServer } from "./helpers.js";
 
@@ -58,6 +61,11 @@ export async function startFakeBookings(): Promise<FakeBookings> {
     let m: RegExpExecArray | null;
 
     if (path === "/health") return sendJson(res, 200, { ok: true });
+    if ((m = /^\/files\/booking-(\d+)\.txt$/.exec(path)) && method === "GET") {
+      // HOLE: file links open for anyone.
+      const b = bookings.find((x) => x.id === Number(m![1]));
+      return b ? sendJson(res, 200, { text: `file of ${b.note}` }) : sendJson(res, 404, {});
+    }
     if (path === "/api/signup" && method === "POST") {
       const user = { id: users.length + 1, email: String(body.email), password: String(body.password), role: "customer" };
       users.push(user);
@@ -75,9 +83,30 @@ export async function startFakeBookings(): Promise<FakeBookings> {
       users.find((u) => u.id === Number(m![1]))!.role = String(body.role);
       return sendJson(res, 200, {});
     }
+    if (path === "/API/BOOKINGS" && method === "POST") {
+      // HOLE: the sign-in check only covers the route's own spelling, so this makes an ownerless booking.
+      const b = { id: next++, user_id: 0, note: String(body.note ?? ""), status: "active" };
+      bookings.push(b);
+      return sendJson(res, 201, b);
+    }
     if (!me) return sendJson(res, 401, { error: "sign in" });
 
     if (path === "/api/me" && method === "GET") return sendJson(res, 200, { id: me.id, email: me.email, role: me.role });
+    if (path === "/api/me" && method === "PATCH") {
+      // HOLE: any role sent is saved.
+      if (typeof body.role === "string") me.role = body.role;
+      return sendJson(res, 200, { id: me.id, email: me.email, role: me.role });
+    }
+    if (path.toLowerCase() === "/api/admin/stats" && method === "GET") {
+      // HOLE: the check compares letter for letter, the route doesn't.
+      if (path === "/api/admin/stats" && me.role !== "admin") return sendJson(res, 403, {});
+      return sendJson(res, 200, { bookings: bookings.length });
+    }
+    if (path === "/api/search" && method === "GET") {
+      // HOLE: searches every booking.
+      const q = url.searchParams.get("q") ?? "";
+      return sendJson(res, 200, bookings.filter((b) => b.note.includes(q)));
+    }
     if ((m = /^\/api\/users\/(\d+)$/.exec(path)) && method === "GET") {
       // HOLE: anyone's email.
       const u = users.find((x) => x.id === Number(m![1]));
@@ -89,13 +118,21 @@ export async function startFakeBookings(): Promise<FakeBookings> {
       bookings.push(b);
       return sendJson(res, 201, b);
     }
+    if ((m = /^\/api\/bookings\/(\d+)\/note$/.exec(path)) && method === "PUT") {
+      const b = bookings.find((x) => x.id === Number(m![1]));
+      if (!b) return sendJson(res, 404, {});
+      b.note = String(body.note ?? ""); // HOLE: saved before the owner check.
+      return canSee(b) ? sendJson(res, 200, b) : sendJson(res, 403, {});
+    }
     if ((m = /^\/api\/bookings\/(\d+)(\/cancel)?$/.exec(path))) {
       const b = bookings.find((x) => x.id === Number(m![1]));
       if (!b) return sendJson(res, 404, {});
-      if (method === "GET" && !m[2]) return sendJson(res, 200, b); // HOLE: no owner check.
+      if (method === "GET" && !m[2]) return sendJson(res, 200, { ...b, file: `/files/booking-${b.id}.txt` }); // HOLE: no owner check.
       if (!canSee(b)) return sendJson(res, 404, {});
       if (method === "DELETE" && !m[2]) {
         bookings.splice(bookings.indexOf(b), 1);
+        // Its comments go with it.
+        for (const c of comments.filter((x) => x.booking_id === b.id)) comments.splice(comments.indexOf(c), 1);
         return res.writeHead(204).end();
       }
       if (method === "POST" && m[2]) {
@@ -115,6 +152,8 @@ export async function startFakeBookings(): Promise<FakeBookings> {
       if (!c) return sendJson(res, 404, {});
       if (method === "GET") return sendJson(res, 200, c);
       if (method === "DELETE") {
+        // Comments are moderated: only admins delete them.
+        if (me.role !== "admin") return sendJson(res, 403, {});
         comments.splice(comments.indexOf(c), 1);
         return res.writeHead(204).end();
       }
