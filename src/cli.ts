@@ -35,21 +35,32 @@ program
 
 program
   .command("map")
-  .description("Sign in as every account, try every action, and save the raw results in sentinly/runs/")
+  .description("Sign in as every account, try every action, and write the lock file (or sentinly.lock.new if one exists)")
   .option("--config <path>", "config file", "sentinly.yml")
   .option("--json", "print JSON for CI or an AI coding tool")
   .option("--yes", "confirm the app runs against a test database without asking")
-  .action(async (opts: { config: string; json?: boolean; yes?: boolean }) => {
+  .option("--force", "overwrite sentinly.lock even when it exists")
+  .action(async (opts: { config: string; json?: boolean; yes?: boolean; force?: boolean }) => {
     const outcome = await runMap({
+      force: opts.force,
       configPath: opts.config,
       confirm: { yes: opts.yes, interactive: opts.json ? false : undefined },
       log: opts.json ? undefined : (line) => console.error(redact(line)),
     });
-    console.log(redact(opts.json ? JSON.stringify({ saved: outcome.saved, ...outcome.result }, null, 2) : formatMap(outcome)));
+    console.log(
+      redact(
+        opts.json
+          ? JSON.stringify({ saved: outcome.saved, lock: outcome.written.path, entries: outcome.written.lock.entries, ...outcome.result }, null, 2)
+          : formatMap(outcome),
+      ),
+    );
     process.exitCode = EXIT.ok;
   });
 
 program.parseAsync().catch((err: unknown) => {
-  console.error(redact(String((err as Error).message ?? err)));
+  const message = redact(String((err as Error).message ?? err));
+  // With --json, the error is JSON on stdout too, so a script never gets nothing.
+  if (process.argv.includes("--json")) console.log(JSON.stringify({ ok: false, error: message }, null, 2));
+  console.error(message);
   process.exitCode = EXIT.error;
 });

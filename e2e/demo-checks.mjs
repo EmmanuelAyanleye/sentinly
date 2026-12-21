@@ -2,7 +2,7 @@
 // Needs both demos running (FastAPI on 8000, Express on 3000) and `npm run build`.
 // Usage: node e2e/demo-checks.mjs
 import { spawnSync } from "node:child_process";
-import { readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -14,6 +14,11 @@ const env = {
   DEMO_ADMIN_EMAIL: process.env.DEMO_ADMIN_EMAIL ?? "admin@demo.local",
   DEMO_ADMIN_PASSWORD: process.env.DEMO_ADMIN_PASSWORD ?? ["admin", "pass"].join("-"),
 };
+
+// Start from no lock file, as a first map on a new project does.
+for (const demo of ["fastapi", "express"]) {
+  for (const f of ["sentinly.lock", "sentinly.lock.new"]) rmSync(join(here, demo, "sentinly", f), { force: true });
+}
 
 const results = [];
 const check = (demo, name, ok, detail = "") => results.push({ demo, name, ok: Boolean(ok), detail });
@@ -246,6 +251,87 @@ for (const demo of ["fastapi", "express"]) {
 }
 check("fastapi", "control: every other answer says no-store, so nothing is marked cacheable", !mapRuns.fastapi?.tries.some((t) => has(t, "cacheable")));
 check("express", "control: Express errors say nothing more than they should", !mapRuns.express?.tries.some((t) => has(t, "chatty_error")));
+
+// ---- section 9: the lock file and its colours ----
+const lockOf = (demo, file = "sentinly.lock") => join(here, demo, "sentinly", file);
+const readLockFile = (demo, file) => JSON.parse(readFileSync(lockOf(demo, file), "utf8"));
+// [hole, action, role, target, pass, colour]
+const COLOURS = {
+  fastapi: [
+    ["A1", "GET /api/bookings/{booking_id}", "customer", "other", "main", "red"],
+    ["A2", "PATCH /api/bookings/{booking_id}", "customer", "other", "main", "red"],
+    ["A3", "GET /api/users/{user_id}", "customer", "other", "main", "red"],
+    ["A4", "POST /api/bookings/{booking_id}/cancel", "anonymous", "other:customer", "main", "red"],
+    ["A5", "GET /api/bookings", "customer", "none", "main", "red"],
+    ["A6", "DELETE /api/bookings/{booking_id}", "staff", "other_tenant", "main", "red"],
+    ["A7", "GET /api/users/by-username/{username}/bookings", "customer", "other", "main", "red"],
+    ["A8", "GET /api/exports/bookings.csv", "customer", "none", "main", "red"],
+    ["A9", "PATCH /api/me", "customer", "none", "extra_fields", "red"],
+    ["A10", "PUT /api/bookings/{booking_id}/note", "customer", "other", "main", "red"],
+    ["A11", "GET /api/admin/stats", "broken_token", "none", "broken_token:alg_none", "red"],
+    ["A12", "GET /api/bookings/{booking_id}/receipt", "customer", "other", "variant:leading_zero", "red"],
+    ["A13", "GET /api/me", "staff", "none", "main", "yellow"],
+    ["A16", "GET /api/bookings/{booking_id}/status", "customer", "other", "main", "yellow"],
+    ["TA1", "POST /api/bookings/{booking_id}/refund", "customer", "other", "main", "green"],
+    ["TA3", "GET /api/bookings/{booking_id}/history", "customer", "other", "main", "yellow"],
+    ["staff in their own organisation", "DELETE /api/bookings/{booking_id}", "staff", "other", "main", "expected"],
+  ],
+  express: [
+    ["B1", "DELETE /api/bookings/{id}", "customer", "other", "main", "red"],
+    ["B2", "POST /api/bookings", "anonymous", "none", "main", "red"],
+    ["B3", "GET /api/bookings/{id}/invoice", "customer", "other", "main", "red"],
+    ["B4", "PUT /api/bookings/{id}", "customer", "other", "main", "red"],
+    ["B5", "GET /api/search?q=x", "customer", "other", "param_swap", "red"],
+    ["B6", "GET /api/bookings/{bookingId}/comments/{id}", "customer", "mixed", "main", "red"],
+    ["B7", "GET /api/bookings", "customer", "none", "param_swap", "red"],
+    ["B7 (count)", "GET /api/bookings", "customer", "none", "main", "yellow"],
+    ["B8", "PATCH /api/me", "customer", "none", "extra_fields", "red"],
+    ["B9", "PATCH /api/bookings/{id}", "customer", "own", "extra_fields", "red"],
+    ["B10", "PATCH /api/bookings/{id}", "readonly_key", "own", "main", "red"],
+    ["B11", "GET /api/reports/summary", "customer", "none", "main", "red"],
+    ["B12", "DELETE /api/bookings/{bookingId}/comments/{id}", "customer", "other", "variant:method_override", "red"],
+    ["B13", "GET /api/admin/stats", "customer", "none", "variant:letter_case", "red"],
+    ["B14", "GET /api/bookings/{id}/summary", "customer", "other", "main", "red"],
+    ["B15", "GET /api/me", "customer", "none", "main", "yellow"],
+    ["B16", "GET /files/{name}", "anonymous", "other:customer", "file_link", "red"],
+    ["TB1", "GET /api/bookings/{id}/public", "anonymous", "other:customer", "main", "expected"],
+    ["TB2", "GET /admin", "customer", "none", "main", "green"],
+    ["staff on others' bookings", "GET /api/bookings/{id}", "staff", "other", "main", "expected"],
+  ],
+};
+// Red is right only on a planted hole's action, or for a hole that touches every action.
+const RED_ACTIONS = {
+  fastapi: new Set(COLOURS.fastapi.filter((c) => c[5] === "red").map((c) => c[1])),
+  express: new Set(COLOURS.express.filter((c) => c[5] === "red").map((c) => c[1])),
+};
+const RED_ANYWHERE = {
+  fastapi: (e) => (e.notes ?? []).includes("cors_any_origin") || e.pass === "broken_token:alg_none", // A15, A11
+  express: () => false,
+};
+const lockBytes = {};
+for (const demo of ["fastapi", "express"]) {
+  if (!existsSync(lockOf(demo))) {
+    check(demo, "map wrote sentinly/sentinly.lock", false);
+    continue;
+  }
+  const lock = readLockFile(demo);
+  lockBytes[demo] = readFileSync(lockOf(demo), "utf8");
+  for (const [id, action, role, target, pass, colour] of COLOURS[demo]) {
+    const e = lock.entries.find((x) => x.action === action && x.role === role && x.target === target && x.pass === pass);
+    check(demo, `${id} is ${colour}`, e?.colour === colour, e ? `${e.colour}: ${e.why}` : "no such entry");
+  }
+  const stray = lock.entries.filter((e) => e.colour === "red" && !RED_ACTIONS[demo].has(e.action) && !RED_ANYWHERE[demo](e));
+  check(demo, "nothing outside the planted holes is red", stray.length === 0, stray.slice(0, 3).map((e) => `${e.action} ${e.role}>${e.target} [${e.pass}] ${e.why}`).join("; "));
+  check(demo, "the lock file has one entry per line, every entry unreviewed", lockBytes[demo].trimEnd().split("\n").length === lock.entries.length + 2 && lock.entries.every((e) => e.verdict === "unreviewed" && !e.approved));
+}
+// A second map on the same code: the lock stays untouched, and sentinly.lock.new has the same bytes.
+for (const demo of ["fastapi", "express"]) {
+  if (!lockBytes[demo]) continue;
+  const before = statSync(lockOf(demo)).mtimeMs;
+  const { code } = sentinly(demo, ["map"]);
+  check(demo, "a second map writes sentinly.lock.new and leaves sentinly.lock untouched", code === 0 && statSync(lockOf(demo)).mtimeMs === before && readFileSync(lockOf(demo), "utf8") === lockBytes[demo] && existsSync(lockOf(demo, "sentinly.lock.new")));
+  check(demo, "two runs on the same code give the same lock file, byte for byte", existsSync(lockOf(demo, "sentinly.lock.new")) && readFileSync(lockOf(demo, "sentinly.lock.new"), "utf8") === lockBytes[demo]);
+}
 
 // Without reset, writes Sentinly can't undo are never sent, and what it leaves is listed.
 {
