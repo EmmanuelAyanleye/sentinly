@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { commentBody } from "../action/comment.mjs";
+import { actionsFromHar } from "../src/actions/har.js";
 import { loadConfig } from "../src/config/load.js";
 import { minimalConfig, tempDir } from "./helpers.js";
 
@@ -39,5 +40,14 @@ describe("--url", () => {
     const dir = tempDir({ "sentinly.yml": minimalConfig("http://localhost:8000") });
     expect(loadConfig("sentinly.yml", dir, { SENTINLY_URL: "http://127.0.0.1:9000" }).config.app.url).toBe("http://127.0.0.1:9000");
     expect(loadConfig("sentinly.yml", dir, {}).config.app.url).toBe("http://localhost:8000");
+  });
+
+  it("still takes a browser recording made on the config's own address", () => {
+    const har = { log: { entries: [{ request: { method: "PATCH", url: "http://localhost:8000/api/me", postData: { mimeType: "application/json", text: '{"name":"x"}' } } }] } };
+    const recorded = actionsFromHar(har.log.entries as never, "http://127.0.0.1:9000", "http://localhost:8000");
+    expect(recorded.map((a) => a.key)).toEqual(["PATCH /api/me"]);
+    expect(actionsFromHar(har.log.entries as never, "http://127.0.0.1:9000")).toEqual([]);
+    const dir = tempDir({ "sentinly.yml": minimalConfig("http://localhost:8000") });
+    expect(loadConfig("sentinly.yml", dir, { SENTINLY_URL: "http://127.0.0.1:9000" }).urlInFile).toBe("http://localhost:8000");
   });
 });

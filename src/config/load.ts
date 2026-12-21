@@ -20,6 +20,8 @@ export interface LoadedConfig {
   path: string;
   /** Folder the config file lives in. Relative paths in the config start here. */
   dir: string;
+  /** app.url as the file has it, when --url (SENTINLY_URL) replaced it for this run. */
+  urlInFile?: string;
 }
 
 const ENV_PATTERN = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
@@ -87,6 +89,7 @@ export function loadConfig(path = DEFAULT_CONFIG, cwd = process.cwd(), env = pro
   const config = parseConfig(text, env);
   // --url (or SENTINLY_URL): the address to use this time, like the one a CI workflow starts the app on.
   // The local-only check applies to it like any other address.
+  const urlInFile = config.app.url;
   if (env.SENTINLY_URL) config.app.url = env.SENTINLY_URL;
-  return { config, path: abs, dir: dirname(abs) };
+  return { config, path: abs, dir: dirname(abs), ...(env.SENTINLY_URL ? { urlInFile } : {}) };
 }
