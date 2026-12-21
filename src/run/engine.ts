@@ -11,7 +11,8 @@ import { HttpClient, joinUrl } from "../http.js";
 import { signIn } from "../auth/signin.js";
 import { dropLeftJournal, Journal, readLeftJournal, setLeftJournalAside, type HelperItem, type JournalData } from "./journal.js";
 import { removeItems, supabaseStatus } from "../helpers/supabase.js";
-import { ANONYMOUS, MainPass, RunStopped, type RecordRef, type StopFlag } from "./main-pass.js";
+import { ANONYMOUS, endsOwnAccount, MainPass, RunStopped, type RecordRef, type StopFlag } from "./main-pass.js";
+export { endsOwnAccount };
 import { CheckedRun } from "./checks.js";
 import { actionInScope, type Scope } from "../lock/scope.js";
 import { supabaseChecks, type SupabaseCaller } from "../helpers/supabase-checks.js";
@@ -55,6 +56,8 @@ export interface RunResult {
   tries: Try[];
   /** Actions not tried at all, and why. */
   skipped: Array<{ action: string; reason: string }>;
+  /** Actions tried, but not in every way, and why. */
+  partly?: Array<{ action: string; reason: string }>;
   /** Things Sentinly made and couldn't remove. */
   leftovers: string[];
   reset: { before: boolean; after: boolean };
@@ -79,15 +82,6 @@ async function waitReady(config: Config, http: HttpClient, timeoutMs: number): P
 
 const KIND_ORDER = { plain: 0, create: 1, record: 2, unmatched: 3 } as const;
 
-/**
- * An action that deletes or closes the caller's own account, like DELETE /users/me. Tried
- * last of all, once nothing else in the run needs the test accounts.
- */
-export function endsOwnAccount(method: string, path: string): boolean {
-  const own = /\/(me|self|account|my-account)$/i;
-  const closing = /\/(me|self|account|my-account)\/(delete|deactivate|close|disable|cancel)$/i;
-  return (method === "DELETE" && own.test(path)) || ((method === "POST" || method === "PATCH" || method === "PUT") && closing.test(path));
-}
 
 /** Reset if set, otherwise delete what this run made. Returns what's left. */
 async function finishCleanUp(loaded: LoadedConfig, pass: MainPass | undefined, journal: Journal | undefined, log: (line: string) => void): Promise<string[]> {
@@ -301,7 +295,12 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
       run.tries.push(...checks);
     }
     // Last of all: actions that delete the caller's own account. Nothing after them signs in.
-    for (const action of lastOfAll) await pass.tryPlainAction(action);
+    for (const action of lastOfAll) {
+      const before = run.tries.length;
+      await pass.tryPlainAction(action);
+      await run.repeatClosing(run.tries.slice(before));
+      pass.partly.push({ action: action.key, reason: "tried last, since it closes the account it's sent as: no variants, broken tokens or extra fields, and only signed out's results were repeated" });
+    }
     if (lastOfAll.length) log(`tried last, since they close the account: ${lastOfAll.map((a) => a.key).join(", ")}`);
     log(`${run.tries.length} tries`);
   } catch (err) {
@@ -348,6 +347,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
     skipped: [...map.skipped.map((s) => ({ action: s.key, reason: s.reason })), ...pass.skipped].sort((a, b) =>
       a.action < b.action ? -1 : a.action > b.action ? 1 : 0,
     ),
+    ...(pass.partly.length ? { partly: [...pass.partly] } : {}),
     leftovers,
     reset: { before: Boolean(config.reset), after: Boolean(config.reset) },
   };

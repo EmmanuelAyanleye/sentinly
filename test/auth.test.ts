@@ -284,3 +284,14 @@ describe("{unique} in a body", () => {
     expect(a.note).toBe("sn-mark-1");
   });
 });
+
+describe("a repeat's {unique}", () => {
+  it("swaps every value {unique} gave for a new one, the same new one everywhere, and nothing else", async () => {
+    const { fillValue, withFreshUnique } = await import("../src/auth/template.js");
+    const sent = fillValue({ email: "sentinly-{unique}@example.com", again: "{unique}", id: "deadbeef", n: 3 }, {}) as Record<string, unknown>;
+    const fresh = withFreshUnique(sent) as Record<string, unknown>;
+    expect(fresh.email).not.toBe(sent.email);
+    expect(fresh.email).toBe(`sentinly-${fresh.again}@example.com`);
+    expect(fresh).toMatchObject({ id: "deadbeef", n: 3 });
+  });
+});

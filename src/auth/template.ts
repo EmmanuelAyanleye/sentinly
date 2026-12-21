@@ -12,7 +12,37 @@ const PLACEHOLDER = /\{([A-Za-z_][A-Za-z0-9_]*)\}/g;
  */
 export function fillValue(value: unknown, vars: Vars): unknown {
   // {unique}: different on every fill, for fields an app keeps unique, like a user's email.
-  return fill(value, vars.unique === undefined ? { ...vars, unique: randomBytes(4).toString("hex") } : vars);
+  return fill(value, vars.unique === undefined ? { ...vars, unique: newUnique() } : vars);
+}
+
+/** Every {unique} value handed out in this process, so a repeat can swap each for a new one. */
+const issued = new Set<string>();
+
+function newUnique(): string {
+  const value = randomBytes(4).toString("hex");
+  issued.add(value);
+  return value;
+}
+
+/**
+ * The same value with every {unique} it was filled with replaced by a new one (the same new
+ * one everywhere within it). A repeat sends this, since an app refuses a unique field twice.
+ */
+export function withFreshUnique<T>(value: T): T {
+  const fresh = new Map<string, string>();
+  const swap = (text: string): string =>
+    text.replace(/[0-9a-f]{8}/g, (hex) => {
+      if (!issued.has(hex)) return hex;
+      if (!fresh.has(hex)) fresh.set(hex, newUnique());
+      return fresh.get(hex)!;
+    });
+  const walk = (v: unknown): unknown => {
+    if (typeof v === "string") return swap(v);
+    if (Array.isArray(v)) return v.map(walk);
+    if (v !== null && typeof v === "object") return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)]));
+    return v;
+  };
+  return walk(value) as T;
 }
 
 function fill(value: unknown, vars: Vars): unknown {

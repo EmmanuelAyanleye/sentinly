@@ -99,6 +99,11 @@ if (run) {
   const reds = entries.filter((e) => e.colour === "red").map((e) => `${e.action} ${e.role}>${e.target} ${e.pass}`);
   // The one red is real: in development mode the template adds POST /api/v1/private/users/, which makes users with no sign-in.
   check("the only red is the development-only route that makes users with no sign-in", reds.length === 1 && reds[0] === "POST /api/v1/private/users/ anonymous>none main", reds.join("; "));
+  // Confirmed by its repeat, which sends a new email (the route answers 500 on one it has seen).
+  const red = entries.find((e) => e.colour === "red");
+  check("that red was repeated and happened again: not flaky, not unrepeated", red && !red.flaky && !(red.notes ?? []).includes("not_repeated"), JSON.stringify({ flaky: red?.flaky, notes: red?.notes }));
+  const unrepeated = entries.filter((e) => (e.notes ?? []).includes("not_repeated")).map((e) => `${e.action} ${e.role} ${e.pass}`);
+  check("no likely hole is left unrepeated", unrepeated.length === 0, unrepeated.join("; "));
   const items = (role, target) => entries.filter((e) => e.pass === "main" && e.role === role && e.target === target && /\/items\/\{id\}$/.test(e.action));
   check("a user can't read, edit or delete another user's item", items("user", "other").length === 3 && items("user", "other").every((e) => e.result === "denied"));
   // Allowed and never red; some are still yellow for another reason (the app sends no Cache-Control).

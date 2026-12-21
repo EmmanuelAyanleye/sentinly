@@ -49,8 +49,10 @@ Mapping it turned up gaps the demos didn't have, all fixed in section 18:
 - Collections end in a slash (`POST /items/` next to `/items/{id}`).
 - Test accounts used `@sentinly.test`, which Python's email-validator refuses. They now use
   `@example.com`, which takes no mail. Record bodies get a fresh address each time through the
-  new `{unique}` placeholder.
+  new `{unique}` placeholder, and a repeat sends a new one too, so the one red is confirmed.
 - `DELETE /users/me` deleted a test account partway through the run. Actions that close the
-  caller's own account now run last of all.
-- A health check was flagged as cacheable. Answers to actions open to signed-out users no
-  longer are.
+  caller's own account now run last of all, and signed out's likely holes on them are repeated
+  at once. The report lists them as tried only in part: no variants, broken tokens or extra
+  fields.
+- A health check was flagged as cacheable. A signed-in answer that's byte for byte what signed
+  out got no longer is.
