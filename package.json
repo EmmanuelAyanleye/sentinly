@@ -1,9 +1,31 @@
 {
   "name": "sentinly",
-  "version": "0.0.0",
+  "version": "0.1.0",
   "description": "Signs in to your app as every kind of user, tries every action, and writes down who can see and do what.",
+  "keywords": [
+    "security",
+    "access-control",
+    "authorization",
+    "permissions",
+    "idor",
+    "bola",
+    "rbac",
+    "testing",
+    "cli",
+    "fastapi",
+    "django",
+    "supabase",
+    "express"
+  ],
   "license": "MIT",
-  "private": true,
+  "homepage": "https://github.com/EmmanuelAyanleye/sentinly#readme",
+  "bugs": {
+    "url": "https://github.com/EmmanuelAyanleye/sentinly/issues"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/EmmanuelAyanleye/sentinly.git"
+  },
   "type": "module",
   "engines": {
     "node": ">=20"
@@ -12,26 +34,31 @@
     "sentinly": "dist/cli.js"
   },
   "files": [
-    "dist"
+    "dist",
+    "README.md",
+    "LICENSE"
   ],
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p tsconfig.json --noEmit",
     "test": "vitest run",
-    "test:watch": "vitest"
+    "test:watch": "vitest",
+    "build:binary": "node scripts/build-binary.mjs",
+    "prepublishOnly": "npm run build && npm test"
   },
-  "repository": {
-    "type": "git",
-    "url": "git+https://github.com/EmmanuelAyanleye/sentinly.git"
-  },
-  "devDependencies": {
-    "@types/node": "^20.19.43",
-    "typescript": "^5.9.3",
-    "vitest": "^4.1.12"
+  "publishConfig": {
+    "access": "public"
   },
   "dependencies": {
     "commander": "^14.0.3",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
+  },
+  "devDependencies": {
+    "@types/node": "^20.19.43",
+    "esbuild": "0.28.2",
+    "postject": "1.0.0-alpha.6",
+    "typescript": "^5.9.3",
+    "vitest": "^4.1.12"
   }
 }
