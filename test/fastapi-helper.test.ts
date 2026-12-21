@@ -125,6 +125,11 @@ describe("the FastAPI helper", () => {
     expect(remoteDatabaseSetting(tempDir(), { SQLALCHEMY_DATABASE_URI: "sqlite:///./test.db", POSTGRES_HOST: "/var/run/postgresql" })).toBeUndefined();
     expect(remoteDatabaseSetting(tempDir(), { DATABASE_URL: "postgresql://u:p@localhost:5432,10.0.0.9:5432/x" })).toMatch(/10\.0\.0\.9/);
     expect(remoteDatabaseSetting(tempDir(), { PGHOST: "203.0.113.10" })).toMatch(/PGHOST in the environment points to 203\.0\.113\.10/);
+    // libpq takes the host from the query when the URL has none, and hostaddr ahead of the host.
+    expect(remoteDatabaseSetting(tempDir(), { DATABASE_URL: "postgresql://u:p@/prod?host=203.0.113.10" })).toMatch(/203\.0\.113\.10/);
+    expect(remoteDatabaseSetting(tempDir(), { DATABASE_URL: "postgresql://u:p@localhost/prod?sslmode=disable&hostaddr=10.0.0.9" })).toMatch(/10\.0\.0\.9/);
+    expect(remoteDatabaseSetting(tempDir(), { DATABASE_URL: "postgresql:///prod?host=%2Fvar%2Frun%2Fpostgresql,db.example.com" })).toMatch(/db\.example\.com/);
+    expect(remoteDatabaseSetting(tempDir(), { DATABASE_URL: "postgresql://u:p@/prod?host=%2Fvar%2Frun%2Fpostgresql" })).toBeUndefined();
   });
 
   it("says it loads the app's code before it does", () => {

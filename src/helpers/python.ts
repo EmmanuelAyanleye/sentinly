@@ -92,19 +92,29 @@ function readDotEnv(file: string): Record<string, string> {
   return out;
 }
 
-/** The hosts a setting points to: a URL's host(s), or the value itself. Empty when it's a local file or socket. */
+/**
+ * The hosts a setting points to: a URL's host(s), plus any host= or hostaddr= in its query
+ * (libpq connects there, ahead of or instead of the host part), or the value itself.
+ * Empty when it's a local file or socket.
+ */
 export function hostsOf(value: string): string[] {
   const v = value.trim();
   if (!v || /^sqlite/i.test(v)) return [];
-  const url = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?([^/?#]*)/i.exec(v);
-  const hostPart = url ? decodeURIComponent(url[1]!) : v;
-  if (!hostPart || hostPart.startsWith("/")) return [];
-  // "a:5432,b:5432" or "[::1]:5432"
-  return hostPart
-    .split(",")
-    .map((h) => h.trim())
-    .filter(Boolean)
-    .map((h) => (h.startsWith("[") ? h.slice(0, h.indexOf("]") + 1) : h.replace(/:\d+$/, "")));
+  const list = (part: string) =>
+    part
+      .split(",")
+      .map((h) => h.trim())
+      .filter(Boolean)
+      .map((h) => (h.startsWith("[") ? h.slice(0, h.indexOf("]") + 1) : h.replace(/:\d+$/, "")))
+      .filter((h) => !h.startsWith("/"));
+  const url = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/?#]*@)?([^/?#]*)[^?#]*(?:\?([^#]*))?/i.exec(v);
+  if (!url) return list(v);
+  const out = list(decodeURIComponent(url[1]!));
+  for (const pair of (url[2] ?? "").split("&")) {
+    const [k, val] = pair.split("=");
+    if (val !== undefined && /^(host|hostaddr)$/i.test(decodeURIComponent(k!))) out.push(...list(decodeURIComponent(val.replace(/\+/g, " "))));
+  }
+  return out;
 }
 
 export const isLocalHost = (host: string): boolean => LOCAL_HOSTS.has(host.toLowerCase()) || host.startsWith("/");
