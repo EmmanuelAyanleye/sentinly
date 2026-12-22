@@ -3,13 +3,15 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
 import { formatAuto, runAuto, type AutoOutcome } from "../src/commands/auto.js";
+import { assumptionsOf } from "../src/config/assumptions.js";
 import { parseConfig } from "../src/config/load.js";
 import { buildEntries, NO_EFFECT, recolour, type LockEntry } from "../src/lock/entries.js";
+import { contextFromLock } from "../src/lock/scope.js";
 import { groupFindings } from "../src/report/findings.js";
 import { checkedText, hint, sentence } from "../src/report/hints.js";
-import { sameField } from "../src/run/owned.js";
+import { safeKey, sameField } from "../src/run/owned.js";
 import type { Try } from "../src/run/results.js";
-import { mixedApp, nothingToDoApp, trackingApp } from "./alarm-apps.js";
+import { leakyApp, mixedApp, nothingToDoApp, trackingApp } from "./alarm-apps.js";
 import { minimalConfig } from "./helpers.js";
 
 const app = (make: () => string) => {
@@ -38,6 +40,10 @@ describe("what a request made is its caller's own", () => {
       expect(e.why).not.toContain("private field");
     }
     expect(entry(a.o, "GET /orders/{id}", "member", "own").exposed).toBeUndefined();
+  });
+
+  it("flags a key that turns out to be in the other account's records too, and a courier's whose id is the order's number", () => {
+    expect(entry(a.o, "GET /orders/{id}/label", "member", "own")).toMatchObject({ colour: "yellow", exposed: ["api_token", "carrier_secret"], notes: expect.arrayContaining(["private_field"]) });
   });
 
   it("still flags the token of an order somebody else made", () => {
@@ -89,6 +95,62 @@ describe("data anyone can see isn't somebody else's", () => {
   });
 });
 
+describe("a leak that looks like something fine", () => {
+  const a = app(leakyApp);
+  const all = () => a.o.map!.written.lock.entries;
+
+  it("counts only what signed out really got as public", () => {
+    // The board shows an email too, but only to members.
+    expect(entry(a.o, "GET /board", "anonymous").theirs?.every((f) => f.field === "title")).toBe(true);
+    expect(entry(a.o, "GET /people")).toMatchObject({ colour: "red", leaks: ["member 2"], theirs: [{ of: "member 2", field: "email" }] });
+  });
+
+  it("flags a key in the caller's own record that every account gets, or that's somebody else's", () => {
+    expect(entry(a.o, "GET /tasks/{id}/receipt", "member", "own").exposed).toEqual(["stripe_secret"]);
+    expect(entry(a.o, "GET /tasks/{id}/helper", "member", "own").exposed).toEqual(["api_token"]);
+    // Its own link is fine, even where it names the owner.
+    for (const own of ["GET /tasks/{id}", "GET /tasks/{id}/share", "GET /tasks/{id}/people"]) expect([own, entry(a.o, own, "member", "own").exposed]).toEqual([own, undefined]);
+  });
+
+  it("flags the app's own key in an answer to a create, and a password hash even for its owner", () => {
+    // The same one for both accounts, and one that was already there before anybody made a badge.
+    expect(entry(a.o, "POST /tasks").exposed).toEqual(["mail_secret"]);
+    expect(entry(a.o, "POST /badges").exposed).toEqual(["map_token"]);
+    expect(entry(a.o, "GET /me").exposed).toEqual(["app_secret", "password_hash"]);
+  });
+
+  it("knows a secret by what it's inside, and short reset codes", () => {
+    expect(entry(a.o, "GET /team").exposed).toEqual(["api_key.value", "password.salt", "password.value", "reset_token", "session_tokens.{key}", "tokens.access", "tokens.refresh"]);
+  });
+
+  it("never writes an id, an email or a session key down as the name of a field", () => {
+    const e = entry(a.o, "GET /online");
+    expect(e.theirs).toEqual([{ of: "member 2", field: "{key}.email" }]);
+    expect(e.fields).toEqual(["{key}"]);
+    expect(sentence(e)).toBe("A member sent GET /online and got back member 2's email.");
+    const written = readFileSync(join(a.dir, "sentinly/sentinly.lock"), "utf8");
+    expect(written).not.toMatch(/sess_|made-up-|acc-1/);
+    expect(a.html).not.toMatch(/sess_[a-z0-9]{6}/);
+  });
+
+  it("gives a visitor's key to that visitor only in the answer that made it", () => {
+    expect(entry(a.o, "POST /visits", "anonymous").exposed).toBeUndefined();
+    expect(entry(a.o, "GET /visits/recent", "anonymous").exposed).toEqual(["visitor_token"]);
+    expect(entry(a.o, "POST /ping", "anonymous").exposed).toEqual(["visitor_token"]);
+  });
+
+  it("knows that a record made by an action the config doesn't list is its caller's", () => {
+    expect(all().filter((e) => e.action === "GET /tasks/{id}" && e.role === "member" && e.target === "seen" && e.colour === "red")).toEqual([]);
+  });
+
+  it("tells names from data", () => {
+    const names = ["email", "address1", "addressLine2", "sha256", "oauth2Token", "last_30", "p95", "iPhone12Model", "internationalStandardBookNumber", "2faEnabled", "x-request-id", "created_at", "en-US", "html5", "S3BucketName", "24h", "base64", "md5Hash", "tracking_token", "isoAlpha3Code", "Full name"];
+    expect(names.map(safeKey)).toEqual(names);
+    const data: Array<[string, string]> = [["ada@example.com", "{email}"], ["17", "{id}"], ["user_17", "{id}"], ["2026-12-22", "{id}"], ["3f2b8c1e-1111-4222-8333-444455556666", "{id}"], ["sess_iowb7e01", "{key}"], [["sk", "live", "51Hq8ZtR2v"].join("_"), "{key}"], ["9f86d081884c7d659a2f", "{key}"], [[{ alg: "none" }, { sub: "1" }, "signature"].map((x) => Buffer.from(JSON.stringify(x)).toString("base64url")).join("."), "{key}"], ["V1StGXR8_Z5jdHi6B-myT", "{key}"], ["sn-mark-ab12cd-member-1", "{key}"]];
+    expect(data.map(([k]) => [k, safeKey(k)])).toEqual(data);
+  });
+});
+
 describe("a write that had nothing to change", () => {
   const a = app(nothingToDoApp);
 
@@ -137,6 +199,56 @@ describe("the fix, and how often", () => {
       expect(hint(stuck!, framework)).toContain("plan");
       expect(hint(stuck!, framework)).not.toMatch(/organisation|owner/);
     }
+  });
+
+  /** A title of member 2's, as customer 1 sees it at /digest and signed out at /jobs. */
+  const field = (name: string, value: string) => ({ of: "customer 2", field: name, value });
+  const board = { ...config, public: ["GET /jobs"] };
+  const digest = { action: "GET /digest", target: "none", leaks: ["customer 2"] };
+  const jobs = (theirs: Try["theirs"], over: Partial<Try> = {}): Partial<Try> => ({ action: "GET /jobs", role: "anonymous", caller: "signed out", target: "none", leaks: ["customer 2"], theirs: theirs!, ...over });
+  const judged = (...tries: Array<Partial<Try>>) => buildEntries(tries.map(t), board).find((e) => e.action === "GET /digest")!;
+
+  it("takes a field for public only where it's the same one, with every value of it", () => {
+    const title = { ...digest, theirs: [field("job.title", "a")] };
+    expect(judged(title, jobs([field("title", "a")]))).toMatchObject({ colour: "green", leaks: [] });
+    // The same text, under another name.
+    expect(judged(title, jobs([field("summary", "a")])).colour).toBe("red");
+    // Two of them came back, and only one is on the public list.
+    const both = { ...digest, theirs: [field("job.title", "a"), field("job.title", "b")] };
+    for (const one of ["a", "b"]) expect(judged(both, jobs([field("title", one)])).colour).toBe("red");
+    expect(judged(both, jobs([field("title", "a"), field("title", "b")])).colour).toBe("green");
+  });
+
+  it("doesn't take what signed out gets by a trick, or only members get, for public", () => {
+    const title = { ...digest, theirs: [field("job.title", "a")] };
+    const shut = jobs([], { result: "denied", status: 401, leaks: [] });
+    expect(judged(title, shut, jobs([field("title", "a")], { pass: "variant:double_slash" })).colour).toBe("red");
+    expect(judged(title, jobs([], { leaks: [] }), jobs([field("title", "a")], { role: "customer", caller: "customer 1" })).colour).toBe("red");
+  });
+
+  it("remembers what was public in a check of only part of the app", () => {
+    const title = { ...digest, theirs: [field("job.title", "a")] };
+    const old = buildEntries([t(title), t(jobs([field("title", "a")]))], board);
+    const scoped = (scope: Parameters<typeof contextFromLock>[1], ...tries: Array<Partial<Try>>) => buildEntries(tries.map(t), board, contextFromLock(old, scope)).find((e) => e.action === "GET /digest")!;
+    expect(scoped({ actions: ["GET /digest"] }, title)).toMatchObject({ colour: "green", leaks: [] });
+    // Only as a customer: /jobs was tried, but not signed out.
+    expect(scoped({ roles: ["customer"] }, title, jobs([field("title", "a")], { role: "customer", caller: "customer 1" })).colour).toBe("green");
+    // Tried again signed out, and it doesn't show it any more.
+    expect(scoped({ actions: ["GET /digest", "GET /jobs"] }, title, jobs([], { leaks: [] })).colour).toBe("red");
+  });
+
+  it("says how many results depend on a guess, on other actions too", () => {
+    const guessed = { ...board, assumptions: { public: { "GET /jobs": { public: true, confidence: "high" as const, reason: "x", by: "guess" as const } }, roles: {} } };
+    const entries = buildEntries([t({ ...digest, theirs: [field("job.title", "a")] }), t(jobs([field("title", "a")]))], guessed);
+    expect(entries.map((e) => e.colour).sort()).toEqual(["expected", "green"]);
+    // The board itself, and the digest that only repeats it.
+    expect(assumptionsOf(guessed, entries)).toMatchObject([{ about: "GET /jobs", hides: 2 }]);
+    expect(recolour(entries, { ...guessed, public: [] }).filter((e) => e.colour === "red")).toHaveLength(2);
+  });
+
+  it("keeps different causes on one action apart", () => {
+    const entries = build({}, { target: "own", pass: "extra_fields", stuck: ["plan"] }, { target: "none", leaks: ["customer 2"] });
+    expect(groupFindings(entries.filter((e) => e.colour === "red"))).toHaveLength(3);
   });
 
   it("shows the same action and cause once, with every try behind it", () => {

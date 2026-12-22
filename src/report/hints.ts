@@ -52,7 +52,8 @@ export const listed = (all: string[]): string => (all.length < 2 ? (all[0] ?? ""
 function closedFields(e: LockEntry, of?: string): string[] {
   const fields = (e.theirs ?? []).filter((f) => !f.public && (of === undefined || f.of === of)).map((f) => f.field);
   // Somewhere in a page or a text: there's no field to name.
-  return fields.includes("") ? [] : [...new Set(fields.map((f) => f.split(".").at(-1)!))];
+  const names = fields.map((f) => f.split(".").filter((p) => !/^\{\w+\}$/.test(p)).at(-1) ?? "");
+  return names.includes("") ? [] : [...new Set(names)];
 }
 
 /** "customer 2's email and phone", "data of customer 2", or "data of 8 other accounts" when there are many. */

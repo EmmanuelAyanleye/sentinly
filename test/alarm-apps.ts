@@ -3,7 +3,7 @@ import { ROUTER_MAIN, smallApp } from "./small-app.js";
 
 const readme = (rows: Array<[string, string]>) => ({ "README.md": `| Route | Who |\n|---|---|\n${rows.map(([r, w]) => `| \`${r}\` | ${w} |`).join("\n")}\n` });
 
-/** A public list, and an order anyone can place, which answers with a tracking token. HOLE: anyone signed in can read any order, token and all. */
+/** A public list, and an order anyone can place, which answers with a tracking token. HOLES: anyone signed in can read any order, token and all, and every label has the app's own key and its courier's. */
 export const trackingApp = () =>
   smallApp(
     ROUTER_MAIN(`
@@ -24,6 +24,10 @@ app.post("/orders", (req, res) => {
   const order = { id: orders.length + 1, note, tracking_token: key(), receipt: { number: "R" + orders.length, secret: key() }, owner: req.user?.id };
   orders.push(order);
   res.json(201, order);
+});
+app.get("/orders/:id/label", (req, res) => {
+  const order = orders.find((o) => o.id === Number(req.params.id) && req.user && o.owner === req.user.id);
+  return order ? res.json(200, { print: "A6", carrier_secret: "made-up-carrier-key", courier: { id: order.id, name: "Sam", api_token: "made-up-sam-key-" + order.id } }) : res.json(404, {});
 });
 app.get("/orders/:id", (req, res) => {
   if (!req.user) return res.json(401, {});
@@ -89,4 +93,60 @@ app.patch("/posts/:id", (req, res) => {
   return mine(req) ? res.json(200, { ok: true }) : res.json(403, {});
 });
 `),
+  );
+
+/**
+ * Leaks that look like something fine: a board that names its posters only to members, a list of
+ * those members, the app's own key and a helper's in the caller's own task, keys in odd shapes, and
+ * answers whose field names are session ids. Next to them, a share link that is the caller's own.
+ */
+export const leakyApp = () =>
+  smallApp(
+    ROUTER_MAIN(`
+const tasks = [];
+const key = () => Math.random().toString(36).slice(2).padEnd(16, "k7");
+const APP_KEY = "made-up-app-key", SAMS_KEY = "made-up-sam-key";
+const mine = (req) => tasks.find((t) => t.id === Number(req.params.id) && t.owner === req.user?.id);
+const member = (handler) => (req, res) => (req.user ? handler(req, res) : res.json(401, {}));
+const own = (handler) => (req, res) => (mine(req) ? handler(mine(req), res, req) : res.json(404, {}));
+app.post("/tasks", member((req, res) => {
+  const { title } = req.body;
+  if (!title) return res.json(400, { error: "title is needed" });
+  const task = { id: tasks.length + 1, title, share_token: key(), owner: req.user.id };
+  tasks.push(task);
+  res.json(201, { ...task, mail_secret: "made-up-mail-key" });
+}));
+app.get("/settings", member((req, res) => res.json(200, { theme: "dark", map_token: "made-up-map-key" })));
+app.post("/badges", member((req, res) => res.json(201, { badge: { map_token: "made-up-map-key", door_token: key() } })));
+app.get("/me", member((req, res) => res.json(200, { email: req.user.email, api_token: "at-" + req.user.id + "-k2j4h5", app_secret: "made-up-settings-key", password_hash: "$2b$10$" + req.user.id })));
+app.get("/tasks/:id", own((task, res) => res.json(200, task)));
+app.get("/tasks/:id/receipt", own((task, res) => res.json(200, { total: 5, stripe_secret: APP_KEY })));
+app.get("/tasks/:id/helper", own((task, res) => res.json(200, { title: task.title, assigned: { name: "Sam", api_token: SAMS_KEY } })));
+app.get("/tasks/:id/share", own((task, res) => res.json(200, { link: { share_token: task.share_token }, owner: { id: task.owner, share_token: task.share_token } })));
+app.get("/tasks/:id/people", own((task, res, req) => res.json(200, { title: task.title, owner: { id: task.owner, api_token: "at-" + task.owner + "-k2j4h5" }, sender: { email: req.user.email, api_token: "at-" + task.owner + "-k2j4h5" } })));
+app.post("/tasks/:id/copy", own((task, res, req) => {
+  const copy = { ...task, id: tasks.length + 1, share_token: key() };
+  tasks.push(copy);
+  res.json(201, { task_id: copy.id });
+}));
+app.get("/board", (req, res) => res.json(200, tasks.map((t) => ({ title: t.title, ...(req.user ? { email: users.find((u) => u.id === t.owner).email } : {}) }))));
+app.get("/people", member((req, res) => res.json(200, users.map((u) => ({ email: u.email })))));
+app.get("/team", member((req, res) => res.json(200, users.map((u) => ({
+  id: u.id,
+  tokens: { access: "acc-" + u.id + "-k2j4h5", refresh: "ref-" + u.id + "-k2j4h5" },
+  api_key: { value: "val-" + u.id + "-k2j4h5", label: "my-laptop-key" },
+  password: { salt: "s" + u.id, value: "v" + u.id },
+  reset_token: String(100006 + u.id),
+  session_tokens: { ["sess_" + key()]: key() },
+})))));
+app.get("/online", member((req, res) => res.json(200, Object.fromEntries(users.map((u) => ["sess_" + key(), { email: u.email }])))));
+const visits = [];
+app.get("/visits/recent", (req, res) => res.json(200, visits.filter((v) => !v.by)));
+app.post("/visits", (req, res) => {
+  visits.push({ visitor_token: key(), by: req.user?.id });
+  res.json(201, { pass: visits.at(-1) });
+});
+app.post("/ping", (req, res) => res.json(200, { visitor_token: key() }));
+`),
+    readme([["GET /board", "Anyone"], ["GET /visits/recent", "Anyone"], ["POST /visits", "Anyone"], ["POST /ping", "Anyone"]]),
   );

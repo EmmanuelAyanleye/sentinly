@@ -1,5 +1,5 @@
 // What one try is, and how its answer is read: result class, field names, leaked markers.
-import type { TheirField } from "./owned.js";
+import { safeKey, type TheirField } from "./owned.js";
 
 export type ResultClass = "allowed" | "rejected" | "denied" | "error" | "other" | "skipped" | "unclear";
 
@@ -135,7 +135,8 @@ export function fieldsOf(json: unknown): string[] {
   let obj: unknown = json;
   if (Array.isArray(json)) obj = json.find((x) => x !== null && typeof x === "object" && !Array.isArray(x));
   if (obj === null || typeof obj !== "object" || Array.isArray(obj)) return [];
-  return Object.keys(obj).sort();
+  // A name that is data is written once, however many there are.
+  return [...new Set(Object.keys(obj).map(safeKey))].sort();
 }
 
 export interface Marked {

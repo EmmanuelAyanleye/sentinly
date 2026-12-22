@@ -188,8 +188,10 @@ export interface EntryContext {
 
 /** Where anyone signed out sees the same fields of the same accounts, by action. */
 function shownToAll(tries: Try[], open: Set<string>, old: LockEntry[]) {
-  const shown = tries.filter((t) => t.result === "allowed" && open.has(t.action) && t.theirs?.length);
-  const tried = new Set(tries.map((t) => t.action));
+  // Only what signed out really got. An open action may say more to somebody who's signed in.
+  const signedOut = tries.filter((t) => t.role === "anonymous");
+  const shown = signedOut.filter((t) => t.result === "allowed" && open.has(t.action) && t.theirs?.length);
+  const tried = new Set(signedOut.map((t) => t.action));
   const before = new Map(old.map((e) => [`${e.action}\n${e.role}\n${e.target}\n${e.pass}`, e.theirs ?? []]));
   return (list: Try[]): LockEntry["theirs"] => {
     const fields = new Map<string, { of: string; field: string; at: string[] | undefined }>();
@@ -197,8 +199,7 @@ function shownToAll(tries: Try[], open: Set<string>, old: LockEntry[]) {
       for (const f of t.theirs ?? []) {
         const at = new Set<string>();
         for (const s of shown) {
-          // What this caller sees there, or anyone signed out does.
-          if (s.action === t.action || (s.role !== "anonymous" && s.caller !== t.caller)) continue;
+          if (s.action === t.action) continue;
           if (s.theirs!.some((x) => x.of === f.of && x.value === f.value && (f.unique || sameField({ action: t.action, field: f.field }, { action: s.action, field: x.field })))) at.add(s.action);
         }
         const key = `${f.of}\n${f.field}`;
