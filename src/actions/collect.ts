@@ -86,6 +86,7 @@ function skipReason(action: Action, config: Config, ignored: Set<string>): strin
   if (config.accounts.method === "signup" && shape === shapeOf(...parts(config.accounts.signup))) {
     return "Sentinly's own sign-up action";
   }
+  if (config.auth.csrf && shape === shapeOf(...parts(config.auth.csrf.from))) return "Sentinly's own CSRF token action";
   if (SIGN_OUT.test(action.path)) return "would sign the test account out";
   return undefined;
 }

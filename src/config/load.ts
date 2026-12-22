@@ -1,3 +1,4 @@
+import { findBlanks } from "./blanks.js";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
@@ -61,7 +62,7 @@ export function parseConfig(text: string, env: NodeJS.ProcessEnv = process.env):
   const withEnv = interpolateEnv(raw, env, missing);
   if (missing.size > 0) {
     throw new ConfigError(
-      "The config uses environment variables that aren't set",
+      `The config uses environment variables that aren't set: ${[...missing].sort().join(", ")}`,
       [...missing].sort().map((name) => `${name} is not set`),
     );
   }
@@ -85,6 +86,11 @@ export function loadConfig(path = DEFAULT_CONFIG, cwd = process.cwd(), env = pro
     text = readFileSync(abs, "utf8");
   } catch {
     throw new ConfigError(`No config file at ${abs}`, ["Run `sentinly init` to create one, or pass --config <path>"]);
+  }
+  // Blanks first: a blank's own ${...} would otherwise be reported as a missing variable.
+  const blanks = findBlanks(text);
+  if (blanks.length) {
+    throw new ConfigError(`${blanks.length} blank${blanks.length === 1 ? " is" : "s are"} left in ${path}. Fill ${blanks.length === 1 ? "it" : "them"} in, then run sentinly doctor:`, blanks);
   }
   const config = parseConfig(text, env);
   // --url (or SENTINLY_URL): the address to use this time, like the one a CI workflow starts the app on.

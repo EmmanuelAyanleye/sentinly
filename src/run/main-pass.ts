@@ -3,7 +3,7 @@
 import type { FoundAction } from "../actions/collect.js";
 import { shapeOf } from "../actions/types.js";
 import type { Session, TestAccount } from "../auth/accounts.js";
-import { fillPath, fillValue, readField, splitAction, withFreshUnique, type Vars } from "../auth/template.js";
+import { fillPath, fillValue, readField, splitAction, readId, withFreshUnique, type Vars } from "../auth/template.js";
 import type { LoadedConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
@@ -206,9 +206,9 @@ export class MainPass {
       this.log(`  couldn't create ${resource} as ${owner.label}: ${answer ? answer.status : "no answer"}`);
       return undefined;
     }
-    const id = readField(answer.json, res.id_field);
+    const id = readId(answer.json, res.id_field, [resource]);
     if (!scalar(id)) {
-      this.log(`  ${res.create} answered without "${res.id_field}"`);
+      this.log(`  ${res.create} answered without "${res.id_field}"; set resources.${resource}.id_field to where its id is`);
       return undefined;
     }
     const ref: RecordRef = { resource, id, owner: owner.label, parentIds, copy };
@@ -361,7 +361,7 @@ export class MainPass {
   protected noteCreated(action: FoundAction, caller: Caller, answer: HttpResponse, parentIds: Array<string | number>): RecordRef | undefined {
     if (action.kind !== "create" || answer.status < 200 || answer.status > 299) return undefined;
     const res = this.config.resources[action.resource!];
-    const id = res ? readField(answer.json, res.id_field) : undefined;
+    const id = res ? readId(answer.json, res.id_field, [action.resource!]) : undefined;
     if (!scalar(id)) return undefined;
     const ref: RecordRef = { resource: action.resource!, id, owner: caller ? this.recordOwner(caller).label : labelOf(caller), parentIds, copy: true };
     this.records.push(ref);

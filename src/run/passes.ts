@@ -113,13 +113,15 @@ export function brokenJwts(token: string, topRole: string): Array<{ name: string
 }
 
 /** A cookie header with every value changed a little. */
-export function tamperedCookie(cookie: string): string {
+export function tamperedCookie(cookie: string, keep: (name: string, value: string) => boolean = () => false): string {
   return cookie
     .split(";")
     .map((part) => {
       const eq = part.indexOf("=");
       if (eq === -1) return part;
       const value = part.slice(eq + 1);
+      // A CSRF cookie stays as it is: tampering with it would be refused by the guard, not the sign-in check.
+      if (keep(part.slice(0, eq).trim(), value)) return part;
       return `${part.slice(0, eq + 1)}${value ? value.slice(0, -1) + (value.endsWith("x") ? "y" : "x") : "x"}`;
     })
     .join(";");
@@ -224,7 +226,10 @@ export class FullRun extends MainPass {
           fakes.push(this.fake(base, b.name, { ...base.headers, [header]: bearer ? `${bearer[1]} ${b.token}` : b.token }));
         }
       } else if (header.toLowerCase() === "cookie") {
-        fakes.push(this.fake(base, "tampered_cookie", { ...base.headers, [header]: tamperedCookie(value) }));
+        const guard = this.config.auth.csrf;
+        const token = guard ? base.headers[guard.header] : undefined;
+        const keep = (name: string, v: string) => (guard?.cookie !== undefined && name === guard.cookie) || (token !== undefined && v === token);
+        fakes.push(this.fake(base, "tampered_cookie", { ...base.headers, [header]: tamperedCookie(value, keep) }));
       }
     }
     if (fakes.length === 0) {

@@ -21,6 +21,8 @@ export interface ReplayOutcome {
   answer?: string;
   reproduced: boolean;
   curl?: string;
+  /** For a write behind a CSRF guard: how to get the token the curl line needs. */
+  csrf?: string;
   /** Why there's no curl line, when there isn't one. */
   noCurl?: string;
   url: string;
@@ -49,6 +51,7 @@ export async function runReplay(id: string, options: RunOptionsBase = {}): Promi
   const url = loaded.config.app.url.replace(/\/+$/, "");
   let curl: string | undefined;
   let noCurl: string | undefined;
+  let csrf: string | undefined;
   if (t && entry.role === "broken_token") {
     // The tampered sign-in is the whole finding, and printing it would print a token made from a real one.
     noCurl = "Only sentinly replay can send a tampered sign-in, so there's no curl line for this one.";
@@ -59,6 +62,11 @@ export async function runReplay(id: string, options: RunOptionsBase = {}): Promi
     // What made it get through, like X-HTTP-Method-Override: DELETE.
     for (const [k, v] of Object.entries(t.request.headers ?? {})) parts.push(`-H ${quote(`${k}: ${v}`)}`);
     if (t.request.body !== undefined) parts.push(`-H 'Content-Type: application/json' --data ${quote(JSON.stringify(t.request.body))}`);
+    const guard = loaded.config.auth.csrf;
+    if (guard && !["GET", "HEAD", "OPTIONS"].includes(t.request.method)) {
+      parts.push(`-H "$SENTINLY_CSRF"`);
+      csrf = `This write needs a CSRF token: get one from ${guard.from} (${guard.field !== undefined ? `its "${guard.field}" field` : `its "${guard.cookie}" cookie`}), send that call's cookies too, and put "${guard.header}: <token>" in SENTINLY_CSRF.`;
+    }
     curl = parts.join(" ");
   }
   return {
@@ -69,6 +77,7 @@ export async function runReplay(id: string, options: RunOptionsBase = {}): Promi
     ...(t?.answer !== undefined ? { answer: redact(t.answer) } : {}),
     reproduced: Boolean(now && now.result === entry.result && now.colour === entry.colour),
     ...(curl ? { curl } : {}),
+    ...(csrf ? { csrf } : {}),
     ...(noCurl ? { noCurl } : {}),
     url,
   };
@@ -91,6 +100,7 @@ export function formatReplay(o: ReplayOutcome): string {
   );
   if (o.curl) {
     lines.push("", "As curl (sign in as the role yourself and put its header in SENTINLY_AUTH; Sentinly never prints one):", `  ${o.curl}`);
+    if (o.csrf) lines.push(o.csrf);
   }
   if (o.noCurl) lines.push("", o.noCurl);
   return lines.join("\n");

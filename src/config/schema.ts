@@ -42,6 +42,19 @@ const resource = z
   })
   .strict();
 
+// A double-submit CSRF guard: every write must echo a token in a header, like X-CSRF-Token.
+const csrf = z
+  .object({
+    // The request that hands out the token (and usually sets its cookie), like GET /auth/csrf.
+    from: action,
+    // Where the token is: a field of that answer, or a cookie it sets.
+    field: z.string().min(1).optional(),
+    cookie: z.string().min(1).optional(),
+    header: z.string().min(1).default("X-CSRF-Token"),
+  })
+  .strict()
+  .refine((c) => c.field !== undefined || c.cookie !== undefined, { message: "set field (where the token is in the answer, like csrfToken) or cookie (the cookie that holds it)" });
+
 const auth = z.discriminatedUnion("type", [
   z
     .object({
@@ -52,6 +65,7 @@ const auth = z.discriminatedUnion("type", [
       token_field: z.string().min(1).default("access_token"),
       header: z.string().min(1).default("Authorization"),
       scheme: z.string().default("Bearer"),
+      csrf: csrf.optional(),
     })
     .strict(),
   z
@@ -60,6 +74,7 @@ const auth = z.discriminatedUnion("type", [
       login: action,
       body: jsonBody,
       encoding: z.enum(["json", "form"]).default("json"),
+      csrf: csrf.optional(),
     })
     .strict(),
   z
@@ -67,6 +82,7 @@ const auth = z.discriminatedUnion("type", [
       type: z.literal("header"),
       header: z.string().min(1).default("Authorization"),
       scheme: z.string().default("Bearer"),
+      csrf: csrf.optional(),
     })
     .strict(),
 ]);
@@ -79,12 +95,14 @@ const accounts = z.discriminatedUnion("method", [
       signup_body: jsonBody,
       user_id_field: z.string().min(1).default("id"),
       signup_role: roleName.optional(),
-      set_role: action,
-      set_role_body: jsonBody,
+      // How an admin gives an account another role. Not needed when every account signs up as one role.
+      set_role: action.optional(),
+      set_role_body: jsonBody.optional(),
       // Per-role bodies for set_role, for roles that are really plans or flags,
       // like pro_customer: { role: customer, plan: pro }.
       role_bodies: z.record(roleName, jsonBody).default({}),
-      admin: z.object({ email: z.string().min(1), password: z.string().min(1) }).strict(),
+      // Signs in to give roles and make test organisations. Not needed when signup does it all.
+      admin: z.object({ email: z.string().min(1), password: z.string().min(1) }).strict().optional(),
     })
     .strict(),
   z
@@ -322,8 +340,21 @@ export const configSchema = z
       }
     }
     if (cfg.accounts.method === "signup") {
-      for (const role of Object.keys(cfg.accounts.role_bodies)) {
+      const acc = cfg.accounts;
+      for (const role of Object.keys(acc.role_bodies)) {
         if (!roles.has(role)) notARole(["accounts", "role_bodies", role], role);
+      }
+      // A role other than the one signup gives needs set_role, and set_role needs the admin.
+      const signedUp = signupRoleOf(cfg);
+      const others = cfg.roles.filter((r) => !cfg.api_keys[r]?.create && (r !== signedUp || acc.role_bodies[r] !== undefined));
+      if (others.length && !acc.set_role) {
+        ctx.addIssue({ code: "custom", path: ["accounts", "set_role"], message: `needed to give ${others.join(", ")} ${others.length === 1 ? "its" : "their"} role${signedUp ? ` (signup makes ${signedUp})` : "; or set signup_role"}` });
+      }
+      if (acc.set_role && !acc.set_role_body && others.some((r) => acc.role_bodies[r] === undefined)) {
+        ctx.addIssue({ code: "custom", path: ["accounts", "set_role_body"], message: "needed with set_role, like { role: \"{role}\" }" });
+      }
+      if (!acc.admin && (others.length || cfg.tenants?.create)) {
+        ctx.addIssue({ code: "custom", path: ["accounts", "admin"], message: `needed to ${others.length ? "give roles" : "make test organisations"}: the test admin's email and password` });
       }
     }
     if (cfg.accounts.method === "signup" && cfg.auth.type === "header") {
@@ -343,6 +374,17 @@ export const configSchema = z
   });
 
 export type Config = z.infer<typeof configSchema>;
+
+/**
+ * The role signup gives every new account: signup_role, or the only role that signs in when
+ * there's just one.
+ */
+export function signupRoleOf(cfg: Pick<Config, "roles" | "api_keys"> & { accounts: { method: string; signup_role?: string } }): string | undefined {
+  if (cfg.accounts.method !== "signup") return undefined;
+  if (cfg.accounts.signup_role) return cfg.accounts.signup_role;
+  const signIn = cfg.roles.filter((r) => !cfg.api_keys[r]?.create);
+  return signIn.length === 1 ? signIn[0] : undefined;
+}
 export type AuthConfig = Config["auth"];
 export type AccountsConfig = Config["accounts"];
 export type Account = z.infer<typeof account>;

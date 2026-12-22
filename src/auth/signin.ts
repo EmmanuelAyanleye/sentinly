@@ -2,6 +2,7 @@
 import type { AuthConfig } from "../config/schema.js";
 import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
 import { rememberHeaders, rememberSecret, snippet } from "../secrets.js";
+import { csrfHeaders, fetchCsrf, mergeCookies, CsrfError } from "./csrf.js";
 import { fillValue, readField, splitAction, toForm } from "./template.js";
 
 export interface Credentials {
@@ -37,9 +38,14 @@ export async function signIn(
   auth: AuthConfig,
   creds: Credentials,
 ): Promise<Record<string, string>> {
-  const headers = await signInHeaders(http, appUrl, auth, creds);
-  rememberHeaders(headers);
-  return headers;
+  try {
+    const headers = await signInHeaders(http, appUrl, auth, creds);
+    rememberHeaders(headers);
+    return headers;
+  } catch (err) {
+    if (err instanceof CsrfError) throw new SignInError(err.message);
+    throw err;
+  }
 }
 
 async function signInHeaders(
@@ -52,28 +58,36 @@ async function signInHeaders(
   rememberSecret(creds.token);
   if (auth.type === "header") {
     if (!creds.token) throw new SignInError("This account has no token");
-    return { [auth.header]: auth.scheme ? `${auth.scheme} ${creds.token}` : creds.token };
+    const own = { [auth.header]: auth.scheme ? `${auth.scheme} ${creds.token}` : creds.token };
+    return auth.csrf ? { ...csrfHeaders(auth.csrf, await fetchCsrf(http, appUrl, auth.csrf)), ...own } : own;
   }
 
   if (!creds.email || !creds.password) throw new SignInError("This account has no email and password");
   const { method, path } = splitAction(auth.login);
   const body = fillValue(auth.body, { email: creds.email, password: creds.password });
-  const res = await http.request(
-    method,
-    joinUrl(appUrl, path),
-    auth.encoding === "form" ? { form: toForm(body) } : { body },
-  );
+  // Behind a CSRF guard the login is a write too: it needs a token of its own first.
+  const before = auth.csrf ? await fetchCsrf(http, appUrl, auth.csrf) : undefined;
+  const res = await http.request(method, joinUrl(appUrl, path), {
+    ...(auth.encoding === "form" ? { form: toForm(body) } : { body }),
+    ...(before && auth.csrf ? { headers: { Cookie: before.cookie, [auth.csrf.header]: before.token } } : {}),
+  });
   if (!succeeded(res)) throw new SignInError(`${auth.login} answered ${describe(res)}`);
 
+  let headers: Record<string, string>;
   if (auth.type === "token") {
     const token = readField(res.json, auth.token_field);
     if (typeof token !== "string" || token === "") {
       throw new SignInError(`${auth.login} answered without a "${auth.token_field}" field`);
     }
-    return { [auth.header]: auth.scheme ? `${auth.scheme} ${token}` : token };
+    headers = { [auth.header]: auth.scheme ? `${auth.scheme} ${token}` : token };
+  } else {
+    const cookie = cookieHeader(res.headers);
+    if (!cookie) throw new SignInError(`${auth.login} answered ${res.status} but didn't set a cookie`);
+    headers = { Cookie: cookie };
   }
-
-  const cookie = cookieHeader(res.headers);
-  if (!cookie) throw new SignInError(`${auth.login} answered ${res.status} but didn't set a cookie`);
-  return { Cookie: cookie };
+  if (!auth.csrf) return headers;
+  // Apps often hand out a new token at sign-in: ask again, as the signed-in account.
+  const cookies = mergeCookies(before?.cookie ?? "", headers.Cookie ?? "");
+  const after = await fetchCsrf(http, appUrl, auth.csrf, cookies);
+  return { ...headers, ...csrfHeaders(auth.csrf, after) };
 }

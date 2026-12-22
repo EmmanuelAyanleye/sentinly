@@ -62,7 +62,7 @@ reset: python manage.py flush --no-input
 |---|---|---|
 | `create` | | The action that makes one |
 | `body` | `{}` | Its body. Put `"{marker}"` in a text field |
-| `id_field` | `id` | Where the new record's id is in the answer |
+| `id_field` | `id` | Where the new record's id is in the answer. With the default, an `id` one level down counts too: under a key named for the record (`{ "job": { "id": … } }` for `jobs`), or in an object that is the whole answer (`{ "data": { "id": … } }`). Never when the answer has an id-like key of its own, like `jobId`: set `id_field` to it |
 | `routes` | `[]` | Every action on one record. Matched by path when left out |
 | `update_body` | | The body for edits. Built from the OpenAPI schema when left out; required without one |
 | `destructive` | `[]` | Actions beyond DELETE that use a record up, like a cancel. Each try gets a fresh copy |
@@ -76,13 +76,25 @@ reset: python manage.py flush --no-input
 | `cookie` | `login`, `body`, `encoding` | Log in, then send the cookies it set |
 | `header` | `header`, `scheme` | Each account's `token` is sent as is |
 
+For an app behind a double-submit CSRF guard, where every write (the login too) has to send back a token, add `auth.csrf`:
+
+```yaml
+auth:
+  csrf:
+    from: GET /auth/csrf      # the request that hands out the token
+    field: csrfToken          # where the token is in its answer; or cookie: <the cookie that holds it>
+    header: X-CSRF-Token      # the header writes send it back in (the default)
+```
+
+Sentinly fetches a token for signed out and for each account, and sends it with every request. Without one, the guard would refuse every write, and a write that shouldn't be allowed would look refused for the wrong reason. `init` fills this in when it finds a route like `GET /auth/csrf`.
+
 ## Test accounts
 
 Two accounts per role, plus one per role in a second organisation when `tenants` is set.
 
 | `accounts.method` | Keys | What it does |
 |---|---|---|
-| `signup` | `signup`, `signup_body`, `user_id_field` (`id`), `signup_role`, `set_role`, `set_role_body`, `role_bodies`, `admin` | Signs each account up through the app, then the test super admin (`admin`) gives it its role. `role_bodies` holds per-role bodies for roles that are really plans, like `pro_customer: { role: customer, plan: pro }` |
+| `signup` | `signup`, `signup_body`, `user_id_field` (`id`), `signup_role`, `set_role`, `set_role_body`, `role_bodies`, `admin` | Signs each account up through the app, then the test super admin (`admin`) gives it its role. `role_bodies` holds per-role bodies for roles that are really plans, like `pro_customer: { role: customer, plan: pro }`. When there's only one role, signup gives it, and `set_role` and `admin` can be left out |
 | `seed` | `command`, `accounts` | Runs your command, then signs in as the accounts it lists |
 | `manual` | `accounts` | Signs in as the accounts it lists: per role, `email` and `password` (or `token`), and `tenant` (1 or 2) |
 | `helper` | | The Django or Supabase helper makes them straight in the local test database, and removes them after |

@@ -1,9 +1,11 @@
 #!/usr/bin/env node
+import { existsSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { Command } from "commander";
 import { formatActions, formatDoctor, runDoctor } from "./commands/doctor.js";
 import { formatApprove, runApprove } from "./commands/approve.js";
-import { askInit, formatInit, InitCancelled, runInit, type Answers } from "./commands/init-cli.js";
+import { alreadyThere } from "./commands/init.js";
+import { askInit, formatInit, InitCancelled, roleNameOf, runInit, type Answers } from "./commands/init-cli.js";
 import { formatCheck, runCheck } from "./commands/check.js";
 import { sentence } from "./report/hints.js";
 import { formatMap, runMap } from "./commands/map.js";
@@ -11,6 +13,7 @@ import { formatReplay, runReplay } from "./commands/replay.js";
 import { startReview } from "./commands/review.js";
 import type { Scope } from "./lock/scope.js";
 import { openInBrowser, shouldOpen } from "./report/write.js";
+import { ConfigError } from "./config/load.js";
 import { redact } from "./secrets.js";
 import { version } from "./version.js";
 
@@ -35,7 +38,7 @@ program
   .option("--keys <roles>", "roles that sign in with an API key, like readonly_key")
   .option("--json", "print JSON")
   .action(async (opts: { file: string; force?: boolean; yes?: boolean; url?: string; roles?: string; canAccessOthers?: string; tenants?: boolean; plans?: string; keys?: string; json?: boolean }) => {
-    const list = (v?: string) => (v === undefined ? undefined : v.split(",").map((x) => x.trim()).filter(Boolean));
+    const list = (v?: string) => (v === undefined ? undefined : v.split(",").map(roleNameOf).filter(Boolean));
     const given: Answers = {
       ...(opts.url ? { url: opts.url } : {}),
       ...(opts.roles !== undefined ? { roles: list(opts.roles)! } : {}),
@@ -45,6 +48,8 @@ program
       ...(opts.keys !== undefined ? { keys: list(opts.keys)! } : {}),
     };
     try {
+      // Before any question, so no answer is typed for nothing.
+      if (!opts.force && existsSync(resolve(process.cwd(), opts.file))) throw new InitCancelled(alreadyThere(opts.file));
       const answers = opts.yes || opts.json || !process.stdin.isTTY ? given : await askInit(process.cwd(), given);
       const outcome = runInit(process.cwd(), answers, { force: opts.force, file: opts.file, log: (line) => console.error(redact(line)) });
       console.log(opts.json ? JSON.stringify(outcome, null, 2) : formatInit(outcome));
@@ -198,7 +203,9 @@ program.hook("preAction", (_program, command) => {
 });
 
 program.parseAsync().catch((err: unknown) => {
-  const message = redact(String((err as Error).message ?? err));
+  // A config problem names each thing to fix on its own line.
+  const problems = err instanceof ConfigError ? err.problems : [];
+  const message = redact([String((err as Error).message ?? err), ...problems.map((p) => `  ${p}`)].join("\n"));
   // With --json, the error is JSON on stdout too, so a script never gets nothing.
   if (process.argv.includes("--json")) console.log(JSON.stringify({ ok: false, error: message }, null, 2));
   console.error(message);
