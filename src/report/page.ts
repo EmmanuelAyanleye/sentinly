@@ -1,11 +1,12 @@
 // report.html: one self-contained page with the results built in. No server,
 // no outside scripts or fonts, readable on a phone (build spec, "Report page").
 import type { Assumption } from "../config/assumptions.js";
-import type { LockEntry } from "../lock/entries.js";
+import { NO_EFFECT, type LockEntry } from "../lock/entries.js";
 import type { Lock } from "../lock/file.js";
 import type { RunResult } from "../run/engine.js";
 import type { Try } from "../run/results.js";
-import { hint, sentence } from "./hints.js";
+import { groupFindings, together, withoutEffect } from "./findings.js";
+import { checkedText, hint, sentence } from "./hints.js";
 
 export const FEEDBACK_URL = "https://github.com/EmmanuelAyanleye/sentinly/issues/new";
 
@@ -80,14 +81,8 @@ export function renderReport({ run, lock, command = "npx sentinly", review, fram
   const yellow = entries.filter((e) => e.colour === "yellow");
   const wrong = entries.filter((e) => e.verdict === "wrong");
   const findings = [...wrong, ...red.filter((e) => e.verdict !== "wrong" && e.verdict !== "expected")];
-  // One finding per action and kind of problem, with every role and record it was seen for.
-  const groups = new Map<string, LockEntry[]>();
-  for (const e of findings) {
-    // A broken token or open CORS touches every action: one finding each, listing the actions.
-    const appWide = e.pass.startsWith("broken_token") ? e.pass : e.why.startsWith("any website") ? "cors" : "";
-    const key = appWide ? `app|${appWide}` : `${e.verdict === "wrong" ? "wrong" : "red"}|${e.action}|${e.pass}|${e.why.split(";")[0]}`;
-    groups.set(key, [...(groups.get(key) ?? []), e]);
-  }
+  const groups = groupFindings(findings);
+  const looks = groupFindings(yellow);
   const tried = run.tries.filter((t) => t.result !== "skipped").length;
   const triedActions = new Set(run.tries.filter((t) => t.result !== "skipped").map((t) => t.action));
   const allActions = new Set([...run.actions, ...run.skipped.map((s) => s.action)]);
@@ -113,7 +108,9 @@ export function renderReport({ run, lock, command = "npx sentinly", review, fram
       verdict: e.verdict,
       request: t ? requestText(t) : "",
       sentence: sentence(e),
-      hint: e.colour === "red" || e.colour === "yellow" ? hint(e, framework) : "",
+      hint: e.colour === "red" || e.colour === "yellow" || e.why === NO_EFFECT ? hint(e, framework) : "",
+      checked: checkedText(e),
+      theirs: (e.theirs ?? []).filter((f) => f.field).map((f) => `${f.of}: ${f.field}${f.public ? ` (public, at ${f.at!.join(", ")})` : ""}`),
       replay: `${command} replay ${e.id}`,
     };
   }
@@ -126,8 +123,8 @@ export function renderReport({ run, lock, command = "npx sentinly", review, fram
   const unsure = guesses.filter((a) => a.confidence === "low").length;
   // Clean only because of a guess isn't clean yet.
   const leaning = guesses.some((a) => a.hides > 0);
-  const verdictLine = groups.size
-    ? `${groups.size} finding${groups.size === 1 ? "" : "s"} to fix`
+  const verdictLine = groups.length
+    ? `${groups.length} finding${groups.length === 1 ? "" : "s"} to fix`
     : leaning
       ? "Nothing looks risky, if Sentinly's guesses are right"
       : "Nothing looks risky";
@@ -148,7 +145,9 @@ export function renderReport({ run, lock, command = "npx sentinly", review, fram
     const list = entries
       .filter((e) => e.action === action && e.role === role && (side === "other" ? CROSS.test(e.target) : !CROSS.test(e.target)))
       .sort((a, b) => RANK[a.colour] - RANK[b.colour]);
-    const c = worst(list);
+    const seen = worst(list);
+    // Refused spellings around it don't make up for an action nobody could judge.
+    const c = seen === "green" && list.some((e) => e.why === NO_EFFECT) ? "grey" : seen;
     if (!c) return `<td class="cell none"><span title="nothing tried"></span></td>`;
     const label = `${action}, ${roleName(role)}, ${side === "own" ? "their own records" : "others' records"}: ${c}`;
     return `<td class="cell ${c}"><button data-ids="${esc(list.map((e) => e.id).join(" "))}" aria-label="${esc(label)}" title="${esc(label)}">${c === "red" ? "!" : c === "yellow" ? "?" : ""}</button></td>`;
@@ -163,13 +162,14 @@ export function renderReport({ run, lock, command = "npx sentinly", review, fram
     ...(run.blocked ?? []).map((s) => `<li>Anything that needs <code>${esc(s)}</code>: it's outside Sentinly's copy of the app, so the copy was kept from it</li>`),
     ...(run.unwatched ?? []).map((s) => `<li>What <code>${esc(s)}</code> does: your app ran it, and Sentinly only watches Node.js code</li>`),
     ...(run.partly ?? []).map((s) => `<li><code>${esc(s.action)}</code>, only in part: ${esc(s.reason)}</li>`),
+    ...withoutEffect(entries).map((e) => `<li><code>${esc(e.action)}</code>: no effect to check. ${esc(checkedText(e))} ${esc(hint(e, framework))}</li>`),
     ...[...new Map(run.tries.filter((t) => t.result === "skipped").map((t) => [`${t.action}|${t.reason}`, t])).values()].map(
       (t) => `<li><code>${esc(t.action)}</code> as ${esc(roleName(t.role))}: ${esc(t.reason ?? "skipped")}</li>`,
     ),
   ];
 
-  const findingCards = [...groups.values()].map((list, i) => {
-    const e = list[0]!;
+  const findingCards = groups.map((list, i) => {
+    const e = together(list);
     const actions = [...new Set(list.map((x) => x.action))];
     const many = actions.length > 1;
     const title = !many
@@ -178,11 +178,11 @@ export function renderReport({ run, lock, command = "npx sentinly", review, fram
         ? `A request with a tampered sign-in (${e.pass.split(":")[1]?.replace(/_/g, " ") ?? "tampered"}) was accepted on ${actions.length} actions.`
         : `Any website may call ${actions.length} actions with the signed-in user's credentials.`;
     const roles = [...new Set(list.map((x) => roleName(x.role)))];
-    const reasons = e.why.split("; ").map((w) => `<span class="chip">${esc(w)}</span>`).join("");
+    const reasons = [...new Set(list.flatMap((x) => x.why.split("; ")))].map((w) => `<span class="chip">${esc(w)}</span>`).join("");
     const seen = list
       .map(
         (x) =>
-          `<li>${many ? `<code>${esc(x.action)}</code>` : ""}<span class="who">${esc(roleName(x.role))} → ${esc(x.target)}</span>${review ? `<span class="marks" data-id="${esc(x.id)}"></span>` : ""}<span class="copy"><code>${esc(command)} replay ${esc(x.id)}</code><button class="copybtn" data-copy="${esc(`${command} replay ${x.id}`)}" aria-label="Copy the replay command">Copy</button></span></li>`,
+          `<li>${many ? `<code>${esc(x.action)}</code>` : ""}<span class="who">${esc(roleName(x.role))} → ${esc(x.target)}${x.pass === "main" ? "" : ` (${esc(x.pass.replace(/^(variant|broken_token):/, "").replace(/_/g, " "))})`}</span>${review ? `<span class="marks" data-id="${esc(x.id)}"></span>` : ""}<span class="copy"><code>${esc(command)} replay ${esc(x.id)}</code><button class="copybtn" data-copy="${esc(`${command} replay ${x.id}`)}" aria-label="Copy the replay command">Copy</button></span></li>`,
       )
       .join("");
     const search = `${title} ${e.why} ${actions.join(" ")} ${roles.join(" ")}`.toLowerCase();
@@ -392,19 +392,19 @@ ${review ? '<div class="reviewbar">Review mode: mark each entry Expected or Wron
     </div>
     <div class="headline">
       <div>
-        <div class="verdict ${groups.size ? "bad" : "ok"}"><i></i>${esc(verdictLine)}</div>${guesses.length ? `<a class="verdict" href="#assumptions"><i></i>${guesses.length} guess${guesses.length === 1 ? "" : "es"} to check${unsure ? `, ${unsure} unsure` : ""}</a>` : ""}
+        <div class="verdict ${groups.length ? "bad" : "ok"}"><i></i>${esc(verdictLine)}</div>${guesses.length ? `<a class="verdict" href="#assumptions"><i></i>${guesses.length} guess${guesses.length === 1 ? "" : "es"} to check${unsure ? `, ${unsure} unsure` : ""}</a>` : ""}
         <h1>Who can do what in your app</h1>
         <p>Sentinly signed in as every kind of user, tried every action on their own and others' records, and wrote down what got through.</p>
       </div>
       <div class="meter">
-        <div class="label"><span>All ${entries.length} results</span><span>${counts.red} risky · ${counts.yellow} to check</span></div>
+        <div class="label"><span>All ${entries.length} results</span><span>${counts.red} risky · ${counts.yellow} need a look</span></div>
         <div class="bar">${bar}</div>
         <div class="keys"><span><i class="seg red"></i>risky</span><span><i class="seg yellow"></i>needs a look</span><span><i class="seg expected"></i>expected by config</span><span><i class="seg green"></i>refused or own</span><span><i class="seg grey"></i>not checked</span></div>
       </div>
     </div>
     <div class="stats">
-      <div class="stat red"><div><b>${red.length}</b><span>look risky</span></div></div>
-      <div class="stat yellow"><div><b>${yellow.length}</b><span>need a look</span></div></div>
+      <div class="stat red"><div><b>${groupFindings(red).length}</b><span>look risky</span></div></div>
+      <div class="stat yellow"><div><b>${looks.length}</b><span>need a look</span></div></div>
       <div class="stat"><div><b>${lock.roles.length}</b><span>roles, signed out included</span></div></div>
       <div class="stat"><div><b>${actions.length}</b><span>actions · ${tried} tries</span></div></div>
       <div class="stat">${ring(coverage)}<div><b>${coverage}%</b><span>of actions tried</span></div></div>
@@ -412,7 +412,7 @@ ${review ? '<div class="reviewbar">Review mode: mark each entry Expected or Wron
   </div>
 </header>
 
-<nav class="tabs"><div class="wrap">${assumptions.length ? `<a href="#assumptions">Assumptions${guesses.length ? `<span class="count ask">${guesses.length}</span>` : ""}</a>` : ""}<a href="#findings">Findings<span class="count">${groups.size}</span></a><a href="#map">Access map</a><a href="#unchecked">Not checked</a></div></nav>
+<nav class="tabs"><div class="wrap">${assumptions.length ? `<a href="#assumptions">Assumptions${guesses.length ? `<span class="count ask">${guesses.length}</span>` : ""}</a>` : ""}<a href="#findings">Findings<span class="count">${groups.length}</span></a><a href="#map">Access map</a><a href="#unchecked">Not checked</a></div></nav>
 
 ${
   assumptions.length
@@ -431,7 +431,7 @@ ${assumptionRows.join("\n")}
 <h2>Findings</h2>
 <p class="lead">What looks like a hole, grouped by action. Each one says what happened, why it's risky and how to fix it. Replay any of them with the command shown.</p>
 ${
-  groups.size
+  groups.length
     ? `<div class="toolbar"><label class="search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="q" type="search" placeholder="Search findings, actions or roles" aria-label="Search findings"></label>${[...new Set(findings.map((e) => roleName(e.role)))]
         .map((r) => `<button class="pillbtn rolefilter" data-role="${esc(r)}">${esc(r)}</button>`)
         .join("")}</div>
@@ -465,9 +465,9 @@ ${actions
 
 <section id="unchecked"><div class="wrap">
 <h2>Not checked</h2>
-<p class="lead">A clean report only covers what was tried. Here is what wasn't.</p>
+<p class="lead">A clean report only covers what was tried. Here is what wasn't, or couldn't be checked.</p>
 <div class="cols">
-  <div class="panel"><h3>Not tried in this run</h3><ul>${notTried.join("\n") || "<li>Everything found was tried.</li>"}</ul></div>
+  <div class="panel"><h3>In this run</h3><ul>${notTried.join("\n") || "<li>Everything found was tried and could be checked.</li>"}</ul></div>
   <div class="panel"><h3>What the general mode can't see</h3><ul>${BLIND_SPOTS.map((b) => `<li>${esc(b)}</li>`).join("")}</ul></div>
 </div>
 </div></section>
@@ -524,11 +524,13 @@ ${review ? `<script type="application/json" id="review">${scriptJson({ token: re
     var head = el("p"); head.appendChild(el("span", "pill " + d.colour, d.colour === "expected" ? "expected" : d.colour)); head.appendChild(document.createTextNode(d.sentence)); box.appendChild(head);
     if (d.hint) { var f = el("div", "dfix"); f.appendChild(el("b", "", "Suggested fix: ")); f.appendChild(document.createTextNode(d.hint)); box.appendChild(f); }
     var dl = el("dl", "kv");
+    if (d.seen.length > 1) kv(dl, "Seen", d.seen.length + " times: " + d.seen.join(", "));
     kv(dl, "Why", d.why);
+    if (d.checked) kv(dl, "Before and after", d.checked);
     kv(dl, "Target", d.target + (d.pass !== "main" ? " (" + d.pass.replace(/_/g, " ") + ")" : ""));
     kv(dl, "Answer", d.status === null ? d.result : d.status + " (" + d.result + ")");
     if (d.fields.length) kv(dl, "Fields returned", d.fields.join(", "));
-    if (d.leaks.length) kv(dl, "Others' data in it", d.leaks.join(", "));
+    if (d.theirs.length || d.leaks.length) kv(dl, "Others' data in it", (d.theirs.length ? d.theirs : d.leaks).join(", "));
     if (d.notes.length) kv(dl, "Notes", d.notes.join(", ").replace(/_/g, " "));
     kv(dl, "Verdict", d.verdict);
     box.appendChild(dl);
@@ -546,8 +548,16 @@ ${review ? `<script type="application/json" id="review">${scriptJson({ token: re
       document.getElementById("dtitle").textContent = first.action;
       document.getElementById("dsub").textContent = role(first.role) + " · " + ids.length + " result" + (ids.length === 1 ? "" : "s");
       var folded = null;
+      // The same thing seen in several tries is shown once, with all of them listed.
+      var boxes = [];
       ids.forEach(function (id) {
-        var d = data[id]; var box = entryBox(d);
+        var d = Object.assign({}, data[id]);
+        var tag = d.target + (d.pass !== "main" ? " (" + d.pass.replace(/_/g, " ") + ")" : "") + " " + id;
+        var same = boxes.filter(function (x) { return x.colour === d.colour && x.why === d.why && x.hint === d.hint && x.verdict === d.verdict; })[0];
+        if (same && !token) same.seen.push(tag); else { d.seen = [tag]; boxes.push(d); }
+      });
+      boxes.forEach(function (d) {
+        var box = entryBox(d);
         if (d.colour === "red" || d.colour === "yellow") { body.appendChild(box); return; }
         if (!folded) { folded = el("details"); folded.appendChild(el("summary", "", "")); body.appendChild(folded); }
         folded.appendChild(box);

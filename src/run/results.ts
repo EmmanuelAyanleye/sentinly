@@ -1,9 +1,21 @@
 // What one try is, and how its answer is read: result class, field names, leaked markers.
+import type { TheirField } from "./owned.js";
 
 export type ResultClass = "allowed" | "rejected" | "denied" | "error" | "other" | "skipped" | "unclear";
 
 /** What reading the record back as its owner showed after a write. */
 export type ReadBack = "changed" | "unchanged" | "gone" | "unknown";
+
+export interface Checked {
+  /** The action that read the record, like "GET /bookings/{id}". */
+  read: string;
+  /** The fields compared. */
+  fields: string[];
+  /** Fields the write sent that the read doesn't show. */
+  unseen?: string[];
+  /** Kinds of record that belong under this one, and that a fresh one has none of. */
+  children?: string[];
+}
 
 export interface TryRequest {
   method: string;
@@ -41,6 +53,14 @@ export interface Try {
   fields: string[];
   /** Labels of other accounts whose markers came back in the answer. */
   leaks: string[];
+  /** Which fields those were in. */
+  theirs?: TheirField[];
+  /** For private_field: the fields, like password_hash. */
+  exposed?: string[];
+  /** For a write that changed nothing: what was read before and after. */
+  checked?: Checked;
+  /** The same write changed nothing for the record's owner either, so there was nothing to see. */
+  noEffect?: boolean;
   /** After a write: what reading the record back as its owner showed. */
   readBack?: ReadBack;
   /** Extra fields that were sent and then read back with the sent value. */
@@ -56,6 +76,25 @@ export interface Try {
   reason?: string;
   /** The start of the answer, kept only for replay. */
   answer?: string;
+}
+
+/** { "booking": { … } } → the booking. */
+function unwrap(json: unknown): unknown {
+  const inner = isObject(json) ? Object.values(json) : [];
+  return inner.length === 1 && isObject(inner[0]) ? inner[0] : json;
+}
+
+/** What compareRecord went by, and whether the write asked for a value the record didn't have. */
+export function comparedFields(before: unknown, body: unknown): { fields: string[]; unseen: string[]; asked: boolean } {
+  const was = unwrap(before);
+  const record = isObject(was) ? was : {};
+  const sent = isObject(body) ? Object.keys(body) : [];
+  const shown = sent.filter((k) => k in record);
+  return {
+    fields: shown.length ? shown : fieldsOf(was),
+    unseen: shown.length ? [] : sent,
+    asked: shown.some((k) => JSON.stringify(record[k]) !== JSON.stringify((body as Record<string, unknown>)[k])),
+  };
 }
 
 const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);

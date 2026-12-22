@@ -3,7 +3,7 @@
 import { shapeOf } from "../actions/types.js";
 import { splitAction } from "../auth/template.js";
 import type { Config } from "../config/schema.js";
-import { sortEntries, type LockEntry } from "./entries.js";
+import { sortEntries, type LockEntry, type EntryContext } from "./entries.js";
 
 export interface Scope {
   /** Roles to send requests as. "anonymous" for signed out, "broken_token" for tampered sign-ins. */
@@ -40,9 +40,9 @@ export function isScoped(scope: Scope): boolean {
 const needsOthers = (e: LockEntry) => e.pass === "file_link" || e.pass === "param_swap" || e.target === "seen";
 
 /** For a run that tried only part of the app: what the lock says signed out gets through, outside the scope. */
-export function contextFromLock(old: LockEntry[] | undefined, scope: Scope | undefined): { openSignedOut: string[] } {
-  if (!old || !scope || !isScoped(scope)) return { openSignedOut: [] };
-  return { openSignedOut: old.filter((e) => e.role === "anonymous" && e.pass === "main" && e.result === "allowed" && !inScope(scope, e)).map((e) => e.action) };
+export function contextFromLock(old: LockEntry[] | undefined, scope: Scope | undefined): EntryContext {
+  if (!old || !scope || !isScoped(scope)) return {};
+  return { theirs: old, openSignedOut: old.filter((e) => e.role === "anonymous" && e.pass === "main" && e.result === "allowed" && !inScope(scope, e)).map((e) => e.action) };
 }
 
 /** The lock's entries outside the scope, plus the new run's entries inside it, in lock order. */
