@@ -141,13 +141,13 @@ export function readRoutes(code: string, dynamic: string[] = []): Route[] {
   return out;
 }
 
-/** Role names listed together, like ["customer", "staff", "admin"] or CHECK (role IN (...)). */
-export function readRoles(code: string): string[] {
+/** Role names listed together, like ["customer", "staff", "admin"] or CHECK (role IN (...)). Only names sentinly.yml can spell, unless any case will do. */
+export function readRoles(code: string, anyCase = false): string[] {
   const lists = [
     ...code.matchAll(/ROLES\s*=\s*\[([^\]]+)\]/g),
     ...code.matchAll(/role\s+IN\s*\(([^)]+)\)/gi),
     ...code.matchAll(/Literal\[([^\]]+)\]/g),
-  ].map((m) => [...m[1]!.matchAll(/["']([a-z][a-z0-9_-]*)["']/g)].map((x) => x[1]!));
+  ].map((m) => [...m[1]!.matchAll(anyCase ? /["']([a-z][a-z0-9_-]*)["']/gi : /["']([a-z][a-z0-9_-]*)["']/g)].map((x) => x[1]!));
   const best = lists.filter((l) => l.length >= 2).sort((a, b) => b.length - a.length)[0];
   return best ? [...new Set(best)] : [];
 }
@@ -482,8 +482,12 @@ function helperText(dir: string, framework: Framework, a: Answers, log: (line: s
   }
 }
 
-/** Roles that usually may act on other people's records: the guess for can_access_others. */
-export const STAFF_LIKE = /staff|admin|support|manager|moderator|superuser|operator|agent|employee|owner/i;
+/**
+ * Roles that surely may act on other people's records: the guess for can_access_others. Only plain
+ * staff words. An owner, an agent or a team_admin may be a customer like any other, and a wrong
+ * guess hides a hole, while a missing one only shows a red that's easy to accept.
+ */
+export const STAFF_LIKE = /^(((super|site|system|platform)[_-]?)?admin(istrator)?|staff|support|moderator|super[_-]?user)$/i;
 
 /** What init says when the config is already there. */
 export const alreadyThere = (file: string): string => `${file} already exists. To write over it, run the same command with --force at the end, like: sentinly init --force`;

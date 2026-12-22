@@ -2,9 +2,9 @@
 // command that starts it, the kind of database it uses, and the settings that would slow a
 // run down. Read from the project's files; nothing is run.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { join, relative, sep } from "node:path";
+import { dirname, join, relative, sep } from "node:path";
 import { detect, sourceFiles, type Detected } from "../commands/init.js";
-import { schemasIn } from "./prisma.js";
+import { prismaFiles, schemasIn } from "./prisma.js";
 
 export interface ApiProject {
   /** The API's folder, from the project's ("." when it's the project itself). */
@@ -64,9 +64,8 @@ const SERVER_DATABASES: Array<[RegExp, string]> = [
 function serverDatabaseOf(dir: string, pkg: Package): string | undefined {
   const deps = Object.keys(pkg.dependencies ?? {});
   for (const [name, what] of SERVER_DATABASES) if (deps.some((d) => name.test(d))) return what;
-  // Prisma says which in its schema.
-  if (deps.includes("@prisma/client")) return schemasIn(dir).find((schema) => schema.server)?.server;
-  return undefined;
+  // Prisma says which in its schema, which can be one file or a folder of them (prisma/schema/).
+  return schemasIn(dir).find((schema) => schema.server)?.server;
 }
 
 /** Never bun: it doesn't load the guard. npm runs the same scripts, and one that needs Bun is refused (scripts.ts). */
@@ -90,8 +89,17 @@ function prepareOf(dir: string, pkg: Package): string | undefined {
   const name = ["db:migrate", "migrate", "migrate:deploy", "db:deploy", "db:push", "db:setup", "prisma:migrate", "migrate:latest"].find((n) => scripts[n]);
   // migrate dev asks questions. What it does without asking is deploy.
   if (name && !/prisma\s+migrate\s+dev/.test(scripts[name]!)) return `${runnerOf(dir)} run ${name}`;
-  if (existsSync(join(dir, "prisma", "schema.prisma"))) return existsSync(join(dir, "prisma", "migrations")) ? "npx --no-install prisma migrate deploy" : "npx --no-install prisma db push";
-  return undefined;
+  const schemas = schemasIn(dir);
+  if (schemas.length !== 1) return undefined;
+  const folder = dirname(schemas[0]!.file);
+  const config = [dir, join(dir, ".config")].some((d) => existsSync(d) && readdirSync(d).some((n) => /^prisma(\.config)?\.[cm]?[jt]s$/.test(n)));
+  const several = prismaFiles(folder) > 1;
+  // In the usual place, or where prisma.config says. Anything else has to be named, a folder of files by the folder.
+  const usual = config || (!several && schemas[0]!.file === join(dir, "prisma", "schema.prisma"));
+  const at = usual ? "" : ` --schema=${relative(dir, several ? folder : schemas[0]!.file).split(sep).join("/")}`;
+  if (/[^\w./=\- ]/.test(at)) return undefined;
+  const migrations = [join(folder, "migrations"), join(dirname(folder), "migrations"), join(dir, "prisma", "migrations")].some((p) => existsSync(p));
+  return `npx --no-install prisma ${migrations ? "migrate deploy" : "db push"}${at}`;
 }
 
 /** Limits read from settings, like WRITE_LIMIT_PER_MINUTE: a number. Only names that say they count requests over time. */
@@ -99,6 +107,9 @@ export function rateLimitSettings(code: string): string[] {
   const names = code.match(/\b[A-Z][A-Z0-9_]*\b/g) ?? [];
   return [...new Set(names)].filter((n) => /(LIMIT|THROTTLE|MAX_REQUESTS|REQUESTS)/.test(n) && /(RATE|PER_(SEC|SECOND|MIN|MINUTE|HOUR|DAY)|THROTTLE|MAX_REQUESTS)/.test(n) && !/(WINDOW|_MS$|SECONDS$|MINUTES$|ENABLED|MESSAGE)/.test(n)).sort();
 }
+
+/** Every source file's text, by path from a folder. */
+export const sourcesIn = (dir: string): Map<string, string> => new Map(sourceFiles(dir).map((f) => [relative(dir, f).split(sep).join("/"), readFileSync(f, "utf8")]));
 
 export function findApi(dir: string): ApiProject | undefined {
   let best: { at: string; pkg: Package; detected: Detected; score: number } | undefined;
@@ -112,16 +123,25 @@ export function findApi(dir: string): ApiProject | undefined {
     // A deeper folder wins only when it holds the server itself; its parent sees the same routes.
     if (!best || score > best.score) best = { at, pkg, detected, score };
   }
-  if (!best) return undefined;
-  const files = sourceFiles(best.at);
-  const sources = new Map(files.map((f) => [relative(best.at, f).split(sep).join("/"), readFileSync(f, "utf8")]));
+  return best && projectAt(dir, best.at, best.pkg, best.detected);
+}
+
+/** The project when the developer says which folder it's in. Undefined when no routes are there. */
+export function apiIn(dir: string, folder: string): ApiProject | undefined {
+  const at = join(dir, folder);
+  const detected = detect(at);
+  return detected.routes.length ? projectAt(dir, at, readPackage(at) ?? {}, detected) : undefined;
+}
+
+function projectAt(dir: string, at: string, pkg: Package, detected: Detected): ApiProject {
+  const sources = sourcesIn(at);
   const code = [...sources.values()].join("\n");
-  const serverDatabase = serverDatabaseOf(best.at, best.pkg);
-  const prepare = prepareOf(best.at, best.pkg);
+  const serverDatabase = serverDatabaseOf(at, pkg);
+  const prepare = prepareOf(at, pkg);
   return {
-    folder: relative(dir, best.at).split(sep).join("/") || ".",
-    detected: best.detected,
-    commands: commandsOf(best.at, best.pkg),
+    folder: relative(dir, at).split(sep).join("/") || ".",
+    detected,
+    commands: commandsOf(at, pkg),
     ...(serverDatabase ? { serverDatabase } : {}),
     ...(prepare ? { prepare } : {}),
     limits: Object.fromEntries(rateLimitSettings(code).map((n) => [n, "1000000"])),

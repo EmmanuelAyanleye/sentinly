@@ -44,7 +44,9 @@ if (!globalThis.__sentinlyGuard) {
   const Module = require("module");
   const { fileURLToPath } = require("url");
   // Node's own, from before anything below replaces them.
-  const { appendFileSync, writeFileSync, mkdirSync, readFileSync, readlinkSync, lstatSync, realpathSync } = fs;
+  const { appendFileSync, writeFileSync, mkdirSync, readFileSync, readlinkSync, lstatSync } = fs;
+  // The system's own, which also writes out Windows's short names (RUNNER~1).
+  const realpathSync = fs.realpathSync.native;
 
   // The copy's wrapper around a SQLite package asks for this (see wrapPackage).
   globalThis.__sentinlyGuard = { sqlite: (m) => wrapped(m) };

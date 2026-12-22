@@ -3,10 +3,11 @@
 // generated in the copy (copy.ts copies the package instead of linking it), and Sentinly makes
 // sure of where it points before anything is started. When it can't, nothing is started.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, relative, resolve, sep } from "node:path";
 import { redact } from "../secrets.js";
+import { realpath } from "./folder.js";
 
 interface Package {
   dependencies?: Record<string, string>;
@@ -70,6 +71,9 @@ export function schemasIn(dir: string, out: PrismaSchema[] = [], depth = 0): Pri
   return out;
 }
 
+/** How many .prisma files are in a folder. More than one make up one schema, named by its folder. */
+export const prismaFiles = (folder: string): number => readdirSync(folder, { recursive: true }).filter((f) => String(f).endsWith(".prisma")).length;
+
 /** The API's package and every package of the same workspace it uses. */
 function packagesOf(api: string, root: string): string[] {
   const out: string[] = [];
@@ -84,7 +88,7 @@ function packagesOf(api: string, root: string): string[] {
       for (let at = dir; ; at = dirname(at)) {
         const path = join(at, "node_modules", name);
         if (existsSync(path)) {
-          const real = realpathSync(path);
+          const real = realpath(path);
           if (real.startsWith(root + sep) && !relative(root, real).split(sep).includes("node_modules")) queue.push(real);
           break;
         }
@@ -97,7 +101,7 @@ function packagesOf(api: string, root: string): string[] {
 
 const find = (from: string, name: string): string | undefined => {
   try {
-    return realpathSync(createRequire(join(from, "x.js")).resolve(name));
+    return realpath(createRequire(join(from, "x.js")).resolve(name));
   } catch {
     return undefined;
   }
@@ -154,8 +158,7 @@ export function readyPrisma(copy: { temp: string; root: string; api: string }, g
   const bin = (JSON.parse(readFileSync(cli!, "utf8")) as { bin?: string | { prisma?: string } }).bin;
   const script = join(dirname(cli!), typeof bin === "string" ? bin : (bin?.prisma ?? "build/index.js"));
   // Several .prisma files in the folder make up one schema.
-  const several = readdirSync(folder, { recursive: true }).filter((f) => String(f).endsWith(".prisma")).length > 1;
-  const args = [script, "generate", `--schema=${several ? folder : schema.file}`];
+  const args = [script, "generate", `--schema=${prismaFiles(folder) > 1 ? folder : schema.file}`];
   const cwd = config ? dirname(config) : (uses.find((d) => folder.startsWith(d + sep)) ?? copy.api);
   const made = spawnSync("node", args, { cwd, env: guarded({ ...given, ...env }), encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" });
   if (made.status !== 0) {

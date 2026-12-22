@@ -52,11 +52,16 @@ function installed(name: string, dir: string): boolean {
 
 const leavesFolder = (word: string) => /^(\/|~|[A-Za-z]:|\\)|(^|[\\/])\.\.([\\/]|$)|[$%`]/.test(word);
 
+/** A file or folder of the developer's given in full, like node /me/app/server.js or npm --prefix /me/app. */
+const fullPath = (words: string[]): string | undefined =>
+  words.map((w) => w.replace(/^--?[\w-]+=/, "")).find((w) => /^(~|[A-Za-z]:[\\/]|\/.)/.test(w) && (w.startsWith("~") || existsSync(w)));
+
 /** Every command in a line of shell, as words. Commands given in quotes (concurrently "a" "b") count too. */
 function commandsIn(text: string): string[][] {
   const out: string[][] = [];
   const read = (line: string) => {
-    for (const part of line.split(/&&|\|\||[;&|\n()]+(?![^"']*["'](?:\s|$))/)) {
+    // Where output goes isn't part of a command (cantGuard looks at that), and 2>&1 isn't two of them.
+    for (const part of line.replace(/\d*[<>]&[\d-]/g, " ").replace(/(?:&|\d+)?>{1,2}\|?\s*("[^"]*"|'[^']*'|[^\s;&|<>()"']+)/g, " ").split(/&&|\|\||[;&|\n()]+(?![^"']*["'](?:\s|$))/)) {
       const words = [...part.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g)].map((m) => ({ text: m[1] ?? m[2] ?? m[3]!, quoted: m[3] === undefined }));
       let i = 0;
       let runner = false;
@@ -94,6 +99,9 @@ export function cantGuard(command: string, folder: string, projectDir: string): 
     const says = name ? `The script "${name}" (${text})` : `The command ${text}`;
     if (SKIPS_GUARD.test(text)) return `${says} sets Node's options itself, which would leave out the protection Sentinly runs your app under`;
     if (ANOTHER_RUNTIME.test(text)) return `${says} runs ${/deno/.test(ANOTHER_RUNTIME.exec(text)![0]) ? "Deno" : "Bun"}, and the protection Sentinly runs your app under only works in Node.js`;
+    // The shell writes these itself, where no guard sees it.
+    const into = [...text.matchAll(/>{1,2}\|?\s*("[^"]*"|'[^']*'|[^\s;&|<>()]+)/g)].map((m) => m[1]!.replace(/^["']|["']$/g, "")).find((f) => leavesFolder(f) && !/^(\/dev\/|\$null$|%NUL%$)/i.test(f));
+    if (into) return `${says} writes to ${into}, outside the copy Sentinly makes`;
     let moved = false;
     for (const [first, ...rest] of commandsIn(text)) {
       const program = basename(first!.replace(/\\/g, "/")).replace(/\.(exe|cmd)$/i, "");
@@ -108,6 +116,10 @@ export function cantGuard(command: string, folder: string, projectDir: string): 
         if (rest.some((w) => !/^\.\.?([\\/]|$)/.test(w) && leavesFolder(w))) return `${says} moves to ${rest.join(" ")}, outside the copy Sentinly makes`;
         moved = true;
         continue;
+      }
+      if (!SHELL_WORDS.test(program) && !FILE_WORDS.test(program)) {
+        const own = fullPath(rest);
+        if (own) return `${says} names ${own} by its full path, so it would run your own and not the copy's. Write it from the project's folder`;
       }
       if (NODE_TOOLS.test(program) || SHELL_WORDS.test(program)) continue;
       if (FILE_WORDS.test(program) && !moved && !rest.some(leavesFolder)) continue;

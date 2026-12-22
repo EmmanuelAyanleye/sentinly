@@ -4,6 +4,7 @@ import type { LoadedConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import type { HttpClient } from "../http.js";
 import { sampleObject, type BodySource } from "./bodies.js";
+import { actionsFromCode } from "./from-code.js";
 import { actionsFromHar, readHar } from "./har.js";
 import { actionsFromOpenApi, loadOpenApi } from "./openapi.js";
 import { compareActions, makeAction, shapeOf, type Action, type Method, type SkippedAction } from "./types.js";
@@ -41,6 +42,8 @@ export interface ActionMap {
   actions: FoundAction[];
   skipped: SkippedAction[];
   counts: { openapi: number; har: number; extra: number };
+  /** Routes in the code that the config doesn't have, tried or skipped like any other. */
+  fresh: string[];
 }
 
 const SIGN_OUT = /log-?out|sign-?out|sign_out|log_out/i;
@@ -82,6 +85,7 @@ function merge(lists: Action[][]): Action[] {
 function skipReason(action: Action, config: Config, ignored: Set<string>): string | undefined {
   const shape = shapeOf(action.method, action.path);
   if (ignored.has(shape)) return "listed in actions.ignore";
+  if (action.cantTry && !SIGN_OUT.test(action.path)) return `new in your code since sentinly.yml was written, and ${action.cantTry}`;
   if (config.actions.unsure.some((t) => shapeOf(...parts(t)) === shape)) return "Sentinly couldn't work out what it expects. Give it a body under actions.bodies to have it tried";
   if (config.auth.type !== "header" && shape === shapeOf(...parts(config.auth.login))) {
     return "Sentinly's own sign-in action";
@@ -193,8 +197,13 @@ export async function collectActions(loaded: LoadedConfig, http: HttpClient): Pr
   const actions: FoundAction[] = [];
   const skipped: SkippedAction[] = [];
 
-  for (const action of merge([fromOpenApi, fromHar, fromConfig])) {
-    const reason = skipReason(action, config, ignored);
+  const listed = merge([fromOpenApi, fromHar, fromConfig]);
+  const fromCode = actionsFromCode(loaded, listed);
+  for (const action of merge([listed, fromCode])) {
+    let reason = skipReason(action, config, ignored);
+    if (!reason && action.sources.includes("code") && classify(action, config).kind === "unmatched") {
+      reason = "new in your code since sentinly.yml was written, and Sentinly doesn't know how to make a record for it. Add it under resources to have it tried, or list it under actions.ignore";
+    }
     if (reason) {
       skipped.push({ key: action.key, reason });
       continue;
@@ -210,5 +219,6 @@ export async function collectActions(loaded: LoadedConfig, http: HttpClient): Pr
     actions,
     skipped,
     counts: { openapi: fromOpenApi.length, har: fromHar.length, extra: fromConfig.length },
+    fresh: fromCode.map((a) => a.key).filter((k) => !SIGN_OUT.test(k)),
   };
 }

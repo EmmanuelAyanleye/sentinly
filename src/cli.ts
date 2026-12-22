@@ -28,7 +28,7 @@ const program = new Command()
 program
   .command("run", { isDefault: true })
   .description("The one command: map this app on a throwaway copy of it, or, from the second time, show what changed. Same as plain: sentinly")
-  .option("--yes", "don't ask anything: take the careful answers")
+  .option("--yes", "don't ask anything: take the careful answers. If your sentinly.yml has no start, this also says your running app uses a test database")
   .option("--start <command>", 'how the app starts, when Sentinly can\'t tell, like "node server.js"')
   .option("--folder <path>", "the folder to start it in")
   .option("--no-open", "don't open the report in the browser")
@@ -37,18 +37,24 @@ program
   .action(async (opts: { yes?: boolean; start?: string; folder?: string; open?: boolean; verbose?: boolean; json?: boolean }) => {
     const say = (line: string) => console.error(redact(line));
     const outcome = await runAuto({
-      yes: opts.yes || opts.json,
+      yes: opts.yes,
       ...(opts.start ? { start: opts.start } : {}),
       ...(opts.folder ? { folder: opts.folder } : {}),
       ...(opts.json ? {} : { log: say }),
       ...(opts.verbose && !opts.json ? { detail: say } : {}),
-      ...(process.stdin.isTTY && process.stderr.isTTY ? { ask: askInTerminal } : {}),
+      ...(!opts.json && process.stdin.isTTY && process.stderr.isTTY ? { ask: askInTerminal } : {}),
     });
     const { check, map } = outcome;
     console.log(
       redact(
         opts.json
-          ? JSON.stringify(check ? { changes: check.changes, open: check.open, fixed: check.fixed, exit: check.exit, report: check.report } : { lock: map!.written.path, report: map!.report, entries: map!.written.lock.entries, ...map!.result }, null, 2)
+          ? JSON.stringify(
+              check
+                ? { copy: outcome.copy, changes: check.changes, open: check.open, fixed: check.fixed, untried: check.untried, exit: check.exit, report: check.report, leftovers: check.result.leftovers }
+                : { copy: outcome.copy, ...(outcome.assumed ? { can_access_others: { guessed: outcome.assumed.allowed, not_allowed: outcome.assumed.roles.filter((r) => !outcome.assumed!.allowed.includes(r)) } } : {}), lock: map!.written.path, report: map!.report, entries: map!.written.lock.entries, ...map!.result },
+              null,
+              2,
+            )
           : formatAuto(outcome),
       ),
     );

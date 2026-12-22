@@ -137,6 +137,7 @@ export function renderReport({ run, lock, command = "npx sentinly", review, fram
   const rowColour = (a: string) => worst(entries.filter((e) => e.action === a)) ?? "grey";
 
   const notTried = [
+    ...(run.rolesNotTried ?? []).map((r) => `<li>Everything as <code>${esc(r)}</code>: your code names this kind of user, but Sentinly couldn't make one</li>`),
     ...run.skipped.map((s) => `<li><code>${esc(s.action)}</code>: ${esc(s.reason)}</li>`),
     ...(run.refused ?? []).map((s) => `<li>Anything that needs <code>${esc(s)}</code>: Sentinly's copy of the app isn't allowed to reach other services, so your real ones aren't used</li>`),
     ...(run.blocked ?? []).map((s) => `<li>Anything that needs <code>${esc(s)}</code>: it's outside Sentinly's copy of the app, so the copy was kept from it</li>`),

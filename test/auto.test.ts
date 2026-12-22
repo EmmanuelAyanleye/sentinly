@@ -1,9 +1,13 @@
 // The one command, end to end on a small app with no config: `sentinly` and nothing else.
-import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
+import { spawn } from "node:child_process";
+import { existsSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { parse } from "yaml";
+import { parse, stringify } from "yaml";
+import { runApprove } from "../src/commands/approve.js";
 import { AutoError, formatAuto, runAuto } from "../src/commands/auto.js";
+import { STAFF_LIKE } from "../src/commands/init.js";
 import { ConfigError, loadConfig, parseConfig } from "../src/config/load.js";
 import { fieldsFromHandler, handlersOf, typeInCode, valuesInCode } from "../src/copy/bodies.js";
 import { recordTypes } from "../src/copy/explore.js";
@@ -184,4 +188,138 @@ describe("config for a throwaway copy", () => {
     const dir = tempDir({ "sentinly.yml": text("start: { command: npm run dev }\n") });
     expect(() => loadConfig("sentinly.yml", dir, { SENTINLY_URL: "http://localhost:4000" })).toThrow(/--url can't be used with accounts.role_column/);
   });
+});
+
+/** The same app, whose code names two kinds of user. A role is given at signup, or not at all. */
+const WITH_ROLES = (roles: string[], atSignup = true) =>
+  TASKS(`const ROLES = ${JSON.stringify(roles)};`)
+    .replace("const { email, password, name } = req.body;", `const { email, password, name${atSignup ? ", role" : ""} } = req.body;`)
+    .replace("if (!email ||", atSignup ? `if (![${roles.map((r) => JSON.stringify(r)).join(", ")}].includes(role)) return res.json(400, { error: "role must be ${roles.join(" or ")}" });\n  if (!email ||` : "if (!email ||")
+    .replace("email, password, name };", `email, password, name, role: ${atSignup ? "role" : JSON.stringify(roles[0])} };`);
+
+describe("what a run says about itself", () => {
+  it("runs the copy, not the developer's folder, when --folder is a full path", async () => {
+    const dir = smallApp(TASKS('import { writeFileSync } from "node:fs"; writeFileSync("store.json", "[]");'), { "store.json": '["precious"]' });
+    await runAuto({ cwd: dir, env: {}, folder: dir });
+    expect(readFileSync(join(dir, "store.json"), "utf8")).toBe('["precious"]');
+    expect(loadConfig("sentinly.yml", dir, {}).config.start?.folder).toBe(".");
+  }, 30_000);
+
+  it("refuses a folder outside the project, as an option and in sentinly.yml", async () => {
+    const dir = smallApp(TASKS());
+    const other = smallApp(TASKS());
+    await expect(runAuto({ cwd: dir, env: {}, folder: other })).rejects.toThrow("outside this project");
+    await expect(runAuto({ cwd: dir, env: {}, folder: "nowhere" })).rejects.toThrow("no folder nowhere");
+    expect(existsSync(join(dir, "sentinly.yml"))).toBe(false);
+    await runAuto({ cwd: dir, env: {} });
+    const file = join(dir, "sentinly.yml");
+    const text = readFileSync(file, "utf8");
+    writeFileSync(file, text.replace("folder: .", `folder: ${JSON.stringify(other)}`));
+    expect(() => loadConfig("sentinly.yml", dir, {})).toThrow(ConfigError);
+    writeFileSync(file, text.replace("folder: .", `folder: ${JSON.stringify(dir)}`));
+    expect(loadConfig("sentinly.yml", dir, {}).config.start?.folder).toBe(".");
+  }, 30_000);
+
+  it("never says the app wasn't touched when it ran against the developer's own", async () => {
+    const dir = smallApp(TASKS());
+    await runAuto({ cwd: dir, env: {} });
+    const port = await new Promise<number>((ok) => {
+      const s = createServer().listen(0, "127.0.0.1", () => {
+        const at = (s.address() as { port: number }).port;
+        s.close(() => ok(at));
+      });
+    });
+    const theirs = spawn(process.execPath, ["src/main.js"], { cwd: dir, env: { ...process.env, PORT: String(port) }, stdio: "ignore" });
+    try {
+      for (let i = 0; i < 100 && !(await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.ok, () => false)); i++) await new Promise((r) => setTimeout(r, 50));
+      const file = join(dir, "sentinly.yml");
+      const { start: _start, ...config } = parse(readFileSync(file, "utf8")) as Record<string, any>;
+      writeFileSync(file, stringify({ ...config, app: { ...config.app, url: `http://127.0.0.1:${port}` } }));
+      rmSync(join(dir, "sentinly", "sentinly.lock"));
+
+      // --json alone isn't a yes to "is this a test database?".
+      await expect(runAuto({ cwd: dir, env: {} })).rejects.toThrow("--yes");
+      const said: string[] = [];
+      const first = await runAuto({ cwd: dir, env: {}, yes: true, log: (l) => said.push(l) });
+      expect(first).toMatchObject({ kind: "map", copy: false });
+      expect(said.join("\n")).toContain(`your own app, running at http://127.0.0.1:${port}`);
+      const text = formatAuto(first);
+      expect(text).toContain(`This ran against your own app at http://127.0.0.1:${port}, not a copy`);
+      expect(text).toContain("Couldn't clean up: 2 test accounts");
+      expect(text).not.toMatch(/weren't touched|copy is deleted/);
+      const again = formatAuto(await runAuto({ cwd: dir, env: {}, yes: true }));
+      expect(again).toContain("This ran against your own app");
+      expect(again).toContain("Couldn't clean up: 2 test accounts");
+    } finally {
+      theirs.kill();
+    }
+  }, 60_000);
+});
+
+describe("which kinds of user", () => {
+  it("doesn't guess that an owner may see other owners' things, and says who was allowed", async () => {
+    // HOLE: any owner can read another owner's task.
+    const dir = smallApp(WITH_ROLES(["owner", "sitter"]).replace("task && task.owner === req.user.id", 'task && (task.owner === req.user.id || req.user.role === "owner")'));
+    const o = await runAuto({ cwd: dir, env: {}, yes: true });
+    expect(o.map!.written.lock.entries.filter((e) => e.colour === "red" && e.action === "GET /tasks/{id}").map((e) => e.role)).toContain("owner");
+    expect(o.assumed).toEqual({ roles: ["owner", "sitter"], allowed: [] });
+    expect(formatAuto(o)).toContain("None of owner, sitter was counted as allowed");
+    expect(formatAuto(o)).not.toContain("Nothing looks risky");
+  }, 60_000);
+
+  it("guesses clear staff words only", () => {
+    const all = ["admin", "super_admin", "superadmin", "administrator", "staff", "support", "moderator", "superuser", "owner", "agent", "employee", "manager", "operator", "team_admin", "org-admin", "nonstaff", "supporter", "customer"];
+    expect(all.filter((r) => STAFF_LIKE.test(r))).toEqual(["admin", "super_admin", "superadmin", "administrator", "staff", "support", "moderator", "superuser"]);
+  });
+
+  it("names the ones it couldn't make a user of, every time", async () => {
+    const dir = smallApp(WITH_ROLES(["customer", "admin"], false));
+    const first = await runAuto({ cwd: dir, env: {} });
+    expect(loadConfig("sentinly.yml", dir, {}).config.roles_not_tried).toEqual(["admin"].concat(first.map!.result.roles.includes("customer") ? [] : ["customer"]).sort((a, b) => ["customer", "admin"].indexOf(a) - ["customer", "admin"].indexOf(b)));
+    expect(formatAuto(first)).toMatch(/Nothing was tried as .*admin/);
+    expect(readFileSync(join(dir, "sentinly/report.html"), "utf8")).toContain("Everything as <code>admin</code>");
+    expect(formatAuto(await runAuto({ cwd: dir, env: {} }))).toMatch(/Nothing was tried as .*admin/);
+  }, 60_000);
+});
+
+describe("routes added since the first run", () => {
+  const add = (dir: string, route: string) => {
+    const main = join(dir, "src/main.js");
+    writeFileSync(main, readFileSync(main, "utf8").replace("app.get(\"/health\"", `${route}\napp.get("/health"`));
+  };
+
+  it("tries a new one, and it's a change", async () => {
+    const dir = smallApp(TASKS());
+    await runAuto({ cwd: dir, env: {} });
+    add(dir, 'app.get("/admin/users", (req, res) => res.json(200, users));');
+    const again = await runAuto({ cwd: dir, env: {} });
+    expect(again.exit).toBe(1);
+    expect(again.check!.changes.map((c) => `${c.kind} ${c.entry.action}`)).toContain("added GET /admin/users");
+    expect(again.check!.changes.find((c) => c.entry.action === "GET /admin/users" && c.entry.colour === "red")).toBeDefined();
+    expect(formatAuto(again)).not.toContain("No changes");
+    // Approved: from then on it's like any other.
+    runApprove({ cwd: dir, all: true, ids: [] });
+    expect(formatAuto(await runAuto({ cwd: dir, env: {} }))).toContain("No changes");
+  }, 60_000);
+
+  it("names one it can't try, instead of saying nothing changed, until it's in sentinly.yml", async () => {
+    const dir = smallApp(TASKS());
+    await runAuto({ cwd: dir, env: {} });
+    add(dir, 'app.post("/invites", (req, res) => { const { code } = req.body; res.json(201, { code }); });\napp.get("/teams/:id", (req, res) => res.json(200, {}));\nconst late = "x"; app.get(`/${late}/late`, (req, res) => res.json(200, {}));');
+    const again = await runAuto({ cwd: dir, env: {} });
+    expect(again).toMatchObject({ exit: 1 });
+    expect(again.check!.changes).toEqual([]);
+    expect(again.check!.untried.map((u) => u.action).sort()).toEqual(['GET /${late}/late', "GET /teams/{id}", "POST /invites"].sort());
+    const text = formatAuto(again);
+    expect(text).toContain("3 new routes in your code couldn't be tried");
+    expect(text).not.toContain("No changes");
+    const file = join(dir, "sentinly.yml");
+    const config = parse(readFileSync(file, "utf8")) as Record<string, any>;
+    config.actions.ignore = [...(config.actions.ignore ?? []), "GET /teams/{id}", "GET /{x}/late"];
+    config.actions.bodies = { ...config.actions.bodies, "POST /invites": { code: "a" } };
+    writeFileSync(file, stringify(config));
+    const settled = await runAuto({ cwd: dir, env: {} });
+    expect(settled.check!.untried).toEqual([]);
+    expect(settled.check!.changes.map((c) => c.entry.action)).toContain("POST /invites");
+  }, 60_000);
 });

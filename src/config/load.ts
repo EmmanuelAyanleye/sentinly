@@ -2,6 +2,7 @@ import { findBlanks } from "./blanks.js";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
+import { startFolder } from "../copy/folder.js";
 import { configSchema, type Config } from "./schema.js";
 
 export const DEFAULT_CONFIG = "sentinly.yml";
@@ -110,6 +111,13 @@ export function loadConfig(path = DEFAULT_CONFIG, cwd = process.cwd(), env = pro
     config.app.url = env.SENTINLY_URL;
     // An app that's already running is the one to use, so there's no copy, and nothing only a copy may do.
     delete config.start;
+  }
+  if (config.start) {
+    const folder = startFolder(dirname(abs), config.start.folder);
+    if (folder === undefined) {
+      throw new ConfigError("The config file has problems", [`start.folder: ${config.start.folder} is outside this project, so it isn't in the copy Sentinly starts. Write it from this file's folder, like "." or "server"`]);
+    }
+    config.start.folder = folder;
   }
   return { config, path: abs, dir: dirname(abs), ...(env.SENTINLY_URL ? { urlInFile } : {}) };
 }

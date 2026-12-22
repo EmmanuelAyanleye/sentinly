@@ -45,6 +45,8 @@ export interface CheckOutcome {
   open: LockEntry[];
   /** Entries marked wrong whose result changed: ready to approve. */
   fixed: Array<{ before: LockEntry; after?: LockEntry }>;
+  /** Routes added to the code that couldn't be tried, and why. */
+  untried: Array<{ action: string; reason: string }>;
   exit: 0 | 1;
   saved: string;
   report: string;
@@ -97,18 +99,24 @@ export async function runCheck(options: RunOptionsBase = {}): Promise<CheckOutco
     if (n && n.result === e.result && n.colour === e.colour) open.push(e);
     else fixed.push({ before: e, ...(n ? { after: n } : {}) });
   }
-  return { changes, open, fixed, exit: changes.length || open.length ? 1 : 0, saved, report, result };
+  const untried = result.skipped.filter((s) => result.fresh?.includes(s.action));
+  return { changes, open, fixed, untried, exit: changes.length || open.length || untried.length ? 1 : 0, saved, report, result };
 }
 
 const mark = { added: "+", removed: "-", changed: "~" } as const;
 
 export function formatCheck(o: CheckOutcome): string {
   const lines: string[] = [];
-  if (o.changes.length === 0) lines.push("No changes since your last approval.");
+  const news = `${o.untried.length} new route${o.untried.length === 1 ? "" : "s"} in your code couldn't be tried`;
+  if (o.changes.length === 0) lines.push(o.untried.length ? `${news}. Nothing else changed since your last approval.` : "No changes since your last approval.");
   else lines.push(`${o.changes.length} change${o.changes.length === 1 ? "" : "s"} since your last approval:`);
   for (const c of o.changes) {
     const what = c.kind === "changed" ? `${c.before!.colour} → ${c.entry.colour}` : c.entry.colour;
     lines.push(`  ${mark[c.kind]} ${c.entry.id}  ${what.padEnd(16)} ${sentence(c.entry)}`);
+  }
+  if (o.untried.length) {
+    if (o.changes.length) lines.push("", `${news}:`);
+    for (const u of o.untried) lines.push(`  ? ${u.action}: ${u.reason}`);
   }
   if (o.fixed.length) {
     lines.push("", "Fixed (marked wrong before, different now). Approve the new result:");
@@ -119,6 +127,7 @@ export function formatCheck(o: CheckOutcome): string {
     for (const e of o.open) lines.push(`  ✗ ${e.id}  ${sentence(e)}`);
   }
   const limits = copyLimits(o.result);
+  if (o.result.leftovers.length) limits.push(`Couldn't clean up: ${o.result.leftovers.join("; ")}`);
   if (limits.length) lines.push("", ...limits);
   if (o.changes.length) lines.push("", "Approve what's right with: sentinly approve <ids> (or --all). Replay one with: sentinly replay <id>");
   lines.push(`Report: ${o.report}`);

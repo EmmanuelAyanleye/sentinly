@@ -1,6 +1,8 @@
 // The throwaway copy's own SQLite files: which column holds a user's role, and setting it.
 // Only ever given files the copy made (see startCopy), never one of the developer's.
+import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
+import { readRoles } from "../commands/init.js";
 
 interface Db {
   prepare: (sql: string) => { all: (...p: unknown[]) => Array<Record<string, unknown>>; run: (...p: unknown[]) => { changes: number | bigint } };
@@ -25,6 +27,21 @@ function open(path: string): Db | undefined {
   }
 }
 
+/** Whether this Node has SQLite at all. Without it, nothing below can say anything about a database. */
+export function canReadDatabases(): boolean {
+  const db = open(":memory:");
+  db?.close();
+  return db !== undefined;
+}
+
+export const NEEDS_NODE = "Node 22.13 or newer";
+
+/** The roles a database's own rules name, like CHECK (role IN ('customer', 'admin')), read as text: SQLite keeps each table's SQL as it was written. */
+export function rolesNamedIn(databases: string[]): string[] {
+  const all = databases.flatMap((d) => [d, `${d}-wal`]).filter((f) => existsSync(f));
+  return all.map((f) => readRoles(readFileSync(f, "latin1"), true)).sort((a, b) => b.length - a.length)[0] ?? [];
+}
+
 const quoted = (name: string) => `"${name.replace(/"/g, '""')}"`;
 
 export interface UserTable {
@@ -33,6 +50,8 @@ export interface UserTable {
   roleColumn?: string;
   /** The roles its CHECK allows, when it lists them. */
   roles: string[];
+  /** The role this account has. */
+  role?: string;
 }
 
 /** The table the copy's accounts are in: the one that now holds this address. */
@@ -46,10 +65,11 @@ export function userTableOf(databases: string[], email: string): UserTable | und
         const columns = db.prepare(`PRAGMA table_info(${quoted(table)})`).all().map((c) => String(c.name));
         const emailColumn = columns.find((c) => /^(e_?mail|email_address|username|login)$/i.test(c));
         if (!emailColumn) continue;
-        if (!db.prepare(`SELECT 1 AS x FROM ${quoted(table)} WHERE ${quoted(emailColumn)} = ? COLLATE NOCASE LIMIT 1`).all(email).length) continue;
         const roleColumn = columns.find((c) => /^(role|user_?role|account_?type|user_?type)$/i.test(c));
+        const row = db.prepare(`SELECT ${roleColumn ? quoted(roleColumn) : "1"} AS x FROM ${quoted(table)} WHERE ${quoted(emailColumn)} = ? COLLATE NOCASE LIMIT 1`).all(email)[0];
+        if (!row) continue;
         const listed = roleColumn ? new RegExp(String.raw`\b${roleColumn}\b["\x60\]]?\s+IN\s*\(([^)]+)\)`, "i").exec(String(t.sql))?.[1] : undefined;
-        return { table, emailColumn, ...(roleColumn ? { roleColumn } : {}), roles: listed ? [...listed.matchAll(/'([^']+)'/g)].map((m) => m[1]!) : [] };
+        return { table, emailColumn, ...(roleColumn ? { roleColumn } : {}), ...(roleColumn && typeof row.x === "string" ? { role: row.x } : {}), roles: listed ? [...listed.matchAll(/'([^']+)'/g)].map((m) => m[1]!) : [] };
       }
     } finally {
       db.close();
@@ -61,8 +81,9 @@ export function userTableOf(databases: string[], email: string): UserTable | und
 /** Give one account its role, straight in the copy's database. */
 export async function setRole(databases: string[], column: string, email: string, role: string): Promise<void> {
   const [table, roleColumn] = column.split(".") as [string, string];
+  if (databases.length && !canReadDatabases()) throw new Error(`that needs ${NEEDS_NODE}, and this is Node ${process.versions.node}`);
   const users = userTableOf(databases, email);
-  if (!users) throw new Error(databases.length ? "the account isn't in it (this needs Node 22.13 or newer)" : "the app hasn't made one");
+  if (!users) throw new Error(databases.length ? "the account isn't in it" : "the app hasn't made one");
   if (users.table !== table) throw new Error(`the account is in ${users.table}, not ${table}`);
   for (const path of databases) {
     const db = open(path);

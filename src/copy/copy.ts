@@ -2,11 +2,12 @@
 // free port with a new, empty database, and deleted afterwards. Their own folder, database and
 // running server are never touched: see guard.ts for what the copy can't do.
 import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, closeSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, closeSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { redact } from "../secrets.js";
+import { copyRootOf, realpath } from "./folder.js";
 import { guardSource } from "./guard.js";
 import { PrismaError, readyPrisma } from "./prisma.js";
 import { cantGuard } from "./scripts.js";
@@ -49,7 +50,7 @@ const isSqlite = (path: string): boolean => {
 /** Copy the project's own files. Installed packages are linked, so nothing big moves. */
 export function copyProject(from: string, to: string): void {
   const ignored = gitIgnored(from);
-  const root = realpathSync(from);
+  const root = realpath(from);
   const walk = (src: string, dst: string) => {
     mkdirSync(dst, { recursive: true });
     for (const name of readdirSync(src)) {
@@ -66,7 +67,7 @@ export function copyProject(from: string, to: string): void {
         // A link inside the project points at the copy's own file. One that leaves it isn't followed.
         let real: string;
         try {
-          real = realpathSync(path);
+          real = realpath(path);
         } catch {
           continue;
         }
@@ -136,7 +137,7 @@ function linkPackages(from: string, to: string, places: Places): void {
     }
     let real: string;
     try {
-      real = realpathSync(path);
+      real = realpath(path);
     } catch {
       continue;
     }
@@ -177,7 +178,7 @@ function linkCommands(from: string, to: string, places: Places): void {
   for (const name of readdirSync(from)) {
     const path = join(from, name);
     try {
-      const real = realpathSync(path);
+      const real = realpath(path);
       if (!lstatSync(path).isSymbolicLink()) copyFileSync(path, join(to, name));
       else symlinkSync(real.startsWith(root + sep) && !relative(root, real).split(sep).includes("node_modules") ? join(copyRoot, relative(root, real)) : real, join(to, name), "file");
     } catch {
@@ -194,19 +195,7 @@ function linkStore(from: string, to: string, places: Places): void {
     const client = join(packages, "@prisma", "client");
     const own = existsSync(join(packages, ".prisma")) || (existsSync(client) && !lstatSync(client).isSymbolicLink());
     if (own && name !== "node_modules") linkPackages(packages, join(to, name, "node_modules"), places);
-    else symlinkSync(realpathSync(path), join(to, name), statSync(path).isDirectory() ? "junction" : "file");
-  }
-}
-
-/** The folder to copy: the workspace root the project belongs to, else the project itself. */
-export function copyRootOf(dir: string): string {
-  let at = resolve(dir);
-  for (;;) {
-    const up = dirname(at);
-    if (up === at || existsSync(join(at, ".git"))) return resolve(dir);
-    const pkg = join(up, "package.json");
-    if (existsSync(join(up, "pnpm-workspace.yaml")) || (existsSync(pkg) && /"workspaces"\s*:/.test(readFileSync(pkg, "utf8")))) return up;
-    at = up;
+    else symlinkSync(realpath(path), join(to, name), statSync(path).isDirectory() ? "junction" : "file");
   }
 }
 
@@ -310,7 +299,7 @@ export interface CopyFiles {
 /** Make the copy's folder, without starting anything. */
 export function makeCopy(projectDir: string): CopyFiles {
   removeOldCopies();
-  const temp = realpathSync(mkdtempSync(join(tmpdir(), PREFIX)));
+  const temp = realpath(mkdtempSync(join(tmpdir(), PREFIX)));
   writeFileSync(join(temp, "owner"), String(process.pid));
   const remove = () => {
     alive.delete(remove);
@@ -321,13 +310,13 @@ export function makeCopy(projectDir: string): CopyFiles {
     const root = copyRootOf(projectDir);
     const to = join(temp, "app", basename(root) || "project");
     copyProject(root, to);
-    const keep = [realpathSync(root)];
+    const keep = [realpath(root)];
     // Packages installed further up (a repository's root) are found where Node looks for them.
     for (let up = dirname(root); ; up = dirname(up)) {
       const packages = join(up, "node_modules");
       if (existsSync(packages)) {
-        linkPackages(packages, join(temp, "app", "node_modules"), [[realpathSync(root), to], [realpathSync(up), join(temp, "app")]]);
-        keep.push(realpathSync(packages));
+        linkPackages(packages, join(temp, "app", "node_modules"), [[realpath(root), to], [realpath(up), join(temp, "app")]]);
+        keep.push(realpath(packages));
         break;
       }
       if (dirname(up) === up || existsSync(join(up, ".git"))) break;
@@ -513,11 +502,21 @@ export function checkStart(projectDir: string, start: Pick<StartSettings, "comma
   }
 }
 
+/** The folder to run in, which has to be the copy's own whatever the caller was given. */
+function folderInCopy(files: CopyFiles, folder: string): string {
+  const cwd = resolve(files.dir, folder);
+  if (existsSync(cwd)) {
+    const real = realpath(cwd);
+    if (real === files.root || real.startsWith(files.root + sep)) return real;
+  }
+  throw new NotStartedError(`The folder to start your app in, ${folder}, isn't in the copy Sentinly makes`);
+}
+
 /** Start the app in the copy and wait until it answers. */
 export async function startCopy(files: CopyFiles, start: StartSettings, options: { timeoutMs?: number; owner?: number } = {}): Promise<Copy> {
+  const cwd = folderInCopy(files, start.folder);
   checkStart(files.dir, start);
   const port = await freePort();
-  const cwd = resolve(files.dir, start.folder);
   let prisma: Record<string, string> | undefined;
   try {
     prisma = readyPrisma({ temp: files.temp, root: files.root, api: cwd }, start.env, (extra) => copyEnv(files, port, extra, options.owner));

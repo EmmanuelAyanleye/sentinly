@@ -1,7 +1,7 @@
 // The one command on apps with the real Prisma and SQLite packages, whose native code is what
 // a stand-in can't show. Each app holds a user and a note of the developer's: afterwards the
 // database and node_modules have to be the same, byte for byte.
-//   node e2e/real-packages-checks.mjs [prisma6-migrate prisma6-push prisma7 drivers]
+//   node e2e/real-packages-checks.mjs [prisma6-migrate prisma6-push prisma6-files prisma7 drivers]
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -111,24 +111,27 @@ app.delete("/notes", signedIn(async (req, res) => { await db.note.deleteMany(); 
 app.listen(process.env.PORT || 3999);
 `;
 
-async function prismaApp(name, version, setup, extra = {}) {
+async function prismaApp(name, version, setup) {
   const dir = join(work, name);
   const seven = version.startsWith("7");
+  // One schema in a folder of files, which Prisma has to be told about.
+  const files = setup === "files";
+  const schema = SCHEMA(seven ? "" : '  url      = "file:./dev.db"');
+  const models = schema.indexOf("model User");
   write(dir, {
     "package.json": { name, version: "1.0.0", private: true, scripts: { dev: "node src/server.js" }, dependencies: { express: "4.21.2", "@prisma/client": version, prisma: version, ...(seven ? { "@prisma/adapter-better-sqlite3": version } : {}) } },
-    "prisma/schema.prisma": SCHEMA(seven ? "" : '  url      = "file:./dev.db"'),
+    ...(files ? { "prisma/schema/main.prisma": schema.slice(0, models), "prisma/schema/models.prisma": schema.slice(models) } : { "prisma/schema.prisma": schema }),
     "src/server.js": SERVER(
       seven
         ? 'const { PrismaClient } = require("@prisma/client");\nconst { PrismaBetterSqlite3 } = require("@prisma/adapter-better-sqlite3");\nconst db = new PrismaClient({ adapter: new PrismaBetterSqlite3({ url: process.env.DATABASE_URL || "file:./prisma/dev.db" }) });'
         : 'const { PrismaClient } = require("@prisma/client");\nconst db = new PrismaClient();',
     ),
     ...(seven ? { "prisma.config.ts": 'import { defineConfig } from "prisma/config";\nexport default defineConfig({ schema: "prisma/schema.prisma", datasource: { url: process.env.DATABASE_URL ?? "file:./prisma/dev.db" } });\n' } : {}),
-    ...extra,
   });
   await must("npm install --no-audit --no-fund --loglevel=error", dir);
-  await must(setup === "migrate" ? "npx --no-install prisma migrate dev --name init" : "npx --no-install prisma db push", dir);
+  await must(setup === "migrate" ? "npx --no-install prisma migrate dev --name init" : `npx --no-install prisma db push${files ? " --schema=prisma/schema" : ""}`, dir);
   if (seven) await must("npx --no-install prisma generate", dir);
-  const file = join(dir, "prisma", "dev.db");
+  const file = join(dir, "prisma", files ? "schema/dev.db" : "dev.db");
   const db = new DatabaseSync(file);
   db.exec("INSERT INTO User (email, password) VALUES ('me@example.com', 'x'); INSERT INTO Note (title, userId) VALUES ('precious', 1)");
   db.close();
@@ -190,6 +193,7 @@ http.createServer((req, res) => res.end(JSON.stringify(said))).listen(process.en
 const all = {
   "prisma6-migrate": () => prismaApp("prisma6-migrate", "6.19.3", "migrate"),
   "prisma6-push": () => prismaApp("prisma6-push", "6.19.3", "push"),
+  "prisma6-files": () => prismaApp("prisma6-files", "6.19.3", "files"),
   prisma7: () => prismaApp("prisma7", "7.10.1", "migrate"),
   drivers,
 };

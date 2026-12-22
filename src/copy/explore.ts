@@ -7,18 +7,21 @@ import { csrfHeaders, fetchCsrf, setCookies, type CsrfConfig } from "../auth/csr
 import { signIn } from "../auth/signin.js";
 import { fillPath, fillValue, readField, readId, splitAction } from "../auth/template.js";
 import { TEST_EMAIL_DOMAIN } from "../auth/test-email.js";
-import { guessResources, type Route } from "../commands/init.js";
+import { guessResources, readRoles, type Route } from "../commands/init.js";
 import type { AuthConfig, Config } from "../config/schema.js";
 import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
 import { rememberSecret, snippet } from "../secrets.js";
 import type { RouteBody } from "./bodies.js";
 import type { Copy } from "./copy.js";
-import { userTableOf } from "./database.js";
+import { canReadDatabases, NEEDS_NODE, rolesNamedIn, userTableOf } from "./database.js";
 import type { ApiProject } from "./project.js";
 import { markerField, workOut } from "./values.js";
 
 /** Sentinly couldn't work the app out. The message says what was missing, in plain words. */
 export class ExploreError extends Error {}
+
+/** Going on would leave something important untested. Trying another way wouldn't help. */
+export class StopError extends Error {}
 
 export interface Found {
   /** The path every route is under, like /api. */
@@ -26,6 +29,8 @@ export interface Found {
   auth: Extract<AuthConfig, { type: "token" | "cookie" }>;
   signup: { route: string; body: Record<string, unknown> };
   roles: string[];
+  /** Roles the code or the database names that Sentinly couldn't make a user of. */
+  otherRoles: string[];
   /** Where the copy's database keeps a user's role, when there's more than one. */
   roleColumn?: string;
   resources: Record<string, { parent?: string; create: string; body: Record<string, unknown>; id_field?: string; routes: string[] }>;
@@ -161,7 +166,15 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   log(`Signed in with ${loginRoute}`);
 
   // 5. The kinds of user: named by the signup form, the database's role column, or what signup calls a new account.
-  const users = userTableOf(copy.databases(), first.email);
+  const databases = copy.databases();
+  const inCode = readRoles([...project.sources.values()].join("\n"), true);
+  if (rolesInBody.length < 2 && databases.length && !canReadDatabases()) {
+    const several = inCode.length > 1 ? inCode : rolesNamedIn(databases);
+    if (several.length > 1) {
+      throw new StopError(`Your app has several kinds of user (${several.join(", ")}), and to test each one Sentinly has to give it its role in the copy's database. That needs ${NEEDS_NODE}, and this is Node ${process.versions.node}`);
+    }
+  }
+  const users = userTableOf(databases, first.email);
   const wrapped = signedUp.json !== null && typeof signedUp.json === "object" && !Array.isArray(signedUp.json) ? Object.entries(signedUp.json).filter(([, v]) => v !== null && typeof v === "object" && !Array.isArray(v)).map(([k]) => k) : [];
   const clean = (r: string) => r.toLowerCase().replace(/[^a-z0-9_-]+/g, "_").replace(/^[^a-z]+/, "");
   const named = [...wrapped, ...(users ? [singular(users.table)] : [])].map(clean).find((w) => w && !/^(data|result|user|account|profile|session|response|me|token|tokens)$/.test(w));
@@ -178,10 +191,15 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
     // Stored with capitals: sentinly.yml spells roles in lowercase, so they couldn't be written back as they are.
     roles = [named ?? "user"];
     roleColumn = undefined;
+    if (roleInBody) signupBody[roleInBody[0]] = rolesInBody[0];
   }
+  // What a new account already is, whatever Sentinly calls it: from the database, the signup's answer, or what was sent.
+  const said = [signedUp.json, ...(signedUp.json !== null && typeof signedUp.json === "object" ? Object.values(signedUp.json) : [])].map((v) => (v !== null && typeof v === "object" ? (v as Record<string, unknown>).role : undefined)).find((v) => typeof v === "string") as string | undefined;
+  const tested = new Set([...roles, users?.role ?? said ?? "", ...(roleInBody && signupBody[roleInBody[0]] !== "{role}" ? [String(signupBody[roleInBody[0]])] : [])].map((r) => r.toLowerCase()));
+  const otherRoles = [...new Set([...rolesInBody, ...(users?.roles ?? []), ...inCode])].filter((r) => !tested.has(r.toLowerCase()));
 
   // 6. Records each user makes, and a body that makes one.
-  const found: Found = { prefix, auth, signup: { route: signupRoute, body: signupBody }, roles, resources: {}, extra: [], bodies: {}, unsure: [], open: [], ...(roleColumn ? { roleColumn } : {}), ...(ready ? { ready } : {}) };
+  const found: Found = { prefix, auth, signup: { route: signupRoute, body: signupBody }, roles, otherRoles, resources: {}, extra: [], bodies: {}, unsure: [], open: [], ...(roleColumn ? { roleColumn } : {}), ...(ready ? { ready } : {}) };
   const own = new Map<string, Array<string | number>>();
   const used = new Set<string>([loginRoute, signupRoute, ...(csrf ? [csrf.from] : [])]);
   const marker = `sn-mark-explore-${randomBytes(3).toString("hex")}`;
@@ -308,6 +326,7 @@ export function configFrom(project: ApiProject, start: { command: string; standI
     auth: found.auth,
     accounts: { method: "signup", signup: found.signup.route, signup_body: found.signup.body, ...(found.roleColumn ? { role_column: found.roleColumn } : {}) },
     roles: found.roles,
+    ...(found.otherRoles.length ? { roles_not_tried: found.otherRoles } : {}),
     can_access_others: answers.mayCross,
     ...(answers.public.length ? { public: answers.public } : {}),
   } satisfies Record<string, unknown> as Record<string, unknown> & Partial<Config>;

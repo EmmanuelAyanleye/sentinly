@@ -201,6 +201,8 @@ export const configSchema = z
     auth,
     accounts,
     roles: z.array(roleName).min(1),
+    // Kinds of user the code names that no test user could be made for. Said at the end of every run.
+    roles_not_tried: z.array(z.string().min(1)).default([]),
     can_access_others: z.array(roleName).optional(),
     tenants: tenants.optional(),
     can_access_other_tenants: z.array(roleName).default([]),

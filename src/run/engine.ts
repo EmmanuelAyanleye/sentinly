@@ -57,6 +57,10 @@ export interface RunResult {
   tries: Try[];
   /** Actions not tried at all, and why. */
   skipped: Array<{ action: string; reason: string }>;
+  /** Routes in the code that sentinly.yml doesn't have yet, tried or not. */
+  fresh?: string[];
+  /** Kinds of user the code names that nothing was tried as. */
+  rolesNotTried?: string[];
   /** Actions tried, but not in every way, and why. */
   partly?: Array<{ action: string; reason: string }>;
   /** Other services the throwaway copy tried to reach, and was kept from. */
@@ -367,6 +371,8 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
       a.action < b.action ? -1 : a.action > b.action ? 1 : 0,
     ),
     ...(pass.partly.length ? { partly: [...pass.partly] } : {}),
+    ...(((fresh) => (fresh.length ? { fresh } : {}))(found.fresh.filter((a) => actionInScope(scope, a)))),
+    ...(config.roles_not_tried.length ? { rolesNotTried: config.roles_not_tried } : {}),
     leftovers,
     reset: { before: cleansUp(config), after: cleansUp(config) },
   };

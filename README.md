@@ -27,11 +27,16 @@ That's all, for a Node.js API whose database is a file, like SQLite. It's tested
 
 Sentinly can promise that only for code it can watch, which is what runs in Node.js. So:
 
-- **It won't start** a script that runs Bun, Deno, Docker, a shell script or any other program, one that sets `NODE_OPTIONS`, or one that installs packages. It also won't load a database package it can't check, or start a Prisma app when it isn't sure where the database is. It says why, and you can set those up in steps (below).
+- **It won't start** a script that runs Bun, Deno, Docker, a shell script or any other program, one that sets `NODE_OPTIONS`, one that installs packages, or one that leads out of the copy by a full path. It also won't load a database package it can't check, or start a Prisma app when it isn't sure where the database is. It says why, and you can set those up in steps (below).
+- **If your app can't start without its `.env`**, the copy gets one made from yours. It keeps the names, and only values that are clearly harmless, like `true`, a port or `http://localhost:3000`. Every other value is replaced with a random one, and addresses of databases, caches and queues are left out.
 - **It tells you at the end** when your app's own code started another program or loaded native code Sentinly doesn't know. It can't say what those did.
 - **Reading isn't blocked.** If your app reads a file by its full path, the copy reads that same file.
 
-Run the same command again any time. From the second time on, it shows only what changed.
+Run the same command again any time. From the second time on, it shows only what changed. A route you've added since is tried too, or named when Sentinly can't tell how to try it.
+
+With `--yes` or `--json` nobody is asked, so Sentinly takes the careful answers. Only clear staff names (`admin`, `staff`, `support`, `moderator`, `superuser`) count as allowed to see other people's things, and it says which ones did.
+
+If your app has several kinds of user and keeps them in SQLite, Sentinly needs Node 22.13 or newer to make one of each. On an older Node it stops and says so. If it can't make one of the kinds your code names for another reason, it says that at the end and in the report.
 
 If your app starts in an unusual way, say how: `npx sentinly --start "node server.js"`.
 
@@ -109,7 +114,7 @@ The full config is described in [docs/config.md](docs/config.md).
 
 - Runs only against your own machine (`localhost`, `127.0.0.1` or `::1`), and refuses any other address before sending anything.
 - With `npx sentinly`, runs only on its own throwaway copy: a new database, none of your settings, and no connection to anything else.
-- With an app you started yourself, asks you to confirm it uses a test database before it writes anything.
+- With an app you started yourself (a `sentinly.yml` with no `start`), asks you to confirm it uses a test database before it writes anything, and says at the end that it ran there and what it couldn't remove.
 - Only touches records it created itself, and cleans up after each run, or runs your `reset` command.
 - Keeps passwords, tokens and keys out of everything you read or commit: the lock, the report, the raw results and its output. Its own project key stays in `sentinly/state.json`, which git ignores.
 - Never changes your code or permissions. It reports, shows proof and suggests a fix. A person decides.
