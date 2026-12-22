@@ -3,6 +3,7 @@
 // runs something other than Node.js, would run without it, so Sentinly doesn't start it.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
+import { readShell } from "./shell.js";
 
 /** Bun or Deno as a command of its own in a line of shell. They don't read NODE_OPTIONS. */
 export const ANOTHER_RUNTIME = /(?:^|[\s;&|("'`/\\])(?:bunx?|deno)(?:\.exe)?(?=$|[\s;&|)"'`])/;
@@ -11,7 +12,7 @@ export const SKIPS_GUARD = /NODE_OPTIONS|node[-_]options|\benv\s+(?:-\S*\s+)*-(?
 
 const NODE_TOOLS = /^(node|nodejs|npm|npx|pnpm|pnpx|yarn|yarnpkg|corepack)$/i;
 /** Package managers' own commands that install something, or fetch a package to run it. */
-const INSTALLS = /^(i|install|ci|cit|add|update|up|upgrade|remove|rm|uninstall|link|unlink|rebuild|dedupe|prune|dlx|install-ci-test|import)$/i;
+export const INSTALLS = /^(i|install|ci|cit|add|update|up|upgrade|remove|rm|uninstall|link|unlink|rebuild|dedupe|prune|dlx|install-ci-test|import)$/i;
 /** Shell words that change nothing but the shell itself, or only print. */
 const SHELL_WORDS = /^(cd|echo|printf|true|false|:|exit|export|set|sleep|wait|test|\[|clear|if|then|else|fi)$/i;
 /** These change files, so only by a path inside the copy. */
@@ -56,13 +57,14 @@ const leavesFolder = (word: string) => /^(\/|~|[A-Za-z]:|\\)|(^|[\\/])\.\.([\\/]
 const fullPath = (words: string[]): string | undefined =>
   words.map((w) => w.replace(/^--?[\w-]+=/, "")).find((w) => /^(~|[A-Za-z]:[\\/]|\/.)/.test(w) && (w.startsWith("~") || existsSync(w)));
 
-/** Every command in a line of shell, as words. Commands given in quotes (concurrently "a" "b") count too. */
-function commandsIn(text: string): string[][] {
-  const out: string[][] = [];
+/** Every command in a line of shell, as words, and every file the shell writes. Commands given in quotes (concurrently "a" "b") count too. */
+function commandsIn(text: string): { commands: string[][]; writes: string[] } {
+  const commands: string[][] = [];
+  const writes: string[] = [];
   const read = (line: string) => {
-    // Where output goes isn't part of a command (cantGuard looks at that), and 2>&1 isn't two of them.
-    for (const part of line.replace(/\d*[<>]&[\d-]/g, " ").replace(/(?:&|\d+)?>{1,2}\|?\s*("[^"]*"|'[^']*'|[^\s;&|<>()"']+)/g, " ").split(/&&|\|\||[;&|\n()]+(?![^"']*["'](?:\s|$))/)) {
-      const words = [...part.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g)].map((m) => ({ text: m[1] ?? m[2] ?? m[3]!, quoted: m[3] === undefined }));
+    // Single quotes mean nothing to Windows's shell, so a script with them is written for the other kind.
+    for (const { words, writes: files } of readShell(line, {}, process.platform === "win32" && !line.includes("'"))) {
+      writes.push(...files.map((f) => f.text));
       let i = 0;
       let runner = false;
       while (i < words.length) {
@@ -73,12 +75,14 @@ function commandsIn(text: string): string[][] {
           i++;
         } else break;
       }
-      if (runner) for (const w of words.slice(i)) w.quoted && /\s/.test(w.text) && !/^(npm|pnpm|yarn):/.test(w.text) && read(w.text);
-      else if (i < words.length) out.push(words.slice(i).map((w) => w.text));
+      const whole = (w: (typeof words)[number]) => w.quoted && /\s/.test(w.text);
+      if (runner) for (const w of words.slice(i)) whole(w) && !/^(npm|pnpm|yarn):/.test(w.text) && read(w.text);
+      else if (i > 0 && i < words.length && whole(words[i]!)) read(words[i]!.text);
+      else if (i < words.length) commands.push(words.slice(i).map((w) => w.text));
     }
   };
   read(text);
-  return out;
+  return { commands, writes };
 }
 
 /**
@@ -100,10 +104,11 @@ export function cantGuard(command: string, folder: string, projectDir: string): 
     if (SKIPS_GUARD.test(text)) return `${says} sets Node's options itself, which would leave out the protection Sentinly runs your app under`;
     if (ANOTHER_RUNTIME.test(text)) return `${says} runs ${/deno/.test(ANOTHER_RUNTIME.exec(text)![0]) ? "Deno" : "Bun"}, and the protection Sentinly runs your app under only works in Node.js`;
     // The shell writes these itself, where no guard sees it.
-    const into = [...text.matchAll(/>{1,2}\|?\s*("[^"]*"|'[^']*'|[^\s;&|<>()]+)/g)].map((m) => m[1]!.replace(/^["']|["']$/g, "")).find((f) => leavesFolder(f) && !/^(\/dev\/|\$null$|%NUL%$)/i.test(f));
+    const { commands, writes } = commandsIn(text);
+    const into = writes.find((f) => leavesFolder(f) && !/^(\/dev\/(null|stdout|stderr|tty)|\$null|%NUL%)$/i.test(f));
     if (into) return `${says} writes to ${into}, outside the copy Sentinly makes`;
     let moved = false;
-    for (const [first, ...rest] of commandsIn(text)) {
+    for (const [first, ...rest] of commands) {
       const program = basename(first!.replace(/\\/g, "/")).replace(/\.(exe|cmd)$/i, "");
       if (STOPS_OTHERS.test(program)) return `${says} runs ${program}, which could stop a server of yours that's running`;
       if (/^(npm|pnpm|pnpx|yarn|yarnpkg)$/i.test(program)) {

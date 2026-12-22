@@ -29,7 +29,7 @@ Sentinly can promise that only for code it can watch, which is what runs in Node
 
 - **It won't start** a script that runs Bun, Deno, Docker, a shell script or any other program, one that sets `NODE_OPTIONS`, one that installs packages, or one that leads out of the copy by a full path. It also won't load a database package it can't check, or start a Prisma app when it isn't sure where the database is. It says why, and you can set those up in steps (below).
 - **If your app can't start without its `.env`**, the copy gets one made from yours. It keeps the names, and only values that are clearly harmless, like `true`, a port or `http://localhost:3000`. Every other value is replaced with a random one, and addresses of databases, caches and queues are left out.
-- **It tells you at the end** when your app's own code started another program or loaded native code Sentinly doesn't know. It can't say what those did.
+- **It tells you at the end** when your app's own code started another program or loaded native code Sentinly doesn't know. It can't say what those did. Every command your code gives a shell is read first, through pipes, `;`, `&&` and nested shells. One that would change a file outside the copy fails, like `echo x > /your/file` or `cp a /your/file`. A git command that does more than read, like `git commit`, runs and is named.
 - **Reading isn't blocked.** If your app reads a file by its full path, the copy reads that same file.
 
 Run the same command again any time. From the second time on, it shows only what changed. A route you've added since is tried too, or named when Sentinly can't tell how to try it.

@@ -8,11 +8,14 @@
 //   so they're checked where Node loads them (process.dlopen): there's no way past that, however
 //   a driver was imported. A database driver that can't be checked isn't loaded;
 // - the processes and workers it starts get the guard too, whatever environment they're given;
+// - every command its code gives a shell is read before it runs: one that would change a file
+//   outside the copy fails, and a program nothing here can watch is written down;
 // - when Sentinly is gone, even killed, the copy stops by itself.
 // What it can't see inside is written down (unwatched), and said at the end of the run.
 // It's kept as text because the npm package and the single-file download both write it out
 // next to the copy. Plain CommonJS, for any Node the app runs on.
-import { ANOTHER_RUNTIME, SKIPS_GUARD } from "./scripts.js";
+import { ANOTHER_RUNTIME, INSTALLS, SKIPS_GUARD } from "./scripts.js";
+import { readShell } from "./shell.js";
 
 export interface GuardSettings {
   /** Where the guard writes things down for Sentinly. */
@@ -29,7 +32,7 @@ export interface GuardSettings {
 
 /** The guard's code. The settings are in the file, so a process started with an empty environment has them too. */
 export const guardSource = (settings: GuardSettings): string =>
-  GUARD.replace("__SETTINGS__", () => JSON.stringify(settings)).replace("__RUNTIME__", () => JSON.stringify(ANOTHER_RUNTIME.source)).replace("__SKIPS__", () => JSON.stringify(SKIPS_GUARD.source));
+  GUARD.replace("__SETTINGS__", () => JSON.stringify(settings)).replace("__RUNTIME__", () => JSON.stringify(ANOTHER_RUNTIME.source)).replace("__SKIPS__", () => JSON.stringify(SKIPS_GUARD.source)).replace("__INSTALLS__", () => JSON.stringify(INSTALLS.source)).replace("__SHELL__", () => `(${readShell.toString()})`);
 
 const GUARD = String.raw`"use strict";
 if (!globalThis.__sentinlyGuard) {
@@ -146,13 +149,13 @@ if (!globalThis.__sentinlyGuard) {
 
   // Files: changed only inside the copy, or in the temp folder.
   const temps = [...new Set([os.tmpdir(), ...(process.platform === "win32" ? [] : ["/tmp"])].map(realOf))];
-  const mayChange = (p, follow) => {
+  const mayChange = (p, follow, trusted = managed) => {
     const given = asPath(p);
     if (typeof given !== "string") return true; // Already open, or not a path: Node says so itself.
     const full = follow ? realOf(given) : path.join(realOf(path.dirname(path.resolve(given))), path.basename(path.resolve(given)));
     if (under(full, root) || /^(\/dev\/|\\\\[.?]\\pipe\\)/i.test(full)) return true;
     if (keep.some((k) => under(full, k))) return false;
-    return managed || temps.some((t) => under(full, t));
+    return trusted || temps.some((t) => under(full, t));
   };
   const refusal = (what, p) => {
     note("blocked", asPath(p));
@@ -401,26 +404,201 @@ if (!globalThis.__sentinlyGuard) {
   };
   const RUNTIME = new RegExp(__RUNTIME__, "i");
   const SKIPS = new RegExp(__SKIPS__, "i");
-  // Started by tools all the time, to look at the machine or build code. None of them changes the developer's things.
-  const TOOLS = /^(node|nodejs|npm|npx|pnpm|yarn|corepack|sh|bash|zsh|dash|cmd|powershell|pwsh|esbuild|git|which|where|uname|ldd|getconf|sw_vers|sysctl|ps|pgrep|taskkill|reg|openssl|cat|echo|sass|schema-engine.*|migration-engine.*)$/i;
-  const checkProgram = (file, args, env, cwd) => {
-    const name = path.basename(String(file)).replace(/\.(exe|cmd|bat)$/i, "");
-    const list = (args || []).map(String);
-    const stop = (what) => {
-      note("blocked", what);
-      throw new Error("Sentinly's copy of the app can't start " + what);
-    };
+  const INSTALLS = new RegExp(__INSTALLS__, "i");
+  const readShell = __SHELL__;
+  const WINDOWS = process.platform === "win32";
+  const stop = (what) => {
+    note("blocked", what);
+    throw new Error("Sentinly's copy of the app can't start " + what);
+  };
+  // A command that would change something outside the copy. It fails, as it would without permission.
+  const refuse = (word) => Object.assign(refusal("open", word), { command: true });
+  const unwatched = (what) => note("unwatched", what);
+  const nameOf = (file) => path.basename(WINDOWS ? file : file.replace(/\\/g, "/")).replace(/^@/, "").replace(/\.(exe|cmd|bat)$/i, "");
+
+  // These only print or look, whatever they're given, or change nothing but the shell itself.
+  const LOOKS = /^(which|where|whereis|uname|ldd|getconf|sw_vers|ps|pgrep|cat|echo|echo\.|printf|ls|dir|type|grep|egrep|fgrep|head|tail|wc|cut|tr|pwd|dirname|basename|printenv|seq|true|false|:|test|\[|\[\[|exit|return|break|continue|shift|export|set|setlocal|endlocal|unset|local|declare|typeset|readonly|read|umask|ulimit|hash|sleep|wait|rem|title|ver|cls|chcp)$/i;
+  // These change files, and only the ones they're given.
+  const FILES = /^(mkdir|md|cp|copy|xcopy|mv|move|ren|rename|rm|del|erase|rmdir|rd|unlink|touch|ln|mklink|tee|truncate|chmod)$/i;
+  const SHELLS = /^(sh|bash|zsh|dash|ksh|cmd|powershell|pwsh)$/i;
+
+  // Where a word of a command leads: "in" the copy (or the temp folder), "out" of it, or "unsure".
+  // The folders are all the ones the shell may be in by then, or undefined when that can't be told.
+  const leads = (w, folders, follow) => {
+    if (/^(\/dev\/(null|zero|stdin|stdout|stderr|tty|fd\/\d+)|nul|con)$/i.test(w.text) || w.text === "") return "in";
+    if (/^\/dev\//.test(w.text)) return "out";
+    if (!w.known) return "unsure";
+    let text = w.text;
+    if (w.glob !== undefined) {
+      if (/[\\/]/.test(text.slice(w.glob))) return "unsure";
+      text = text.slice(0, w.glob).replace(/[^\\/]*$/, "") || ".";
+      follow = true;
+    }
+    if (!folders && !path.isAbsolute(text)) return "unsure";
+    return (folders || ["."]).every((f) => mayChange(path.resolve(f, text), follow || /[\\/]$/.test(text), false)) ? "in" : "out";
+  };
+
+  const checkFiles = (name, rest, folders, windows) => {
+    const given = [];
+    let [flags, all] = [true, !/^(cp|copy|xcopy)$/i.test(name)];
+    for (const w of rest) {
+      if (flags && w.text === "--") flags = false;
+      else if (flags && (/^-./.test(w.text) || (windows && /^\/[a-z?-]+(:\S*)?$/i.test(w.text)))) {
+        // cp -t /somewhere a b
+        if (/^(-\w*t|--target)/.test(w.text)) all = true;
+        const at = w.text.search(/=|[\\/~]|\.\./);
+        if (at > 0 && w.text[0] === "-") given.push({ ...w, text: w.text.slice(at).replace(/^=/, "") });
+      } else given.push(w);
+    }
+    // What a copy is made from is only read. Removing or moving a link leaves what it leads to alone.
+    const stays = /^(rm|del|erase|rmdir|rd|unlink|mv|move|ren|rename)$/i.test(name);
+    const last = given[given.length - 1];
+    const found = (all ? given : given.slice(-1)).flatMap((w) => [[w, leads(w, folders, !stays)], ...(w === last && /^(mv|move)$/i.test(name) ? [[w, leads(w, folders, true)]] : [])]);
+    const out = found.find(([, where]) => where === "out");
+    if (out) throw refuse(out[0].text);
+    if (found.some(([, where]) => where === "unsure")) unwatched(name);
+  };
+
+  // Which of git's and the package managers' own commands it is, past the options that take a value.
+  const subcommand = (rest, takesValue) => {
+    for (let i = 0; i < rest.length; i++) {
+      if (takesValue.test(rest[i].text)) i++;
+      else if (!/^-/.test(rest[i].text)) return i;
+    }
+    return -1;
+  };
+  const checkGit = (rest) => {
+    const at = subcommand(rest, /^(-C|-c|--git-dir|--work-tree|--namespace|--config-env|--exec-path)$/);
+    if (at === -1 && rest.every((w) => /^(-v|--version|-h|--help)$/.test(w.text))) return;
+    const sub = at === -1 ? "" : rest[at].text;
+    // A setting given with -c can run a program of its own, and --output writes a file.
+    const plain = rest.every((w, i) => w.known && !(i < at && /^(-c|--config-env|--exec-path)/.test(w.text)) && !/^--(output|ext-diff|textconv)/.test(w.text));
+    if (!plain || !/^(rev-parse|log|status|describe)$/.test(sub)) unwatched(/^[a-z-]+$/.test(sub) ? "git " + sub : "git");
+  };
+  const checkPackages = (name, rest) => {
+    const at = subcommand(rest, /^(--prefix|-C|--dir|--cwd|--filter|-F|-w|--workspace)$/);
+    const sub = at === -1 ? "" : rest[at].text;
+    if (/^(npx|pnpx)$/i.test(name) || (at !== -1 && /^(run|run-script|start|test|exec)$/.test(sub))) return;
+    // Plain yarn installs too.
+    const changes = at === -1 ? /^yarn/i.test(name) && !rest.some((w) => /^(-v|--version)$/.test(w.text)) : !rest[at].known || INSTALLS.test(sub) || /^(publish|unpublish|version|pkg|init|create|patch|global|enable|disable|prepare|use|audit|cache|store|set|login|logout)$/.test(sub) || (sub === "config" && !/^(get|list|ls)$/.test(rest[at + 1]?.text || ""));
+    if (changes) unwatched(/^[a-z-]+$/.test(sub) ? name + " " + sub : name);
+  };
+
+  // Tools start these all the time, in a way that changes nothing. Any other way is written down.
+  const looksOnly = (name, args, folders) => {
+    const words = args.map((w) => w.text);
+    if (/^openssl$/i.test(name)) return words[0] === "version";
+    if (/^ldconfig$/i.test(name)) return words.every((a) => /^-[pNXv]*p[NXv]*$/.test(a)) && words.length > 0;
+    if (/^reg$/i.test(name)) return /^query$/i.test(words[0] || "");
+    if (/^sysctl$/i.test(name)) return !words.some((a) => /^-\w*[wpf]|=/.test(a));
+    if (/^taskkill$/i.test(name)) return words.some((a) => /^[/-]pid$/i.test(a)) && !words.some((a) => /^[/-](im|fi)$/i.test(a));
+    if (/^sass$/i.test(name)) return words.includes("--embedded");
+    if (/^esbuild$/i.test(name)) return args.every((w) => { const m = /^--(?:outfile|outdir|metafile|mangle-cache)=(.*)$/.exec(w.text); return !m || leads({ ...w, text: m[1] }, folders, true) === "in"; });
+    return false;
+  };
+  // A command written in JavaScript, like the ones packages bring: Node.js runs it, with the guard.
+  const isNodes = (file, env, folders) => {
+    const dirs = /[\\/]/.test(file) ? folders || [] : String(env[Object.keys(env).find((k) => (WINDOWS ? k.toUpperCase() : k) === "PATH")] || "").split(path.delimiter);
+    for (const dir of dirs) for (const ext of WINDOWS ? [".exe", ".cmd", ".bat", ""] : [""]) {
+      const at = path.resolve(dir || ".", file + ext);
+      if (!there(at)) continue;
+      const start = Buffer.alloc(2048);
+      try {
+        const fd = fs.openSync(at, "r");
+        try { fs.readSync(fd, start, 0, start.length, 0); } finally { fs.closeSync(fd); }
+      } catch { continue; }
+      const text = start.toString("latin1");
+      if (/^#![^\n]*\bnode\b/.test(text)) return true;
+      // The small script a package manager puts in .bin, which starts Node.js.
+      return /[\\/]\.bin[\\/]/.test(at) && /^(#!\/bin\/sh|@)/i.test(text) && /(^|[\s"=/\\])node(\.exe)?["\s]/.test(text);
+    }
+    return false;
+  };
+
+  const checkShell = (text, env, folders, windows) => {
+    if (RUNTIME.test(text) || SKIPS.test(text)) stop(text.slice(0, 120));
+    const vars = windows ? Object.fromEntries(Object.entries(env).map(([k, v]) => [k.toUpperCase(), v])) : env;
+    const outer = [];
+    for (const { words, writes, scope } of readShell(text, vars, windows)) {
+      if (scope === "in") outer.push(folders);
+      else if (scope === "out") folders = outer.pop();
+      else {
+        // The shell writes these itself. One that can't be told from here isn't tried.
+        for (const w of writes) if (leads(w, folders, true) !== "in") throw refuse(w.text);
+        folders = checkCommand(words, env, folders, windows);
+      }
+    }
+    return folders;
+  };
+  const checkShellProgram = (name, rest, env, folders) => {
+    const texts = rest.map((w) => w.text);
+    const line = texts.join(" ");
+    if (RUNTIME.test(line) || SKIPS.test(line)) stop(line.slice(0, 120));
+    if (/^(powershell|pwsh)$/i.test(name)) return unwatched(name);
+    const cmd = /^cmd$/i.test(name);
+    const at = texts.findIndex((a) => (cmd ? /^\/[ck]$/i : /^-[a-z]*c$/i).test(a));
+    if (at === -1) {
+      // A script in a file, or whatever is sent to it.
+      const script = texts.find((a) => !/^[-+]/.test(a));
+      if (!managed && !texts.includes("--version")) unwatched(script ? path.basename(script) : name);
+      return;
+    }
+    const given = cmd ? rest.slice(at + 1) : rest.slice(at + 1).filter((w) => !/^-/.test(w.text)).slice(0, 1);
+    if (given.some((w) => !w.known)) return unwatched(name);
+    const text = given.map((w) => w.text).join(" ");
+    checkShell(cmd ? text.replace(/^\s*"([\s\S]*)"\s*$/, "$1") : text, env, folders, cmd);
+  };
+
+  // One command, wherever it was given. Says which folders the shell may be in after it.
+  const checkCommand = (words, env, folders, windows) => {
+    while (words.length && /^[A-Za-z_]\w*\+?=/.test(words[0].text)) words = words.slice(1);
+    if (!words.length) return folders;
+    const [first, ...rest] = words;
+    if (!first.known) {
+      unwatched(/^\$\{?\w+\}?$/.test(first.text) ? first.text : "a command its shell puts together");
+      return folders;
+    }
+    const name = nameOf(first.text);
     if (/^(bun|bunx|deno)$/i.test(name)) stop(name);
-    if (/^(sh|bash|zsh|dash|cmd|powershell|pwsh)$/i.test(name)) {
-      const at = list.findIndex((a) => /^(-[a-z]*c|\/c|-command)$/i.test(a));
-      const text = at === -1 ? "" : list.slice(at + 1).join(" ");
-      if (RUNTIME.test(text) || SKIPS.test(text)) stop(text.slice(0, 120));
-      const first = /^\s*"?\s*(?:\w+=\S*\s+)*([^\s"';&|]+)/.exec(text);
-      const program = first && path.basename(first[1]).replace(/\.(exe|cmd|bat)$/i, "");
-      if (program && !TOOLS.test(program) && !managed) note("unwatched", program);
-    } else if (/^query-engine/i.test(name)) stop("Prisma's separate query engine");
+    if (/^(exec|command|builtin|time|nohup|env|call)$/i.test(name)) {
+      if (/^env$/i.test(name)) { const line = "env " + rest.map((w) => w.text).join(" "); if (SKIPS.test(line)) stop(line.slice(0, 120)); }
+      if (!/^-/.test(rest[0]?.text || "")) return checkCommand(rest, env, folders, windows);
+      if (!/^-v$/i.test(rest[0].text)) unwatched(name);
+      return folders;
+    }
+    if (/^(cd|chdir|pushd|popd)$/i.test(name)) {
+      const to = rest.find((w) => !/^(-.+|\/d)$/i.test(w.text));
+      if (/^popd$/i.test(name) || !folders || (to ? !to.known || to.glob !== undefined || to.text === "-" : !windows && !env.HOME)) return undefined;
+      // It may fail, or not be reached, so the folder it was in still counts.
+      const after = [...new Set([...folders, ...folders.map((f) => (to ? path.resolve(f, to.text) : windows ? f : env.HOME))])];
+      return after.length > 64 ? undefined : after;
+    }
+    if (/^(eval|trap)$/i.test(name)) {
+      const code = /^eval$/i.test(name) ? rest : rest.slice(0, 1);
+      if (code.every((w) => w.known)) return checkShell(code.map((w) => w.text).join(" "), env, folders, windows);
+      unwatched("a command its shell puts together");
+      return undefined;
+    }
+    if (/^(source|\.)$/i.test(name)) {
+      unwatched(rest[0] ? path.basename(rest[0].text) : name);
+      return undefined;
+    }
+    // A file of the app's own with the name of a well-known program isn't that program.
+    const own = /[\\/]/.test(first.text) && (!folders || folders.some((f) => under(realOf(path.resolve(f, first.text)), root)));
+    if (SHELLS.test(name)) checkShellProgram(name, rest, env, folders);
+    else if (FILES.test(name) && !own) checkFiles(name, rest, folders, windows);
+    else if (/^git$/i.test(name) && !own) checkGit(rest);
+    else if (/^(npm|npx|pnpm|pnpx|yarn|yarnpkg|corepack)$/i.test(name)) checkPackages(name, rest);
+    else if (!/^(node|nodejs)$/i.test(name) && !(LOOKS.test(name) && !own) && !looksOnly(name, rest, folders) && !isNodes(first.text, env, folders)) unwatched(name);
+    return folders;
+  };
+
+  const checkProgram = (file, args, env, cwd) => {
+    const name = nameOf(String(file));
+    const list = (args || []).map(String);
+    const from = path.resolve(asPath(cwd || "."));
+    if (/^query-engine/i.test(name)) stop("Prisma's separate query engine");
     else if (/^(schema|migration)-engine/i.test(name)) {
-      const from = path.resolve(cwd || ".");
       const value = (flag) => { const i = list.findIndex((a) => flag.test(a)); return i === -1 ? undefined : list[i + 1]; };
       const given = value(/^--datasource$/);
       if (given !== undefined) {
@@ -430,13 +608,24 @@ if (!globalThis.__sentinlyGuard) {
       }
       const schemas = value(/^(-d|--datamodels?)$/);
       for (const f of schemas ? schemas.split(",") : []) if (path.isAbsolute(f) && there(f)?.isFile()) checkPrisma(readFileSync(f, "utf8"), undefined, env, path.dirname(f));
-    } else if (!TOOLS.test(name)) note("unwatched", name);
+    } else checkCommand([String(file), ...list].map((text) => ({ text, known: true })), env, [from], WINDOWS);
+  };
+  const checkLine = (text, shell, env, cwd) => {
+    const file = typeof shell === "string" ? shell : WINDOWS ? "cmd" : "sh";
+    checkProgram(file, [/^cmd$/i.test(nameOf(file)) ? "/c" : "-c", text], env, cwd);
   };
   const spawn = cp.ChildProcess.prototype.spawn;
   cp.ChildProcess.prototype.spawn = function (options) {
     if (options && typeof options === "object") {
       const env = guardedEnv(options.envPairs && Object.fromEntries(options.envPairs.map((e) => [e.slice(0, e.indexOf("=", 1)), e.slice(e.indexOf("=", 1) + 1)])));
-      checkProgram(options.file, (options.args || []).slice(1), env, options.cwd);
+      try {
+        checkProgram(options.file, (options.args || []).slice(1), env, options.cwd);
+      } catch (e) {
+        if (!e.command) throw e;
+        // In its place, one that says why and fails: the app hears it the way it hears any failure.
+        env.SENTINLY_SAYS = e.message;
+        Object.assign(options, { file: process.execPath, args: [process.execPath, "-e", "console.error(process.env.SENTINLY_SAYS);process.exitCode=1"], windowsVerbatimArguments: false });
+      }
       options.envPairs = Object.entries(env).filter(([, v]) => v !== undefined).map(([k, v]) => k + "=" + v);
     }
     return Reflect.apply(spawn, this, arguments);
@@ -454,7 +643,7 @@ if (!globalThis.__sentinlyGuard) {
     cp[name] = function (...args) {
       return Reflect.apply(run, this, withOptions(args, 1, (o) => {
         const env = guardedEnv(o.env);
-        if (name === "execSync" || o.shell) checkProgram("sh", ["-c", [args[0], ...(Array.isArray(args[1]) ? args[1] : [])].join(" ")], env, o.cwd);
+        if (name === "execSync" || o.shell) checkLine([args[0], ...(Array.isArray(args[1]) ? args[1] : [])].join(" "), o.shell, env, o.cwd);
         else checkProgram(args[0], Array.isArray(args[1]) ? args[1] : [], env, o.cwd);
         return { ...o, env };
       }));

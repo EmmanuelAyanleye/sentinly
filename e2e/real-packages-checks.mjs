@@ -139,6 +139,7 @@ async function prismaApp(name, version, setup) {
   const before = hashes(dir);
   const ran = await run(`node ${JSON.stringify(cli)} --yes --no-open`, dir);
   check(`${name}: works the app out and tries it`, ran.code === 0 && /actions tried/.test(ran.out), ran.out);
+  check(`${name}: nothing it does by itself is named as unwatched`, !/also ran|outside the copy/.test(ran.out), ran.out);
   const bad = changed(before, hashes(dir));
   check(`${name}: dev.db and node_modules are the same, byte for byte`, bad.length === 0, bad.slice(0, 10).join("\n"));
   const again = await run(`node -e "const s = require('node:child_process').spawn(process.execPath, ['src/server.js'], { env: { ...process.env, PORT: '0' }, stdio: 'inherit' }); setTimeout(() => s.kill(), 1500); s.on('exit', (c) => process.exit(c || 0))"`, dir);
