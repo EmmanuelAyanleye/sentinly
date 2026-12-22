@@ -7,20 +7,24 @@ import { createInterface } from "node:readline/promises";
 import { stringify } from "yaml";
 import { findBlanks } from "../config/blanks.js";
 import { ensureGitignore, STATE_DIR } from "../config/confirm.js";
-import { DEFAULT_CONFIG, loadConfig } from "../config/load.js";
+import { assumptionsOf, isSettled, noteDecision, openActions, saveDecisions, YOU_SAID, type Assumption, type Decision } from "../config/assumptions.js";
+import { DEFAULT_CONFIG, loadConfig, type LoadedConfig } from "../config/load.js";
 import { routeBodies } from "../copy/bodies.js";
 import { checkStart, CopyError, makeCopy, NotStartedError, startCopy, UnguardedError, unwatchedIn } from "../copy/copy.js";
-import { configFrom, explore, ExploreError, StopError, type Found } from "../copy/explore.js";
+import { configFrom, explore, ExploreError, StopError } from "../copy/explore.js";
 import { apiIn, findApi, type ApiProject } from "../copy/project.js";
 import { startFolder } from "../copy/folder.js";
 import { copyLimits } from "../copy/run.js";
+import { publicGuesser } from "../copy/public.js";
 import { writeSettings } from "../copy/settings.js";
-import type { LockEntry } from "../lock/entries.js";
+import { buildEntries, type LockEntry } from "../lock/entries.js";
 import { lockPath } from "../lock/file.js";
 import { article, sentence } from "../report/hints.js";
 import { formatCheck, runCheck, type CheckOutcome } from "./check.js";
-import { detectFramework, STAFF_LIKE } from "./init.js";
+import { applyFixes, FixError } from "./fix.js";
+import { detectFramework, MAYBE_STAFF, STAFF_LIKE } from "./init.js";
 import { runMap, type MapOutcome } from "./map.js";
+import type { RunResult } from "../run/engine.js";
 
 /** Something the developer has to know or do. The message is the whole story, in plain words. */
 export class AutoError extends Error {}
@@ -38,6 +42,9 @@ export interface AutoOptions {
   detail?: (line: string) => void;
   /** Ask the developer. Left out when nobody can answer. */
   ask?: (question: string) => Promise<string>;
+  /** Ids of guesses somebody says are wrong, or right: saved before the run. */
+  fix?: string[];
+  right?: string[];
 }
 
 export interface AutoOutcome {
@@ -49,8 +56,10 @@ export interface AutoOutcome {
   copy: boolean;
   /** The app's address, when it was their own. */
   url?: string;
-  /** Roles counted as allowed to see other people's things, when Sentinly guessed and nobody was asked. */
-  assumed?: { roles: string[]; allowed: string[] };
+  /** What Sentinly worked out by itself about who may do what, and who has checked it. */
+  assumptions: Assumption[];
+  /** What --fix and --right saved, in sentences. */
+  saved?: string[];
   report: string;
   exit: 0 | 1;
 }
@@ -150,34 +159,53 @@ async function workOutApp(dir: string, project: ApiProject, options: AutoOptions
   throw new AutoError(`Sentinly couldn't work your app out by itself: ${exploring}\n${unwatched.size ? copyLimits({ unwatched: [...unwatched] })[0] : "Nothing of yours was changed."} ${options.start ? "" : 'If it starts another way, say how: sentinly --start "<command>". '}${GUIDED}`);
 }
 
-/** The two things only the developer can know. Enter gives the careful answer. */
-async function askWhatOnlyTheyKnow(found: Found, ask: AutoOptions["ask"], log: (l: string) => void): Promise<{ mayCross: string[]; public: string[]; guessed: boolean }> {
-  let mayCross: string[] = [];
-  if (found.roles.length > 1) {
-    const guess = found.roles.filter((r) => STAFF_LIKE.test(r));
-    log(`Kinds of user: ${found.roles.join(", ")}`);
-    mayCross = guess;
-    if (ask) {
-      for (;;) {
-        const typed = await ask(`Which of them may see and change other people's things? [${guess.join(", ") || "none"}] `);
-        if (!typed) break;
-        const names = /^none$/i.test(typed) ? [] : typed.split(/[,\s]+/).filter(Boolean).map((t) => t.toLowerCase());
-        const wrong = names.filter((n) => !found.roles.includes(n));
-        if (!wrong.length) {
-          mayCross = names;
-          break;
-        }
-        log(`There's no ${wrong.join(" or ")}. Pick from ${found.roles.join(", ")}, or type none.`);
+/** Which kinds of user may see other people's things, from their names. A name that could be either counts as not. */
+export function guessRoles(roles: string[]): Decision[] {
+  if (roles.length < 2) return [];
+  return roles.map((role) => {
+    const guess = (decided: boolean, confidence: "high" | "low", reason: string): Decision => ({ about: role, decided, confidence, reason, by: "guess" });
+    if (STAFF_LIKE.test(role)) return guess(true, "high", "the name is a word for staff");
+    return MAYBE_STAFF.test(role) ? guess(false, "low", "the name could be staff, or a customer") : guess(false, "high", "the name isn't a word for staff");
+  });
+}
+
+/**
+ * Settle what's meant to be public, once the run has shown what works without signing in.
+ * The first time, sure guesses are used, and a person is asked about unsure ones that matter. Later,
+ * a guess is only shown: something that opened up since is news, whatever the code says about it.
+ */
+function settlePublic(options: { first: boolean; ask?: AutoOptions["ask"]; log: (l: string) => void }) {
+  return async (result: RunResult, loaded: LoadedConfig): Promise<void> => {
+    const { config, dir, path } = loaded;
+    const entries = buildEntries(result.tries, config);
+    const open = openActions(entries).filter((action) => !isSettled(config, action));
+    if (!open.length && !options.first) return;
+    const guess = publicGuesser(dir, config.start?.folder ?? ".", new URL(config.app.url).pathname.replace(/\/+$/, ""));
+    const decisions = open.map((action): Decision => {
+      const tries = result.tries.filter((t) => t.action === action && t.role === "anonymous" && t.result === "allowed");
+      const g = guess(action, { privateFields: tries.some((t) => t.notes?.includes("private_field")) });
+      return { about: action, decided: g.public, confidence: g.confidence, reason: g.reason, by: "guess" };
+    });
+    if (!options.first) {
+      for (const d of decisions) {
+        noteDecision(config, d.decided ? { ...d, decided: false, confidence: "low", reason: `it wasn't in your sentinly.yml, so it isn't counted as public, though ${d.reason}` } : d);
       }
+      return;
     }
-  }
-  const open: string[] = [];
-  if (ask && found.open.length) log("Some things work without signing in. Only you know which are meant to:");
-  for (const route of ask ? found.open : []) {
-    const answer = await ask!(`  Anyone can ${sayRoute(route)}. On purpose? (y/N) `);
-    if (/^y/i.test(answer)) open.push(route);
-  }
-  return { mayCross, public: open, guessed: !ask && found.roles.length > 1 };
+    const red = entries.filter((e) => e.colour === "red");
+    // Only what changes the findings is worth a question.
+    const unsureRoles = Object.entries(config.assumptions?.roles ?? {})
+      .filter(([role, a]) => a.by === "guess" && a.confidence === "low" && !a.allowed && red.some((e) => e.role === role && e.target.startsWith("other")))
+      .map(([role, a]): Decision => ({ about: role, decided: false, confidence: "low", reason: a.reason, by: "guess" }));
+    const toAsk = options.ask ? [...decisions.filter((d) => d.confidence === "low" && red.some((e) => e.action === d.about)), ...unsureRoles] : [];
+    if (toAsk.length) options.log(`Sentinly isn't sure about ${toAsk.length === 1 ? "one thing" : `${toAsk.length} things`}. Press Enter if you aren't either:`);
+    for (const d of toAsk) {
+      const question = d.about.includes(" ") ? `Anyone can ${sayRoute(d.about)}, without signing in. On purpose?` : `Is ${article(d.about)} ${d.about} staff, who may see and change everyone's things?`;
+      const answer = await options.ask!(`  ${question} (y/n) `);
+      if (/^[yn]/i.test(answer)) Object.assign(d, { decided: /^y/i.test(answer), confidence: "high", reason: YOU_SAID, by: "you" });
+    }
+    saveDecisions(path, config, [...decisions, ...unsureRoles.filter((d) => d.by === "you")]);
+  };
 }
 
 /** "GET /jobs/{jobId}" → "see any job (GET /jobs/{jobId})". */
@@ -192,6 +220,7 @@ function sayRoute(route: string): string {
 
 const HEADER = `# Written by Sentinly, which worked all of this out on a throwaway copy of your app.
 # Nothing needs filling in. Run sentinly again to see what changed since the last time.
+# assumptions says why it decided what it did. To correct one: sentinly --fix <id>, from the report.
 `;
 
 export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
@@ -201,22 +230,29 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
   const path = join(dir, DEFAULT_CONFIG);
   const env = options.env ?? process.env;
 
+  const corrections = options.fix?.length || options.right?.length ? { wrong: options.fix ?? [], right: options.right ?? [] } : undefined;
+
   if (existsSync(path) && !findBlanks(readFileSync(path, "utf8")).length) {
     const loaded = loadConfig(DEFAULT_CONFIG, dir, env);
+    const saved = corrections ? applyFixes(loaded, corrections) : undefined;
+    for (const line of saved ?? []) log(line);
     const again = existsSync(lockPath(dir));
     log(again ? "Running again, to see what changed" : "Using your sentinly.yml");
     const copy = Boolean(loaded.config.start);
     if (!copy) log(`There's no copy this time: ${env.SENTINLY_URL ? "with an address given" : "your sentinly.yml has no start"}, Sentinly uses your own app, running at ${loaded.config.app.url}`);
     const shared = { cwd: dir, env, log: detail, ...(copy ? {} : { confirm: { yes: Boolean(options.yes), ...(options.ask ? {} : { interactive: false }) } }) };
-    const where = { copy, ...(copy ? {} : { url: loaded.config.app.url }) };
+    const where = { copy, ...(copy ? {} : { url: loaded.config.app.url }), ...(saved ? { saved } : {}) };
+    // Only in a file Sentinly wrote, and only until there's a first map, does a guess count by itself.
+    const decide = settlePublic({ first: !again && copy && Boolean(loaded.config.assumptions), ask: options.yes ? undefined : options.ask, log });
     if (again) {
-      const check = await runCheck(shared);
-      return { kind: "check", check, ...where, report: check.report, exit: check.exit };
+      const check = await runCheck({ ...shared, decide });
+      return { kind: "check", check, ...where, assumptions: check.assumptions, report: check.report, exit: check.exit };
     }
-    const map = await runMap(shared);
-    return { kind: "map", map, ...where, report: map.report, exit: 0 };
+    const map = await runMap({ ...shared, decide });
+    return { kind: "map", map, ...where, assumptions: map.assumptions, report: map.report, exit: 0 };
   }
 
+  if (corrections) throw new FixError("There's nothing to correct yet: Sentinly hasn't mapped this app. Run sentinly first.");
   const project = projectOf(dir, options.folder);
   if (project.serverDatabase) {
     throw new AutoError(`Your app keeps its data in ${project.serverDatabase}. The one-command way needs a database it can throw away, and so far it can only do that for apps whose database is a file. Nothing was started or changed. ${GUIDED}`);
@@ -225,7 +261,6 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
   log(`Found your API${project.folder === "." ? "" : ` in ${project.folder}/`}: ${project.detected.routes.length} routes`);
   log("Starting a throwaway copy of it, on an empty database. Your own app and data aren't used");
   const { found, command, standIn } = await workOutApp(dir, project, options, log, detail);
-  const answers = await askWhatOnlyTheyKnow(found, options.yes ? undefined : options.ask, log);
 
   ensureGitignore(dir);
   if (existsSync(path)) {
@@ -234,37 +269,57 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
     renameSync(path, join(dir, STATE_DIR, "unfinished-sentinly.yml"));
     log("Your unfinished sentinly.yml is kept as sentinly/unfinished-sentinly.yml");
   }
-  writeFileSync(path, HEADER + stringify(configFrom(project, { command, standIn }, found, answers), { lineWidth: 0 }));
+  writeFileSync(path, HEADER + stringify(configFrom(project, { command, standIn }, found, guessRoles(found.roles)), { lineWidth: 0 }));
   log(`Trying every action as two of each kind of user (${found.roles.join(", ")}) and as someone signed out`);
-  const map = await runMap({ cwd: dir, env, log: detail, force: true });
-  return { kind: "map", map, copy: true, ...(answers.guessed ? { assumed: { roles: found.roles, allowed: answers.mayCross } } : {}), report: map.report, exit: 0 };
+  const map = await runMap({ cwd: dir, env, log: detail, force: true, decide: settlePublic({ first: true, ask: options.yes ? undefined : options.ask, log }) });
+  return { kind: "map", map, copy: true, assumptions: map.assumptions, report: map.report, exit: 0 };
 }
 
-const many = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+const many = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : one.endsWith("s") ? "es" : "s"}`;
+
+/** Short: how many guesses, how many aren't sure, and what to type when one is wrong. */
+export function sayAssumptions(all: Assumption[]): string[] {
+  const guesses = all.filter((a) => a.by === "guess");
+  if (!guesses.length) return [];
+  const unsure = guesses.filter((a) => a.confidence === "low");
+  const [actions, roles] = [guesses.filter((a) => a.kind === "public").length, guesses.filter((a) => a.kind === "role").length];
+  const about = [actions ? `${many(actions, "guess")} about what's public` : "", roles ? `${many(roles, "guess")} about who's staff` : ""].filter(Boolean).join(" and ");
+  const lines = [`Sentinly made ${about}. ${unsure.length ? `${unsure.length} ${unsure.length === 1 ? "is" : "are"} unsure. ` : ""}Check them in the report.`];
+  for (const a of unsure.slice(0, 3)) lines.push(`  ? ${a.kind === "public" ? `${a.about} counts as not public. If it's meant to be` : `${a.about} counts as not staff. If it is`}: npx sentinly --fix ${a.id}`);
+  if (unsure.length < guesses.length) lines.push("If one is wrong: npx sentinly --fix <id>, with its id from the report.");
+  return lines;
+}
+
+function sayRisky(entries: LockEntry[], assumptions: Assumption[]): string[] {
+  const red = entries.filter((e) => e.colour === "red");
+  // Clean only because of a guess isn't clean yet.
+  if (!red.length) return [assumptions.some((a) => a.by === "guess" && a.hides) ? "Nothing looks risky, as long as Sentinly's guesses are right." : "Nothing looks risky."];
+  // One line per action: the same hole often shows up several ways.
+  const byAction = new Map<string, LockEntry[]>();
+  for (const e of red) byAction.set(e.action, [...(byAction.get(e.action) ?? []), e]);
+  const lines = ["", `${many(byAction.size, "action")} look${byAction.size === 1 ? "s" : ""} risky:`];
+  for (const [, list] of [...byAction].slice(0, 10)) lines.push(`  ✗ ${sentence(list[0]!)}${list.length > 1 ? ` (and ${list.length - 1} more like it)` : ""}`);
+  if (byAction.size > 10) lines.push(`  … and ${byAction.size - 10} more, in the report`);
+  return lines;
+}
 
 export function formatAuto(o: AutoOutcome): string {
   const own = `This ran against your own app at ${o.url}, not a copy.`;
-  if (o.kind === "check") return `${formatCheck(o.check!)}${o.copy ? "" : `\n${own}`}`;
+  const guesses = sayAssumptions(o.assumptions);
+  if (o.kind === "check") {
+    // After a correction, what's risky now is the news. Otherwise it's only what changed.
+    const now = o.saved ? [...sayRisky(o.check!.now, o.assumptions), ""] : [];
+    return [...now, formatCheck(o.check!), ...(o.copy ? [] : [own]), ...guesses].join("\n").replace(/^\n+/, "");
+  }
   const { result, written } = o.map!;
   const entries = written.lock.entries;
-  const red = entries.filter((e) => e.colour === "red");
   const yellow = entries.filter((e) => e.colour === "yellow");
   const lines = ["", `${many(result.actions.length, "action")} tried in ${many(result.tries.filter((t) => t.result !== "skipped").length, "way")}.`];
-  if (red.length) {
-    // One line per action: the same hole often shows up several ways.
-    const byAction = new Map<string, LockEntry[]>();
-    for (const e of red) byAction.set(e.action, [...(byAction.get(e.action) ?? []), e]);
-    lines.push("", `${many(byAction.size, "action")} look${byAction.size === 1 ? "s" : ""} risky:`);
-    for (const [, list] of [...byAction].slice(0, 10)) lines.push(`  ✗ ${sentence(list[0]!)}${list.length > 1 ? ` (and ${list.length - 1} more like it)` : ""}`);
-    if (byAction.size > 10) lines.push(`  … and ${byAction.size - 10} more, in the report`);
-  } else lines.push("Nothing looks risky.");
+  lines.push(...sayRisky(entries, o.assumptions));
   if (yellow.length) lines.push(`${many(yellow.length, "result")} worth a look, in the report.`);
-  if (o.assumed) {
-    const { roles, allowed } = o.assumed;
-    lines.push(`${allowed.length ? `Counted as allowed to see and change other people's things: ${allowed.join(", ")}. Not allowed: ${roles.filter((r) => !allowed.includes(r)).join(", ") || "none"}` : `None of ${roles.join(", ")} was counted as allowed to see or change other people's things`}. That's a guess from the names. If it's wrong, change can_access_others in sentinly.yml and run again.`);
-  }
   lines.push(...copyLimits(result));
   if (result.skipped.length) lines.push(`${many(result.skipped.length, "action")} not tried. The report says why.`);
+  if (guesses.length) lines.push("", ...guesses);
   lines.push("", `Report: ${o.report}`);
   if (o.copy) lines.push(`The copy is deleted, and ${result.unwatched?.length ? "nothing Sentinly could watch touched your app and data" : "your app and data weren't touched"}. Run sentinly again any time to see what changed.`);
   else {

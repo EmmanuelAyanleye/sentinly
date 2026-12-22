@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { writeFileSync } from "node:fs";
 import type { ConfirmOptions } from "../config/confirm.js";
 import { STATE_DIR } from "../config/confirm.js";
+import { assumptionsOf, type Assumption } from "../config/assumptions.js";
 import { loadConfig, type LoadedConfig } from "../config/load.js";
 import { HttpClient, type FetchLike } from "../http.js";
 import { buildEntries, type LockEntry } from "../lock/entries.js";
@@ -30,6 +31,8 @@ export interface RunOptionsBase {
   confirm?: ConfirmOptions;
   log?: (line: string) => void;
   scope?: Scope;
+  /** Called with what happened, before it's judged: the place to settle what's meant to be public. */
+  decide?: (result: RunResult, loaded: LoadedConfig) => Promise<void> | void;
 }
 
 export interface Change {
@@ -51,6 +54,10 @@ export interface CheckOutcome {
   saved: string;
   report: string;
   result: RunResult;
+  /** The whole map as it is now. */
+  now: LockEntry[];
+  /** What Sentinly worked out by itself, and who has checked it. */
+  assumptions: Assumption[];
 }
 
 /** Run the app and build its entries, saving the raw results. Shared by map, check and replay. */
@@ -67,6 +74,7 @@ export async function runAndBuild(loaded: LoadedConfig, options: RunOptionsBase 
     }),
   );
   for (const what of ["refused", "blocked", "unwatched"] as const) if (loaded[what]?.length) result[what] = loaded[what];
+  await options.decide?.(result, loaded);
   const saved = options.save === false ? "" : saveRun(loaded.dir, result);
   return { result, saved, entries: buildEntries(result.tries, loaded.config, contextFromLock(options.old?.entries, options.scope)) };
 }
@@ -81,7 +89,8 @@ export async function runCheck(options: RunOptionsBase = {}): Promise<CheckOutco
   const proposed: Lock = makeLock(loaded.config, carryVerdicts(mergeScoped(lock.entries, entries, scope, loaded.config), lock));
   ensureGitignore(loaded.dir);
   writeFileSync(join(loaded.dir, STATE_DIR, PROPOSED_FILE), formatLock(proposed));
-  const report = writeReport(loaded.dir, { run: result, lock: proposed, framework: frameworkOf(loaded.dir, loaded.config.framework) });
+  const assumptions = assumptionsOf(loaded.config, proposed.entries);
+  const report = writeReport(loaded.dir, { run: result, lock: proposed, assumptions, framework: frameworkOf(loaded.dir, loaded.config.framework) });
 
   const before = { ...lock, entries: lock.entries.filter((e) => inScope(scope, e)) };
   const after = { ...proposed, entries: proposed.entries.filter((e) => inScope(scope, e)) };
@@ -100,7 +109,7 @@ export async function runCheck(options: RunOptionsBase = {}): Promise<CheckOutco
     else fixed.push({ before: e, ...(n ? { after: n } : {}) });
   }
   const untried = result.skipped.filter((s) => result.fresh?.includes(s.action));
-  return { changes, open, fixed, untried, exit: changes.length || open.length || untried.length ? 1 : 0, saved, report, result };
+  return { changes, open, fixed, untried, exit: changes.length || open.length || untried.length ? 1 : 0, saved, report, result, now: proposed.entries, assumptions };
 }
 
 const mark = { added: "+", removed: "-", changed: "~" } as const;

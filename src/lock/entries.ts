@@ -72,6 +72,8 @@ function onlyRolesFor(config: Config, action: string): string[] | undefined {
   return undefined;
 }
 
+const guessedPublic = (config: Config, action: string): boolean => Object.entries(config.assumptions?.public ?? {}).some(([text, a]) => a.by === "guess" && a.public && matches(config, [text], action));
+
 interface Context {
   config: Config;
   /** Actions signed out gets through on in the main pass: a broken token getting through there proves nothing. */
@@ -96,7 +98,7 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
     if (through && OTHER_TENANT.test(e.target) && !mayTenants.has(e.role)) reds.push("reaches another organisation");
     if (through && CROSS.test(e.target)) {
       if (mayCross === undefined) yellows.push("needs review: can_access_others isn't set");
-      else if (mayCross.includes(e.role)) expected = "allowed by can_access_others";
+      else if (mayCross.includes(e.role)) expected = `allowed by can_access_others${config.assumptions?.roles[e.role]?.by === "guess" ? ", by Sentinly's guess" : ""}`;
       else reds.push("allowed on another account's record");
     }
     const otherOrgLeaks = e.leaks.filter((l) => l.includes("(org 2)"));
@@ -123,10 +125,35 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
   if (e.result === "error") yellows.push("server error");
   for (const n of e.notes ?? []) if (YELLOW_NOTES.has(n)) yellows.push(n.replace(/_/g, " "));
   if (yellows.length) return { colour: "yellow", why: [...new Set(yellows)].join("; ") };
-  if (isPublic && through) return { colour: "expected", why: "public on purpose" };
+  if (isPublic && through) return { colour: "expected", why: guessedPublic(config, e.action) ? "public on purpose, by Sentinly's guess" : "public on purpose" };
   if (expected) return { colour: "expected", why: expected };
   if (e.result === "skipped" || e.result === "other") return { colour: "grey", why: e.result === "skipped" ? "not tried" : `answered ${e.status ?? "nothing"}` };
   return { colour: "green", why: e.result === "denied" ? "refused" : "allowed on its own record" };
+}
+
+type Uncoloured = Omit<LockEntry, "colour" | "why" | "id" | "verdict" | "approved">;
+
+/**
+ * Leave out what a run with this config wouldn't have looked for: whether caches may keep a public
+ * answer, a second try of what isn't a hole, and counts that a role may see. So a decision made
+ * after the run gives the same entries as the next run, which knows it from the start.
+ */
+function asThisConfigSees<T extends Uncoloured>(e: T, config: Config): T {
+  const isPublic = matches(config, config.public, e.action);
+  const seesAll = (config.can_access_others ?? []).includes(e.role);
+  const notes = e.notes?.filter((n) => !(isPublic && (n === "cacheable" || n === "not_repeated")) && !(seesAll && n === "counts_others"));
+  const { notes: _notes, flaky, ...rest } = e;
+  return { ...rest, ...(notes?.length ? { notes } : {}), ...(flaky && !isPublic ? { flaky } : {}) } as T;
+}
+
+/** The same results under another config: who's allowed changed, not what happened. One with a new colour needs a new look. */
+export function recolour(entries: LockEntry[], config: Config): LockEntry[] {
+  const openSignedOut = new Set(entries.filter((e) => e.role === "anonymous" && e.pass === "main" && e.result === "allowed").map((e) => e.action));
+  return entries.map((was) => {
+    const e = asThisConfigSees(was, config);
+    const { colour, why } = colourOf(e, { config, openSignedOut });
+    return { ...e, colour, why, ...(colour === was.colour ? {} : { verdict: "unreviewed" as const, approved: false }) };
+  });
 }
 
 /** Turn a run's tries into sorted lock entries, all unreviewed. */
@@ -154,7 +181,7 @@ export function buildEntries(tries: Try[], config: Config, context: EntryContext
   for (const list of groups.values()) {
     const worst = SEVERITY.find((r) => list.some((t) => t.result === r)) ?? list[0]!.result;
     const rep = list.find((t) => t.result === worst)!;
-    const base = {
+    const base = asThisConfigSees({
       action: rep.action,
       role: rep.role,
       target: rep.target,
@@ -168,7 +195,7 @@ export function buildEntries(tries: Try[], config: Config, context: EntryContext
       ...(rep.readBack ? { readBack: rep.readBack } : {}),
       // Flaky only when every try that got through was flaky.
       ...(list.some((t) => t.flaky) && list.filter((t) => t.result === "allowed").every((t) => t.flaky) ? { flaky: true } : {}),
-    };
+    }, config);
     const { colour, why } = colourOf(base, { config, openSignedOut });
     entries.push({ id: entryId(base.action, base.role, base.target, base.pass), ...base, colour, why, verdict: "unreviewed", approved: false });
   }

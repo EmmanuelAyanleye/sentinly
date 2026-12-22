@@ -96,10 +96,14 @@ for (const [hole, action, pass] of [
   ["B14", "GET /api/bookings/{id}/summary"],
   ["B16", "GET /files/{name}", "file_link"],
 ]) check(`with nothing set up, ${hole} is red`, red(action, pass));
-// The public booking page is open on purpose. Nobody was there to say so, so it's red too: nothing else is.
-const expected = new Set(["DELETE /api/bookings/{id}", "POST /api/bookings", "GET /api/bookings/{id}/invoice", "PUT /api/bookings/{id}", "GET /api/search", "GET /api/bookings/{bookingId}/comments/{id}", "GET /api/bookings", "PATCH /api/me", "PATCH /api/bookings/{id}", "DELETE /api/bookings/{bookingId}/comments/{id}", "GET /api/admin/stats", "GET /api/bookings/{id}/summary", "GET /files/{name}", "GET /api/bookings/{id}/public"]);
+// The public booking page is open on purpose, and the docs say so: Sentinly works that out, and shows that it did.
+const expected = new Set(["DELETE /api/bookings/{id}", "POST /api/bookings", "GET /api/bookings/{id}/invoice", "PUT /api/bookings/{id}", "GET /api/search", "GET /api/bookings/{bookingId}/comments/{id}", "GET /api/bookings", "PATCH /api/me", "PATCH /api/bookings/{id}", "DELETE /api/bookings/{bookingId}/comments/{id}", "GET /api/admin/stats", "GET /api/bookings/{id}/summary", "GET /files/{name}"]);
 const others = [...new Set(map.entries.filter((e) => e.colour === "red" && !expected.has(e.action)).map((e) => e.action))];
-check("nothing else is red, but the public page nobody was asked about", others.length === 0, others.join(", "));
+check("nothing else is red, the public page included", others.length === 0, others.join(", "));
+
+const guessed = map.assumptions.find((a) => a.about === "GET /api/bookings/{id}/public");
+check("the public page is a guess the report shows, with its reason", guessed?.decided === true && guessed.by === "guess" && guessed.hides > 0 && readFileSync(join(dir, "sentinly/report.html"), "utf8").includes(`data-id="${guessed.id}"`), JSON.stringify(guessed));
+check("the open create isn't taken for public", map.assumptions.find((a) => a.about === "POST /api/bookings")?.decided === false, JSON.stringify(map.assumptions));
 
 const again = run();
 check("the same command again finds nothing changed", again.status === 0 && /No changes/.test(again.stdout), again.stdout + again.stderr);

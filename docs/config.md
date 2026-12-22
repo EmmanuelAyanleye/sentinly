@@ -137,6 +137,7 @@ Two accounts per role, plus one per role in a second organisation when `tenants`
 | `roles_not_tried` | `[]` | Kinds of user the code names that Sentinly couldn't make a test user of. Written by `npx sentinly`, and said at the end of every run |
 | `only` | `{}` | Actions only some roles may use, like `GET /api/admin/stats: [admin]`. Any other role that gets through is red |
 | `public` | `[]` | Actions anyone may use on purpose. Shown as expected |
+| `assumptions` | | Written by `sentinly`: why it put each action in `public` or left it out (`assumptions.public`), and each role in `can_access_others` or not (`assumptions.roles`), with `confidence` (`high` or `low`), `reason` and `by` (`guess`, or `you` once somebody corrected it with `--fix` or confirmed it with `--right`). The two lists are what counts; this only explains them |
 | `api_keys` | `{}` | Roles that sign in with a key: `of` (the role that owns it), `create` and `body` (how one is made), `key_field` (`key`), `header` (`X-API-Key`), `scheme` |
 | `denied_when` | `[]` | The app's own signs that a request was refused, like `{ status: 200, body_contains: '"success":false' }` |
 | `extra_fields` | `[]` | More field names for the extra fields check, added to the built-in list (`role`, `is_admin`, `owner_id`, `user_id`, `org_id`, `verified`, `plan`) |

@@ -1,0 +1,129 @@
+// Guesses from the first run to the corrected one: asked about, shown, fixed, saved and used again.
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { parse } from "yaml";
+import { formatAuto, runAuto, type AutoOutcome } from "../src/commands/auto.js";
+import { FixError } from "../src/commands/fix.js";
+import { smallApp, TASKS } from "./small-app.js";
+
+// Tasks anyone can read, signed in or not.
+const OPEN = TASKS().replace('if (!req.user) return res.json(401, {});\n  return task && task.owner === req.user.id ?', "return task ?");
+const READ = "GET /tasks/{id}";
+const SAYS_PUBLIC = { "README.md": "| Route | Who |\n|---|---|\n| `GET /tasks/:id` | Anyone |\n" };
+const DISAGREE = { ...SAYS_PUBLIC, "docs/API.md": "| Route | Auth |\n|---|---|\n| `GET /tasks/:id` | owner |\n" };
+const run = (dir: string, more = {}) => runAuto({ cwd: dir, env: {}, yes: true, ...more });
+const yml = (dir: string) => parse(readFileSync(join(dir, "sentinly.yml"), "utf8")) as Record<string, any>;
+const page = (dir: string) => readFileSync(join(dir, "sentinly/report.html"), "utf8");
+const the = (o: AutoOutcome, about = READ) => o.assumptions.find((a) => a.about === about)!;
+const redActions = (o: AutoOutcome) => new Set((o.map?.written.lock.entries ?? o.check!.now).filter((e) => e.colour === "red").map((e) => e.action));
+
+describe("Sentinly's guesses", () => {
+  it("uses a sure one without asking, shows it, and takes a correction for good", async () => {
+    const dir = smallApp(OPEN, SAYS_PUBLIC);
+    const asked: string[] = [];
+    const first = await run(dir, { yes: false, ask: async (q: string) => (asked.push(q), "") });
+    expect(asked).toEqual([]);
+    expect(redActions(first)).not.toContain(READ);
+    // Not in the findings, so it has to be in the assumptions, with what's at stake.
+    expect(the(first)).toMatchObject({ decided: true, confidence: "high", by: "guess" });
+    expect(the(first).hides).toBeGreaterThan(0);
+    const html = page(dir);
+    expect(html.indexOf('id="assumptions"')).toBeGreaterThan(0);
+    expect(html.indexOf('id="assumptions"')).toBeLessThan(html.indexOf('id="findings"'));
+    expect(html).toContain(`data-id="${the(first).id}"`);
+    expect(html).toContain("README.md says &quot;Anyone&quot;");
+    expect(html).toContain("1 guess to check");
+    expect(formatAuto(first)).toContain("Sentinly made 1 guess about what's public. Check them in the report.");
+    expect(yml(dir)).toMatchObject({ public: [READ], assumptions: { public: { [READ]: { public: true, confidence: "high", by: "guess" } } } });
+
+    const fixed = await run(dir, { fix: [the(first).id] });
+    expect(redActions(fixed)).toContain(READ);
+    expect(formatAuto(fixed)).toContain("read a member's task");
+    expect(fixed.check!.changes).toEqual([]);
+    expect(yml(dir).public).toBeUndefined();
+    expect(yml(dir).assumptions.public[READ]).toMatchObject({ public: false, by: "you" });
+
+    // The same command again doesn't undo it, and neither does a plain run. Nobody is asked.
+    const twice = await run(dir, { fix: [the(first).id] });
+    expect(twice.saved![0]).toContain("Already saved");
+    const later = await run(dir, { yes: false, ask: async (q: string) => (asked.push(q), "y") });
+    expect(asked).toEqual([]);
+    expect(redActions(later)).toContain(READ);
+    expect(the(later)).toMatchObject({ decided: false, by: "you" });
+  }, 60_000);
+
+  it("counts one it isn't sure about as not public when nobody can answer", async () => {
+    const dir = smallApp(OPEN, DISAGREE);
+    const o = await run(dir);
+    expect(redActions(o)).toContain(READ);
+    expect(the(o)).toMatchObject({ decided: false, confidence: "low", by: "guess" });
+    expect(formatAuto(o)).toContain(`1 is unsure. Check them in the report.\n  ? ${READ} counts as not public. If it's meant to be: npx sentinly --fix ${the(o).id}`);
+    expect(page(dir)).toContain('class="sure low">Unsure');
+    // It is meant to be: the same command turns it off everywhere.
+    const fixed = await run(dir, { fix: [the(o).id] });
+    expect(redActions(fixed)).not.toContain(READ);
+    expect(yml(dir).public).toEqual([READ]);
+  }, 60_000);
+
+  it("asks only about what it isn't sure of, saves the answer, and Enter leaves it unsure", async () => {
+    const answered = async (answer: string) => {
+      const dir = smallApp(OPEN, DISAGREE);
+      const asked: string[] = [];
+      const o = await run(dir, { yes: false, ask: async (q: string) => (asked.push(q), answer) });
+      return { dir, asked, o };
+    };
+    const [enter, yes, no] = await Promise.all([answered(""), answered("y"), answered("n")]);
+    expect(enter.asked).toEqual([`  Anyone can see any task (${READ}), without signing in. On purpose? (y/n) `]);
+    expect(the(enter.o)).toMatchObject({ decided: false, confidence: "low", by: "guess" });
+    expect(the(yes.o)).toMatchObject({ decided: true, by: "you" });
+    expect(redActions(yes.o)).not.toContain(READ);
+    expect(the(no.o)).toMatchObject({ decided: false, by: "you" });
+    expect(redActions(no.o)).toContain(READ);
+    expect(formatAuto(no.o)).not.toContain("Sentinly made");
+  }, 60_000);
+
+  it("changes nothing for an id it doesn't know, or one that's both right and wrong", async () => {
+    const dir = smallApp(OPEN);
+    await expect(run(dir, { fix: ["a0000000"] })).rejects.toThrow("hasn't mapped this app");
+    const o = await run(dir);
+    const before = [readFileSync(join(dir, "sentinly.yml"), "utf8"), readFileSync(join(dir, "sentinly/sentinly.lock"), "utf8")];
+    const bad = await run(dir, { fix: [the(o).id, "a0000000"] }).catch((e: unknown) => e as Error);
+    expect(bad).toBeInstanceOf(FixError);
+    expect((bad as Error).message).toContain(`${the(o).id}  ${READ} is not public on purpose`);
+    await expect(run(dir, { fix: [the(o).id], right: [the(o).id] })).rejects.toThrow("both right and wrong");
+    expect([readFileSync(join(dir, "sentinly.yml"), "utf8"), readFileSync(join(dir, "sentinly/sentinly.lock"), "utf8")]).toEqual(before);
+  }, 60_000);
+
+  it("--right settles a guess, and comments in sentinly.yml stay", async () => {
+    const dir = smallApp(OPEN, SAYS_PUBLIC);
+    const id = the(await run(dir)).id;
+    writeFileSync(join(dir, "sentinly.yml"), `# mine\n${readFileSync(join(dir, "sentinly.yml"), "utf8")}`);
+    const o = await run(dir, { right: [id] });
+    expect(the(o)).toMatchObject({ decided: true, by: "you" });
+    expect(formatAuto(o)).not.toContain("Sentinly made");
+    expect(readFileSync(join(dir, "sentinly.yml"), "utf8")).toMatch(/^# mine\n/);
+  }, 60_000);
+
+  it("never makes something public by itself that opened up after the first run", async () => {
+    const dir = smallApp(TASKS(), SAYS_PUBLIC);
+    await run(dir);
+    writeFileSync(join(dir, "src/main.js"), OPEN);
+    const o = await run(dir);
+    expect(o.exit).toBe(1);
+    expect(redActions(o)).toContain(READ);
+    expect(the(o)).toMatchObject({ decided: false, confidence: "low" });
+    expect(yml(dir).public).toBeUndefined();
+    // Shown, with an id that works.
+    const fixed = await run(dir, { fix: [the(o).id] });
+    expect(redActions(fixed)).not.toContain(READ);
+  }, 60_000);
+
+  it("doesn't call it clean when only a guess keeps it clean", async () => {
+    const dir = smallApp(OPEN.replace("if (at === -1)", "if (at === -1 || tasks[at].owner !== req.user.id)"), SAYS_PUBLIC);
+    const o = await run(dir);
+    expect(redActions(o).size).toBe(0);
+    expect(formatAuto(o)).toContain("Nothing looks risky, as long as Sentinly's guesses are right.");
+    expect(page(dir)).toContain("Nothing looks risky, if Sentinly&#39;s guesses are right");
+  }, 60_000);
+});

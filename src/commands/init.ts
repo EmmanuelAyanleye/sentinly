@@ -489,6 +489,9 @@ function helperText(dir: string, framework: Framework, a: Answers, log: (line: s
  */
 export const STAFF_LIKE = /^(((super|site|system|platform)[_-]?)?admin(istrator)?|staff|support|moderator|super[_-]?user)$/i;
 
+/** Names that could be staff, or a customer like any other: a restaurant's owner, a letting agent. */
+export const MAYBE_STAFF = /admin|staff|manager|owner|operator|agent|editor|employee|worker|supervisor|lead|support|super|moderat|review|audit|teacher|doctor|coach|root/i;
+
 /** What init says when the config is already there. */
 export const alreadyThere = (file: string): string => `${file} already exists. To write over it, run the same command with --force at the end, like: sentinly init --force`;
 
