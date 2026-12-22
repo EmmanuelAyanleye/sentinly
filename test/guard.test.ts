@@ -9,6 +9,7 @@ import { AutoError, runAuto } from "../src/commands/auto.js";
 import { makeCopy, NotStartedError, onlyStartsOthers, startCopy, UnguardedError, type Copy, type CopyFiles } from "../src/copy/copy.js";
 import { copyLimits } from "../src/copy/run.js";
 import { cantGuard } from "../src/copy/scripts.js";
+import { tempDir } from "./helpers.js";
 import { smallApp, TASKS } from "./small-app.js";
 
 const START = { command: "npm run dev", folder: ".", env: {} };
@@ -230,6 +231,21 @@ app.get("/files", async (req, res) => {
         expect(copyLimits({ blocked: copy.blocked() })[0]).toContain("data.json");
       },
     );
+  }, 30_000);
+
+  it("aren't where the app keeps its settings and caches: those folders are empty ones too", async () => {
+    const names = ["HOME", "USERPROFILE", "APPDATA", "LOCALAPPDATA", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"];
+    const home = tempDir();
+    const files = makeCopy(smallApp(TASKS(`app.get("/env", (req, res) => res.json(200, Object.fromEntries(${JSON.stringify(names)}.map((n) => [n, process.env[n]]))));`)));
+    const copy = await startCopy(files, { ...START, env: Object.fromEntries(names.map((n) => [n, home])) });
+    try {
+      for (const [name, value] of Object.entries((await get(copy, "/env")) as Record<string, string>)) {
+        if (process.platform === "win32" || !/USERPROFILE|APPDATA/.test(name)) expect([name, value]).toEqual([name, expect.stringContaining(".sentinly-home")]);
+      }
+    } finally {
+      await copy.stop();
+      files.remove();
+    }
   }, 30_000);
 
   it("can't be changed in the project either, when the project itself is in the temp folder", async () => {

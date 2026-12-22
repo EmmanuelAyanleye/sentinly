@@ -144,7 +144,9 @@ if (!globalThis.__sentinlyGuard) {
     mkdirSync(home, { recursive: true });
     os.homedir = () => home;
     process.env.HOME = home;
-    if (process.platform === "win32") process.env.USERPROFILE = home;
+    // Windows, and Linux when it's told to, name the folders for settings and caches one by one.
+    for (const name of ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"]) delete process.env[name];
+    if (process.platform === "win32") Object.assign(process.env, { USERPROFILE: home, APPDATA: path.join(home, "AppData", "Roaming"), LOCALAPPDATA: path.join(home, "AppData", "Local") });
   }
 
   // Files: changed only inside the copy, or in the temp folder.
