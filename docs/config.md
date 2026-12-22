@@ -43,7 +43,28 @@ reset: python manage.py flush --no-input
 | `app.url` | | Where the app runs. Must be `localhost`, `127.0.0.1` or `::1`. `--url` replaces it for one run |
 | `app.ready` | | A path that answers 2xx once the app is up. Waited for before a run |
 | `framework` | `auto` | `auto`, `fastapi`, `django`, `supabase` or `none`. Picks the helper and the fix hints' terms |
+| `start` | | How Sentinly starts its own throwaway copy of the app for each run: `command`, `folder` (from this file's), `prepare`, `env` (settings only the copy gets) and `settings`. See below |
 | `reset` | | A command that resets the test database, run before and after each run. Strongly recommended: without it, Sentinly only sends writes it can undo |
+
+### A throwaway copy
+
+`npx sentinly` writes `start` for you:
+
+```yaml
+start:
+  command: npm run dev
+  folder: server
+  env: { WRITE_LIMIT_PER_MINUTE: "1000000" }   # rate limits, raised so they don't cut a run short
+```
+
+With it, `map`, `check`, `replay` and `doctor` each copy the project's code to a temporary folder, start it on a free port with an empty database, and delete it afterwards. Nothing needs resetting.
+
+- **Not copied:** `.env` files, database files, `.git`, and what git ignores apart from built code. Installed packages are linked.
+- **The copy can't connect to anything but itself,** listens only on this machine, and gets none of your environment and an empty home folder. This is enforced inside every Node.js process it runs. A program in another language that your app starts isn't covered.
+- **`prepare`** runs first, for an app whose tables are made by a step of its own, like `npm run db:migrate`.
+- **`settings: stand-in`** gives the copy a `.env` made from yours, for an app that can't start without one: random values for secrets, and nothing that points at another machine.
+- **`app.url`** is only the address the lock file and the report show.
+- **`--url`** uses an app that's already running instead.
 
 ## Where actions come from
 
@@ -53,6 +74,8 @@ reset: python manage.py flush --no-input
 | `actions.har` | | A browser recording (`.har`) of someone using the app. Ids in its paths become `{id}`, and its bodies are used for edits |
 | `actions.extra` | `[]` | More actions, typed by hand |
 | `actions.ignore` | `[]` | Actions never to try, like `POST /api/logout` |
+| `actions.bodies` | `{}` | What to send with an action, like `POST /api/me/avatar: { url: "https://example.com/a.png" }`. Comes before every other source |
+| `actions.unsure` | `[]` | Actions `npx sentinly` couldn't find a working body for. Not tried, and listed in the report. Give one a body under `actions.bodies` to have it tried |
 
 ## Records
 
@@ -94,7 +117,7 @@ Two accounts per role, plus one per role in a second organisation when `tenants`
 
 | `accounts.method` | Keys | What it does |
 |---|---|---|
-| `signup` | `signup`, `signup_body`, `user_id_field` (`id`), `signup_role`, `set_role`, `set_role_body`, `role_bodies`, `admin` | Signs each account up through the app, then the test super admin (`admin`) gives it its role. `role_bodies` holds per-role bodies for roles that are really plans, like `pro_customer: { role: customer, plan: pro }`. When there's only one role, signup gives it, and `set_role` and `admin` can be left out |
+| `signup` | `signup`, `signup_body`, `user_id_field` (`id`), `signup_role`, `set_role`, `set_role_body`, `role_bodies`, `admin` | Signs each account up through the app, then the test super admin (`admin`) gives it its role. `role_bodies` holds per-role bodies for roles that are really plans, like `pro_customer: { role: customer, plan: pro }`. When there's only one role, signup gives it, and `set_role` and `admin` can be left out. The same goes when `signup_body` has `"{role}"` in it. With `start`, `role_column` (like `users.role`) sets each role straight in the copy's own database, with no admin account |
 | `seed` | `command`, `accounts` | Runs your command, then signs in as the accounts it lists |
 | `manual` | `accounts` | Signs in as the accounts it lists: per role, `email` and `password` (or `token`), and `tenant` (1 or 2) |
 | `helper` | | The Django or Supabase helper makes them straight in the local test database, and removes them after |

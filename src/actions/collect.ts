@@ -52,6 +52,8 @@ function configActions(config: Config): Action[] {
     ...Object.values(config.resources).flatMap((r) => [r.create, ...r.routes, ...r.destructive]),
     ...config.public,
     ...Object.keys(config.only),
+    ...Object.keys(config.actions.bodies),
+    ...config.actions.unsure,
   ];
   return listed.map((text) => {
     const { method, path } = splitAction(text);
@@ -80,6 +82,7 @@ function merge(lists: Action[][]): Action[] {
 function skipReason(action: Action, config: Config, ignored: Set<string>): string | undefined {
   const shape = shapeOf(action.method, action.path);
   if (ignored.has(shape)) return "listed in actions.ignore";
+  if (config.actions.unsure.some((t) => shapeOf(...parts(t)) === shape)) return "Sentinly couldn't work out what it expects. Give it a body under actions.bodies to have it tried";
   if (config.auth.type !== "header" && shape === shapeOf(...parts(config.auth.login))) {
     return "Sentinly's own sign-in action";
   }
@@ -158,6 +161,8 @@ function settingsFor(action: Action, config: Config): Pick<FoundAction, "public"
 
 function bodyFor(action: FoundAction, config: Config): Pick<FoundAction, "body" | "bodyFrom" | "needsBody"> {
   if (!WRITES.has(action.method) || action.kind === "create") return {};
+  const own = Object.entries(config.actions.bodies).find(([text]) => shapeOf(...parts(text)) === shapeOf(action.method, action.path));
+  if (own) return { body: own[1], bodyFrom: "config" };
   const resource = action.resource ? config.resources[action.resource] : undefined;
   const createBody = (resource?.body ?? {}) as Record<string, unknown>;
 

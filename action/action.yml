@@ -7,8 +7,8 @@ branding:
 
 inputs:
   url:
-    description: Where your workflow started the app, like http://localhost:8000. Must be local.
-    required: true
+    description: Where your workflow started the app, like http://localhost:8000. Must be local. Leave it out when sentinly.yml has start, so Sentinly starts its own copy.
+    default: ""
   config:
     description: The config file, relative to working-directory.
     default: sentinly.yml

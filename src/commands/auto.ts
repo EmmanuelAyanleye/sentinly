@@ -1,0 +1,216 @@
+// `sentinly`, with nothing after it. The first time: work the app out on a throwaway copy, write
+// sentinly.yml, map, open the report. After that: run again and show what changed. The
+// developer's own app, database and settings are never used or touched.
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { createInterface } from "node:readline/promises";
+import { stringify } from "yaml";
+import { findBlanks } from "../config/blanks.js";
+import { ensureGitignore, STATE_DIR } from "../config/confirm.js";
+import { DEFAULT_CONFIG, loadConfig } from "../config/load.js";
+import { routeBodies } from "../copy/bodies.js";
+import { CopyError, makeCopy, startCopy } from "../copy/copy.js";
+import { configFrom, explore, ExploreError, type Found } from "../copy/explore.js";
+import { findApi, type ApiProject } from "../copy/project.js";
+import { writeSettings } from "../copy/settings.js";
+import type { LockEntry } from "../lock/entries.js";
+import { lockPath } from "../lock/file.js";
+import { article, sentence } from "../report/hints.js";
+import { formatCheck, runCheck, type CheckOutcome } from "./check.js";
+import { detectFramework, STAFF_LIKE } from "./init.js";
+import { runMap, type MapOutcome } from "./map.js";
+
+/** Something the developer has to know or do. The message is the whole story, in plain words. */
+export class AutoError extends Error {}
+
+export interface AutoOptions {
+  cwd?: string;
+  env?: NodeJS.ProcessEnv;
+  /** Take the safe answer to every question. */
+  yes?: boolean;
+  /** How the app starts, when Sentinly can't tell: the command, and the folder to run it in. */
+  start?: string;
+  folder?: string;
+  log?: (line: string) => void;
+  /** What a run logs in detail, for --verbose. */
+  detail?: (line: string) => void;
+  /** Ask the developer. Left out when nobody can answer. */
+  ask?: (question: string) => Promise<string>;
+}
+
+export interface AutoOutcome {
+  /** "map" the first time, "check" from then on. */
+  kind: "map" | "check";
+  map?: MapOutcome;
+  check?: CheckOutcome;
+  report: string;
+  exit: 0 | 1;
+}
+
+export async function askInTerminal(question: string): Promise<string> {
+  const rl = createInterface({ input: process.stdin, output: process.stderr });
+  rl.on("SIGINT", () => process.exit(130));
+  try {
+    return (await rl.question(question)).trim();
+  } finally {
+    rl.close();
+  }
+}
+
+const GUIDED = "For now, set it up with: sentinly init";
+
+function projectOf(dir: string): ApiProject {
+  const project = findApi(dir);
+  if (project) return project;
+  const framework = detectFramework(dir);
+  if (["fastapi", "django", "supabase"].includes(framework)) {
+    const name = { fastapi: "FastAPI", django: "Django", supabase: "Supabase" }[framework as "fastapi"];
+    throw new AutoError(`This is a ${name} project, and the one-command way only knows Node.js servers so far. Sentinly has a ${name} helper that fills everything in: run sentinly init, then sentinly map.`);
+  }
+  throw new AutoError(`Sentinly couldn't find an API here: a Node.js server with routes like app.get("/things"). Run it in the project's folder. ${GUIDED}`);
+}
+
+/** Start a copy and work the app out on it. A second go, with stand-in settings, when the app needs a .env. */
+async function workOutApp(dir: string, project: ApiProject, options: AutoOptions, log: (l: string) => void, detail: (l: string) => void) {
+  const commands = options.start ? [options.start] : project.commands;
+  if (!commands.length) throw new AutoError('Sentinly couldn\'t tell how your app starts. Say how, like: sentinly --start "node server.js"');
+  if (options.folder) project.folder = options.folder;
+  const problems: string[] = [];
+  for (const standIn of [false, true]) {
+    for (const command of commands) {
+      const files = makeCopy(dir);
+      try {
+        if (standIn && !writeSettings(dir, files.dir, [project.folder]).length) continue;
+        detail(`Trying: ${command}${standIn ? ", with stand-in settings" : ""}`);
+        const bodies = routeBodies(files, project);
+        const copy = await startCopy(files, { command, folder: project.folder, prepare: project.prepare, env: project.limits });
+        try {
+          if (!standIn || problems.length) log("Your app's copy is running. Working out how it signs people up and in");
+          const found = await explore(copy, project, bodies, detail);
+          return { found, command, standIn };
+        } finally {
+          await copy.stop();
+        }
+      } catch (err) {
+        if (!(err instanceof CopyError || err instanceof ExploreError)) throw err;
+        problems.push(err.message);
+        detail(err.message);
+      } finally {
+        files.remove();
+      }
+    }
+  }
+  const [first, ...rest] = [...new Set(problems)];
+  const exploring = rest.at(-1) ?? first!;
+  throw new AutoError(`Sentinly couldn't work your app out by itself: ${exploring}\nNothing of yours was changed. ${options.start ? "" : 'If it starts another way, say how: sentinly --start "<command>". '}${GUIDED}`);
+}
+
+/** The two things only the developer can know. Enter gives the careful answer. */
+async function askWhatOnlyTheyKnow(found: Found, ask: AutoOptions["ask"], log: (l: string) => void): Promise<{ mayCross: string[]; public: string[] }> {
+  let mayCross: string[] = [];
+  if (found.roles.length > 1) {
+    const guess = found.roles.filter((r) => STAFF_LIKE.test(r));
+    log(`Kinds of user: ${found.roles.join(", ")}`);
+    mayCross = guess;
+    if (ask) {
+      for (;;) {
+        const typed = await ask(`Which of them may see and change other people's things? [${guess.join(", ") || "none"}] `);
+        if (!typed) break;
+        const names = /^none$/i.test(typed) ? [] : typed.split(/[,\s]+/).filter(Boolean).map((t) => t.toLowerCase());
+        const wrong = names.filter((n) => !found.roles.includes(n));
+        if (!wrong.length) {
+          mayCross = names;
+          break;
+        }
+        log(`There's no ${wrong.join(" or ")}. Pick from ${found.roles.join(", ")}, or type none.`);
+      }
+    }
+  }
+  const open: string[] = [];
+  if (ask && found.open.length) log("Some things work without signing in. Only you know which are meant to:");
+  for (const route of ask ? found.open : []) {
+    const answer = await ask!(`  Anyone can ${sayRoute(route)}. On purpose? (y/N) `);
+    if (/^y/i.test(answer)) open.push(route);
+  }
+  return { mayCross, public: open };
+}
+
+/** "GET /jobs/{jobId}" → "see any job (GET /jobs/{jobId})". */
+function sayRoute(route: string): string {
+  const [method, path] = route.split(" ") as [string, string];
+  const parts = path.split("/").filter((p) => p && !p.startsWith("{"));
+  const name = (parts.at(-1) ?? "page").replace(/[-_]/g, " ");
+  const one = name.replace(/ies$/, "y").replace(/s$/, "");
+  const what = method === "POST" ? `add ${article(one)} ${one}` : path.endsWith("}") ? `see any ${one}` : `see everyone's ${name}`;
+  return `${what} (${route})`;
+}
+
+const HEADER = `# Written by Sentinly, which worked all of this out on a throwaway copy of your app.
+# Nothing needs filling in. Run sentinly again to see what changed since the last time.
+`;
+
+export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
+  const dir = options.cwd ?? process.cwd();
+  const log = options.log ?? (() => {});
+  const detail = options.detail ?? (() => {});
+  const path = join(dir, DEFAULT_CONFIG);
+  const env = options.env ?? process.env;
+
+  if (existsSync(path) && !findBlanks(readFileSync(path, "utf8")).length) {
+    const loaded = loadConfig(DEFAULT_CONFIG, dir, env);
+    const again = existsSync(lockPath(dir));
+    log(again ? "Running again, to see what changed" : "Using your sentinly.yml");
+    const shared = { cwd: dir, env, log: detail, ...(loaded.config.start ? {} : { confirm: { yes: Boolean(options.yes) } }) };
+    if (again) {
+      const check = await runCheck(shared);
+      return { kind: "check", check, report: check.report, exit: check.exit };
+    }
+    const map = await runMap(shared);
+    return { kind: "map", map, report: map.report, exit: 0 };
+  }
+
+  const project = projectOf(dir);
+  if (project.serverDatabase) {
+    throw new AutoError(`Your app keeps its data in ${project.serverDatabase}. The one-command way needs a database it can throw away, and so far it can only do that for apps whose database is a file. Nothing was started or changed. ${GUIDED}`);
+  }
+  log(`Found your API${project.folder === "." ? "" : ` in ${project.folder}/`}: ${project.detected.routes.length} routes`);
+  log("Starting a throwaway copy of it, on an empty database. Your own app and data aren't used");
+  const { found, command, standIn } = await workOutApp(dir, project, options, log, detail);
+  const answers = await askWhatOnlyTheyKnow(found, options.yes ? undefined : options.ask, log);
+
+  ensureGitignore(dir);
+  if (existsSync(path)) {
+    // Blanks nobody filled in, from an earlier init: kept, not thrown away.
+    mkdirSync(join(dir, STATE_DIR), { recursive: true });
+    renameSync(path, join(dir, STATE_DIR, "unfinished-sentinly.yml"));
+    log("Your unfinished sentinly.yml is kept as sentinly/unfinished-sentinly.yml");
+  }
+  writeFileSync(path, HEADER + stringify(configFrom(project, { command, standIn }, found, answers), { lineWidth: 0 }));
+  log(`Trying every action as two of each kind of user (${found.roles.join(", ")}) and as someone signed out`);
+  const map = await runMap({ cwd: dir, env, log: detail, force: true });
+  return { kind: "map", map, report: map.report, exit: 0 };
+}
+
+const many = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`;
+
+export function formatAuto(o: AutoOutcome): string {
+  if (o.kind === "check") return formatCheck(o.check!);
+  const { result, written } = o.map!;
+  const entries = written.lock.entries;
+  const red = entries.filter((e) => e.colour === "red");
+  const yellow = entries.filter((e) => e.colour === "yellow");
+  const lines = ["", `${many(result.actions.length, "action")} tried in ${many(result.tries.filter((t) => t.result !== "skipped").length, "way")}.`];
+  if (red.length) {
+    // One line per action: the same hole often shows up several ways.
+    const byAction = new Map<string, LockEntry[]>();
+    for (const e of red) byAction.set(e.action, [...(byAction.get(e.action) ?? []), e]);
+    lines.push("", `${many(byAction.size, "action")} look${byAction.size === 1 ? "s" : ""} risky:`);
+    for (const [, list] of [...byAction].slice(0, 10)) lines.push(`  ✗ ${sentence(list[0]!)}${list.length > 1 ? ` (and ${list.length - 1} more like it)` : ""}`);
+    if (byAction.size > 10) lines.push(`  … and ${byAction.size - 10} more, in the report`);
+  } else lines.push("Nothing looks risky.");
+  if (yellow.length) lines.push(`${many(yellow.length, "result")} worth a look, in the report.`);
+  if (result.refused?.length) lines.push(`Your app tried to reach ${result.refused.join(", ")}. The copy isn't allowed to, so whatever needs ${result.refused.length === 1 ? "it" : "them"} wasn't really tested.`);
+  if (result.skipped.length) lines.push(`${many(result.skipped.length, "action")} not tried. The report says why.`);
+  lines.push("", `Report: ${o.report}`, "The copy is deleted, and your app and data weren't touched. Run sentinly again any time to see what changed.");
+  return lines.join("\n");
+}

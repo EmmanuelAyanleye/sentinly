@@ -7,7 +7,7 @@ import { CsrfError, prepareCsrf } from "../auth/csrf.js";
 import { ensureTestDatabaseConfirmed, type ConfirmOptions } from "../config/confirm.js";
 import type { LoadedConfig } from "../config/load.js";
 import { assertLocalAddress } from "../config/safety.js";
-import type { Config } from "../config/schema.js";
+import { cleansUp, type Config } from "../config/schema.js";
 import { HttpClient, joinUrl } from "../http.js";
 import { signIn } from "../auth/signin.js";
 import { dropLeftJournal, Journal, readLeftJournal, setLeftJournalAside, type HelperItem, type JournalData } from "./journal.js";
@@ -59,6 +59,8 @@ export interface RunResult {
   skipped: Array<{ action: string; reason: string }>;
   /** Actions tried, but not in every way, and why. */
   partly?: Array<{ action: string; reason: string }>;
+  /** Other services the throwaway copy tried to reach, and was kept from. */
+  refused?: string[];
   /** Things Sentinly made and couldn't remove. */
   leftovers: string[];
   reset: { before: boolean; after: boolean };
@@ -86,7 +88,9 @@ const KIND_ORDER = { plain: 0, create: 1, record: 2, unmatched: 3 } as const;
 
 /** Reset if set, otherwise delete what this run made. Returns what's left. */
 async function finishCleanUp(loaded: LoadedConfig, pass: MainPass | undefined, journal: Journal | undefined, log: (line: string) => void): Promise<string[]> {
-  if (loaded.config.reset) {
+  // The whole copy is about to be deleted.
+  if (loaded.copy) return [];
+  if (loaded.config.reset && !loaded.copy) {
     log(`Resetting: ${loaded.config.reset}`);
     await runCommand(loaded.config.reset, loaded.dir);
     return [];
@@ -164,9 +168,11 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
   // 1. Local only, a test database, the app is up, and a clean start.
   assertLocalAddress(config.app.url);
   const supabase = prepareSupabase(loaded, http);
-  await ensureTestDatabaseConfirmed(loaded.dir, config.app.url, options.confirm ?? {});
+  // A config with start only ever runs on its own copy. Anything else is the developer's app.
+  if (config.start && !loaded.copy) throw new RunError("This config starts its own copy of the app, and the copy isn't running");
+  if (!loaded.copy) await ensureTestDatabaseConfirmed(loaded.dir, config.app.url, options.confirm ?? {});
   await waitReady(config, http, options.readyTimeoutMs ?? 30_000);
-  if (config.reset) {
+  if (config.reset && !loaded.copy) {
     log(`Resetting: ${config.reset}`);
     await runCommand(config.reset, loaded.dir);
     await waitReady(config, http, options.readyTimeoutMs ?? 30_000);
@@ -186,7 +192,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
   // everything this run makes as it goes.
   const earlier: string[] = [];
   let journal: Journal | undefined;
-  if (!config.reset) {
+  if (!cleansUp(config)) {
     const left = readLeftJournal(loaded.dir);
     if (left && "unreadable" in left) earlier.push(`an unfinished run's journal that couldn't be read: it's kept as ${left.unreadable}, and nothing it lists was removed`);
     else if (left) earlier.push(...(await cleanUpEarlierRun(loaded, http, left, log)));
@@ -206,6 +212,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
   let accounts: TestAccount[] = [];
   let sessions: Session[] = [];
   const madeByRun = () => {
+    if (loaded.copy) return [];
     const made = config.accounts.method === "signup" ? accounts.filter((a) => !a.keyOf).length : 0;
     const orgs = config.accounts.method === "signup" && config.tenants?.create ? 2 : 0;
     const parts = [...(made ? [`${made} test accounts`] : []), ...(orgs ? [`${orgs} test organisations`] : [])];
@@ -255,7 +262,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
         continue;
       }
       // Without reset, a write that isn't aimed at a record Sentinly made can't be undone.
-      if (!config.reset && action.kind === "plain" && action.method !== "GET") {
+      if (!cleansUp(config) && action.kind === "plain" && action.method !== "GET") {
         pass.skipped.push({ action: action.key, reason: "a write Sentinly can't undo without reset: set reset to have it tried" });
         continue;
       }
@@ -314,11 +321,11 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
   } catch (err) {
     if (!(err instanceof RunStopped)) {
       await finishCleanUp(loaded, pass, journal, log).catch(() => []);
-      if (!config.reset) await removeHelperAccounts(loaded, runId).catch(() => []);
+      if (!cleansUp(config)) await removeHelperAccounts(loaded, runId).catch(() => []);
       throw err;
     }
     const left = await finishCleanUp(loaded, pass, journal, log);
-    const all = [...left, ...madeByRun(), ...(config.reset ? [] : await removeHelperAccounts(loaded, runId))];
+    const all = [...left, ...madeByRun(), ...(cleansUp(config) ? [] : await removeHelperAccounts(loaded, runId))];
     throw new RunError(`Stopped before the end. ${all.length ? `Still in the app: ${all.join("; ")}` : "Everything this run made was removed."}`);
   } finally {
     process.off("SIGINT", onSignal);
@@ -327,7 +334,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
 
   // 7. Clean up.
   leftovers = [...earlier, ...(await finishCleanUp(loaded, pass, journal, log))];
-  if (!config.reset) leftovers.push(...madeByRun(), ...(await removeHelperAccounts(loaded, runId)));
+  if (!cleansUp(config)) leftovers.push(...madeByRun(), ...(await removeHelperAccounts(loaded, runId)));
 
   const roleRank = new Map([ANONYMOUS, ...config.roles].map((r, i) => [r, i]));
   const tries = [...pass.tries].sort((a, b) => {
@@ -346,7 +353,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
     runId,
     startedAt,
     finishedAt: new Date().toISOString(),
-    app: config.app.url,
+    app: loaded.copy ? (loaded.urlInFile ?? config.app.url) : config.app.url,
     roles: [ANONYMOUS, ...config.roles],
     accounts: sessions.map((s) => ({ label: s.label, role: s.role, tenant: s.tenant, ...(s.keyOf ? { keyOf: s.keyOf } : {}) })),
     actions: map.actions.map((a) => a.key),
@@ -357,6 +364,6 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
     ),
     ...(pass.partly.length ? { partly: [...pass.partly] } : {}),
     leftovers,
-    reset: { before: Boolean(config.reset), after: Boolean(config.reset) },
+    reset: { before: cleansUp(config), after: cleansUp(config) },
   };
 }

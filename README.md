@@ -8,13 +8,53 @@ Sentinly signs in to your app as every kind of user, tries every action, and wri
 
 The most common serious bug in web apps is broken access control: one user reading or changing another user's data, or a normal user doing something only an admin should. It's number 1 in the [OWASP Top 10](https://top10.owasp.org/2025/A01_2025-Broken_Access_Control/index.html). Checking it by hand means trying every role against every action, on your own records and on someone else's, and doing it again after every change. Sentinly does that for you.
 
-## Install
+## Try it
 
-With Node 20 or later:
+In your project's folder, with Node 20 or later:
 
 ```bash
-npx sentinly init           # or: npm install --save-dev sentinly
+npx sentinly
 ```
+
+That's all, for a Node.js API whose database is a file, like SQLite. It's tested with Express; other servers with `app.get("/path", …)` style routes may work too. There's nothing to set up:
+
+1. It starts **its own copy** of your app, on a new and empty database.
+2. It works out how people sign up and in, which kinds of user there are, and what each form sends.
+3. It asks you only what it can't know, like whether a page is meant to be public. Enter is always the careful answer.
+4. It tries everything as everyone, opens the report, and deletes the copy.
+
+**Your own app isn't touched.** Not its database, its files, its running server or its `.env`. Your app's code can't connect to anything but itself while it's a copy, so no email is sent and no payment is made. The only things added to your project are `sentinly.yml` and the `sentinly/` folder.
+
+Run the same command again any time. From the second time on, it shows only what changed.
+
+If your app starts in an unusual way, say how: `npx sentinly --start "node server.js"`.
+
+## Other apps
+
+For Postgres, MySQL and MongoDB apps, and for Python and Supabase projects, set it up in steps. Start your app locally against a test database, then:
+
+```bash
+sentinly init      # look at the project, ask a few questions, write sentinly.yml
+sentinly doctor    # check the config: the app answers, every test account signs in
+sentinly map       # try everything, write sentinly/sentinly.lock and open the report
+```
+
+## After the first map
+
+Read the report, then commit `sentinly.yml` and `sentinly/sentinly.lock`. From then on:
+
+```bash
+sentinly check     # run again; exit 1 and show only what changed since the lock
+sentinly replay <id>      # send one finding's request again, with the answer
+sentinly approve <id>     # accept a change as expected (or --all), into the lock
+sentinly review    # mark entries Expected or Wrong in the report, on localhost
+```
+
+Every command takes `--config <path>`, `--json` (for CI or an AI coding tool) and `--url <address>` (an app that's already running, this time). `map` and `check` take `--role` and `--action` to run part of the app.
+
+## Install
+
+`npx sentinly` needs no install. To keep a version in your project: `npm install --save-dev sentinly`.
 
 Without Node, download one file for your system from the [latest release](https://github.com/EmmanuelAyanleye/sentinly/releases/latest). Nothing else is needed:
 
@@ -26,27 +66,6 @@ sentinly --version
 ```
 
 On macOS, if the file is blocked the first time, run `xattr -d com.apple.quarantine sentinly`. `SHA256SUMS` in the release has each file's checksum. There's no download for Intel Macs yet: use `npx sentinly` there.
-
-## Quick start
-
-Start your app locally against a test database, then:
-
-```bash
-sentinly init      # look at the project, ask a few questions, write sentinly.yml
-sentinly doctor    # check the config: the app answers, every test account signs in
-sentinly map       # try everything, write sentinly/sentinly.lock and open the report
-```
-
-Read the report, mark what's expected, and commit `sentinly.yml` and `sentinly/sentinly.lock`. From then on:
-
-```bash
-sentinly check     # run again; exit 1 and show only what changed since the lock
-sentinly replay <id>      # send one finding's request again, with the answer and a curl line
-sentinly approve <id>     # accept a change as expected (or --all), into the lock
-sentinly review    # mark entries Expected or Wrong in the report, on localhost
-```
-
-Every command takes `--config <path>`, `--json` (for CI or an AI coding tool) and `--url <address>` (the app's address this time). `map` and `check` take `--role` and `--action` to run part of the app.
 
 ## Framework helpers
 
@@ -62,7 +81,7 @@ Helpers only ever work with a database on your own machine. They refuse any sett
 
 ## In CI
 
-The [GitHub Action](action/README.md) runs `sentinly check` on each pull request, comments what changed, and fails the job when anything did. Your workflow starts the app and its test database; see the [example workflow](docs/example-workflow.yml).
+The [GitHub Action](action/README.md) runs `sentinly check` on each pull request, comments what changed, and fails the job when anything did. If `npx sentinly` set your project up, the workflow only installs your packages: Sentinly starts its own copy there too. Otherwise the workflow starts the app and its test database. The [example workflow](docs/example-workflow.yml) shows both.
 
 ## What it checks
 
@@ -83,7 +102,8 @@ The full config is described in [docs/config.md](docs/config.md).
 ## Safe by design
 
 - Runs only against your own machine (`localhost`, `127.0.0.1` or `::1`), and refuses any other address before sending anything.
-- Asks you to confirm the app uses a test database before it writes anything.
+- With `npx sentinly`, runs only on its own throwaway copy: a new database, none of your settings, and no connection to anything else.
+- With an app you started yourself, asks you to confirm it uses a test database before it writes anything.
 - Only touches records it created itself, and cleans up after each run, or runs your `reset` command.
 - Keeps passwords, tokens and keys out of everything you read or commit: the lock, the report, the raw results and its output. Its own project key stays in `sentinly/state.json`, which git ignores.
 - Never changes your code or permissions. It reports, shows proof and suggests a fix. A person decides.

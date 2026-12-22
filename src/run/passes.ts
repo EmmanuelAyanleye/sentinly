@@ -1,5 +1,6 @@
 // The extra passes that run after the main pass (build spec, "How a run works").
 // Each one covers rows marked V1 in the scenario table.
+import { cleansUp } from "../config/schema.js";
 import type { FoundAction } from "../actions/collect.js";
 import { templatePath } from "../actions/har.js";
 import { makeAction, type Method } from "../actions/types.js";
@@ -162,7 +163,7 @@ export class FullRun extends MainPass {
 
   /** Whether a write outside Sentinly's own records may be sent: only when reset can undo it. */
   private mayWritePlain(action: FoundAction): boolean {
-    return action.method === "GET" || Boolean(this.config.reset);
+    return action.method === "GET" || cleansUp(this.config);
   }
 
   // ---------- variants ----------

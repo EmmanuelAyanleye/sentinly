@@ -134,6 +134,27 @@ jobs:
 
   # Sentinly itself against the demo apps: the "done when" checks of every
   # section from 4 on (e2e/demo-checks.mjs).
+  # npx sentinly with nothing set up, on an app it has no config for.
+  one-command:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: |
+            package-lock.json
+            demos/express/package-lock.json
+      - run: npm ci && npm run build
+      - run: npm ci
+        working-directory: demos/express
+      - run: node e2e/one-command-checks.mjs
+
   # The PRD's acceptance list: every demo, plus one real open-source app (e2e/realapp).
   demo-sentinly:
     name: acceptance (demos and a real app)

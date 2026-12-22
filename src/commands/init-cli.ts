@@ -1,8 +1,8 @@
 // The questions `sentinly init` asks at a terminal, and what it prints after.
 import { createInterface } from "node:readline/promises";
-import { detect, InitError, ROLE_NAME, runInit, type Answers, type InitOutcome } from "./init.js";
+import { detect, InitError, ROLE_NAME, runInit, STAFF_LIKE, type Answers, type InitOutcome } from "./init.js";
 
-export { runInit, type Answers };
+export { runInit, STAFF_LIKE, type Answers };
 
 export class InitCancelled extends Error {}
 
@@ -11,8 +11,6 @@ const list = (v: string) => v.split(",").map((x) => x.trim()).filter(Boolean);
 /** A role as typed, as sentinly.yml spells it: "Employer" → employer, "Pro Customer" → pro_customer. */
 export const roleNameOf = (typed: string): string => typed.trim().toLowerCase().replace(/[\s.]+/g, "_");
 
-/** Roles that usually may act on other people's records: the guess for can_access_others. */
-export const STAFF_LIKE = /staff|admin|support|manager|moderator|superuser|operator|agent|employee|owner/i;
 
 /** Ask what init can't work out. Each question shows its guess; Enter keeps it. */
 export async function askInit(dir: string, given: Answers): Promise<Answers> {

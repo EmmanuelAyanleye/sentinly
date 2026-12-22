@@ -2,7 +2,7 @@
 import { TEST_EMAIL_DOMAIN } from "../auth/test-email.js";
 import type { Schema } from "./types.js";
 
-export type BodySource = "update_body" | "recording" | "openapi" | "create_body";
+export type BodySource = "config" | "update_body" | "recording" | "openapi" | "create_body";
 
 /** Pick the usable branch of anyOf/oneOf (not null), and fold allOf together. */
 function simplify(schema: Schema | undefined): Schema {

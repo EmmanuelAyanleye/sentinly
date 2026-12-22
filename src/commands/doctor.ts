@@ -1,4 +1,6 @@
 // `sentinly doctor`: check the config before a run, one line per check.
+import { CopyError } from "../copy/copy.js";
+import { withCopy } from "../copy/run.js";
 import { CsrfError, fetchCsrf } from "../auth/csrf.js";
 import { collectActions, type ActionMap } from "../actions/collect.js";
 import { HarError } from "../actions/har.js";
@@ -138,7 +140,7 @@ async function checkAccounts(loaded: LoadedConfig, http: HttpClient, confirm: Co
   const { config } = loaded;
   const method = config.accounts.method;
 
-  if (accountsWrite(config)) {
+  if (accountsWrite(config) && !loaded.copy) {
     try {
       await ensureTestDatabaseConfirmed(loaded.dir, config.app.url, confirm);
     } catch (err) {
@@ -199,6 +201,7 @@ async function checkAccounts(loaded: LoadedConfig, http: HttpClient, confirm: Co
 /** doctor's account check writes to the app: undo it with reset, or say what was left. */
 async function cleanUpAfterCheck(loaded: LoadedConfig, made: { accounts: number; orgs: number } | undefined, runId: string): Promise<Check> {
   const { config } = loaded;
+  if (loaded.copy) return { name: "Test accounts removed", ok: true, detail: "deleted with the copy" };
   // Accounts a helper made straight in the database go the same way, whether or not there's a reset.
   if (config.accounts.method === "helper" && !config.reset) {
     const left = await removeHelperAccounts(loaded, runId);
@@ -249,6 +252,25 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
     checks.push({ name: "Config is valid", ok: false, detail: err.message, fix: err.problems.join("; ") || undefined });
     return done();
   }
+  // With start in the config: everything below runs against a throwaway copy.
+  if (loaded.config.start) {
+    try {
+      return await withCopy(loaded, () => {}, async () => {
+        checks.push({ name: "A throwaway copy of the app starts", ok: true, detail: loaded.config.start!.command });
+        return checkApp(loaded, options, checks);
+      });
+    } catch (err) {
+      if (!(err instanceof CopyError)) throw err;
+      checks.push({ name: "A throwaway copy of the app starts", ok: false, detail: err.message, fix: "Check start in sentinly.yml: command, folder and env" });
+      return done();
+    }
+  }
+  return checkApp(loaded, options, checks);
+}
+
+/** Everything doctor checks on the app itself. */
+async function checkApp(loaded: LoadedConfig, options: DoctorOptions, checks: Check[]): Promise<DoctorResult> {
+  const done = (): DoctorResult => ({ ok: checks.every((c) => c.ok), checks });
   const { config } = loaded;
 
   // 2. The safety lock, before any request is sent.

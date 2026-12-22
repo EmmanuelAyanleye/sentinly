@@ -101,6 +101,9 @@ const accounts = z.discriminatedUnion("method", [
       // Per-role bodies for set_role, for roles that are really plans or flags,
       // like pro_customer: { role: customer, plan: pro }.
       role_bodies: z.record(roleName, jsonBody).default({}),
+      // With start: the column that holds an account's role, like users.role, set straight in the
+      // copy's own database. No admin account needed.
+      role_column: z.string().regex(/^\w+\.\w+$/, "table.column, like users.role").optional(),
       // Signs in to give roles and make test organisations. Not needed when signup does it all.
       admin: z.object({ email: z.string().min(1), password: z.string().min(1) }).strict().optional(),
     })
@@ -165,6 +168,21 @@ export const configSchema = z
         ready: z.string().startsWith("/").optional(),
       })
       .strict(),
+    // How Sentinly starts its own throwaway copy of the app for every run, on an empty database.
+    // With it, app.url is only the address the lock file names, and nothing needs resetting.
+    start: z
+      .object({
+        command: z.string().min(1),
+        folder: z.string().min(1).default("."),
+        // Run first, in the same folder of the copy, to make the empty database's tables.
+        prepare: z.string().min(1).optional(),
+        env: z.record(z.string(), z.string()).default({}),
+        // stand-in: the copy gets a .env made from yours, with random secrets and nothing that
+        // points at another machine. Only for an app that can't start without one.
+        settings: z.enum(["none", "stand-in"]).default("none"),
+      })
+      .strict()
+      .optional(),
     framework: z.enum(["auto", "fastapi", "supabase", "django", "none"]).default("auto"),
     actions: z
       .object({
@@ -172,9 +190,13 @@ export const configSchema = z
         har: z.string().min(1).optional(),
         extra: z.array(action).default([]),
         ignore: z.array(action).default([]),
+        // The body to send with an action that isn't about making or editing a record.
+        bodies: z.record(action, jsonBody).default({}),
+        // Actions left out because nothing says what they expect in their body.
+        unsure: z.array(action).default([]),
       })
       .strict()
-      .default({ extra: [], ignore: [] }),
+      .default({ extra: [], ignore: [], bodies: {}, unsure: [] }),
     resources: z.record(z.string().min(1), resource).default({}),
     auth,
     accounts,
@@ -346,14 +368,17 @@ export const configSchema = z
       }
       // A role other than the one signup gives needs set_role, and set_role needs the admin.
       const signedUp = signupRoleOf(cfg);
-      const others = cfg.roles.filter((r) => !cfg.api_keys[r]?.create && (r !== signedUp || acc.role_bodies[r] !== undefined));
-      if (others.length && !acc.set_role) {
+      const others = signupGivesRole(acc.signup_body) ? [] : cfg.roles.filter((r) => !cfg.api_keys[r]?.create && (r !== signedUp || acc.role_bodies[r] !== undefined));
+      if (acc.role_column && !cfg.start) {
+        ctx.addIssue({ code: "custom", path: ["accounts", "role_column"], message: "only works with start: Sentinly never writes in a database that isn't its own throwaway one" });
+      }
+      if (others.length && !acc.set_role && !acc.role_column) {
         ctx.addIssue({ code: "custom", path: ["accounts", "set_role"], message: `needed to give ${others.join(", ")} ${others.length === 1 ? "its" : "their"} role${signedUp ? ` (signup makes ${signedUp})` : "; or set signup_role"}` });
       }
       if (acc.set_role && !acc.set_role_body && others.some((r) => acc.role_bodies[r] === undefined)) {
         ctx.addIssue({ code: "custom", path: ["accounts", "set_role_body"], message: "needed with set_role, like { role: \"{role}\" }" });
       }
-      if (!acc.admin && (others.length || cfg.tenants?.create)) {
+      if (!acc.admin && ((others.length && !acc.role_column) || cfg.tenants?.create)) {
         ctx.addIssue({ code: "custom", path: ["accounts", "admin"], message: `needed to ${others.length ? "give roles" : "make test organisations"}: the test admin's email and password` });
       }
     }
@@ -374,6 +399,12 @@ export const configSchema = z
   });
 
 export type Config = z.infer<typeof configSchema>;
+
+/** Does the signup body itself name the role, with "{role}"? Then every account signs up as what it is. */
+export const signupGivesRole = (body: Record<string, unknown>): boolean => JSON.stringify(body).includes('"{role}"');
+
+/** Does everything a run makes go away by itself: a reset command, or a throwaway copy? */
+export const cleansUp = (cfg: Pick<Config, "reset" | "start">): boolean => Boolean(cfg.reset || cfg.start);
 
 /**
  * The role signup gives every new account: signup_role, or the only role that signs in when

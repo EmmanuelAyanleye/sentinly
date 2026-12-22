@@ -6,7 +6,7 @@ See [the example workflow](../docs/example-workflow.yml).
 
 | Input | Default | What it is |
 |---|---|---|
-| `url` | (required) | Where your workflow started the app, like `http://localhost:8000`. Must be local |
+| `url` | | Where your workflow started the app, like `http://localhost:8000`. Must be local. Leave it out when `sentinly.yml` has `start` (what `npx sentinly` writes): Sentinly starts its own copy |
 | `config` | `sentinly.yml` | The config file, relative to `working-directory` |
 | `working-directory` | `.` | The folder `sentinly.yml` and `sentinly/` are in |
 | `version` | `latest` | The Sentinly version to run from npm |

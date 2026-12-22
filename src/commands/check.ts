@@ -13,6 +13,7 @@ import { contextFromLock, inScope, mergeScoped, type Scope } from "../lock/scope
 import { sentence } from "../report/hints.js";
 import { writeReport } from "../report/write.js";
 import { runMainPass, type RunResult } from "../run/engine.js";
+import { withCopy } from "../copy/run.js";
 import { ensureGitignore } from "../run/store.js";
 import { saveRun } from "../run/store.js";
 
@@ -53,13 +54,17 @@ export interface CheckOutcome {
 /** Run the app and build its entries, saving the raw results. Shared by map, check and replay. */
 export async function runAndBuild(loaded: LoadedConfig, options: RunOptionsBase & { keepAnswers?: boolean; save?: boolean; old?: Lock }) {
   const http = new HttpClient(options.fetchImpl);
-  const result = await runMainPass(loaded, http, {
-    confirm: options.confirm ?? {},
-    ...(options.log ? { log: options.log } : {}),
-    ...(options.scope ? { scope: options.scope } : {}),
-    ...(options.keepAnswers ? { keepAnswers: true } : {}),
-    ...(options.old ? { corsMarked: options.old.entries.filter((e) => e.pass === "main" && e.notes?.includes("cors_any_origin")).map((e) => `${e.action}\n${e.role}\n${e.target}`) } : {}),
-  });
+  // With start in the config, the run gets a throwaway copy of the app, gone when it's done.
+  const result = await withCopy(loaded, options.log ?? (() => {}), () =>
+    runMainPass(loaded, http, {
+      confirm: options.confirm ?? {},
+      ...(options.log ? { log: options.log } : {}),
+      ...(options.scope ? { scope: options.scope } : {}),
+      ...(options.keepAnswers ? { keepAnswers: true } : {}),
+      ...(options.old ? { corsMarked: options.old.entries.filter((e) => e.pass === "main" && e.notes?.includes("cors_any_origin")).map((e) => `${e.action}\n${e.role}\n${e.target}`) } : {}),
+    }),
+  );
+  if (loaded.refused?.length) result.refused = loaded.refused;
   const saved = options.save === false ? "" : saveRun(loaded.dir, result);
   return { result, saved, entries: buildEntries(result.tries, loaded.config, contextFromLock(options.old?.entries, options.scope)) };
 }
