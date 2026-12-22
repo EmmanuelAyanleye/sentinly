@@ -1,0 +1,130 @@
+// What a start command really runs, read from the project's scripts before anything is started.
+// The guard is loaded by Node.js, through NODE_OPTIONS. A script that replaces that setting, or
+// runs something other than Node.js, would run without it, so Sentinly doesn't start it.
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { basename, dirname, join, resolve } from "node:path";
+
+/** Bun or Deno as a command of its own in a line of shell. They don't read NODE_OPTIONS. */
+export const ANOTHER_RUNTIME = /(?:^|[\s;&|("'`/\\])(?:bunx?|deno)(?:\.exe)?(?=$|[\s;&|)"'`])/;
+/** Setting or clearing the option the guard is loaded with. */
+export const SKIPS_GUARD = /NODE_OPTIONS|node[-_]options|\benv\s+(?:-\S*\s+)*-(?:i\b|\s|-ignore-environment)/;
+
+const NODE_TOOLS = /^(node|nodejs|npm|npx|pnpm|pnpx|yarn|yarnpkg|corepack)$/i;
+/** Package managers' own commands that install something, or fetch a package to run it. */
+const INSTALLS = /^(i|install|ci|cit|add|update|up|upgrade|remove|rm|uninstall|link|unlink|rebuild|dedupe|prune|dlx|install-ci-test|import)$/i;
+/** Shell words that change nothing but the shell itself, or only print. */
+const SHELL_WORDS = /^(cd|echo|printf|true|false|:|exit|export|set|sleep|wait|test|\[|clear|if|then|else|fi)$/i;
+/** These change files, so only by a path inside the copy. */
+const FILE_WORDS = /^(mkdir|cp|mv|rm|touch|ln|copy|xcopy|del|rmdir|md|rd)$/i;
+/** Packages that stop whatever listens on a port: the developer's own server, most likely. */
+const STOPS_OTHERS = /^(kill-port|fkill|fkill-cli|kill-my-port|npx-kill-port)$/i;
+const RUNS_COMMANDS = /^(cross-env|cross-env-shell|env|exec|time|nice|dotenv|dotenvx|npx|concurrently|conc|run-p|run-s|npm-run-all|nodemon|start-server-and-test|wait-on|--|-[-\w=]*)$/i;
+
+interface Scripts {
+  dir: string;
+  scripts: Record<string, string>;
+}
+
+const scriptsOf = (dir: string): Record<string, string> => {
+  try {
+    return (JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as { scripts?: Record<string, string> }).scripts ?? {};
+  } catch {
+    return {};
+  }
+};
+
+function packagesUnder(dir: string, depth = 0, out: Scripts[] = []): Scripts[] {
+  if (existsSync(join(dir, "package.json"))) out.push({ dir, scripts: scriptsOf(dir) });
+  if (depth === 4) return out;
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    if (e.isDirectory() && e.name !== "node_modules" && !e.name.startsWith(".")) packagesUnder(join(dir, e.name), depth + 1, out);
+  }
+  return out;
+}
+
+/** A command an installed package brings: JavaScript, so Node.js runs it. */
+function installed(name: string, dir: string): boolean {
+  for (let at = dir; ; at = dirname(at)) {
+    if (["", ".cmd"].some((ext) => existsSync(join(at, "node_modules", ".bin", name + ext)))) return true;
+    if (dirname(at) === at) return false;
+  }
+}
+
+const leavesFolder = (word: string) => /^(\/|~|[A-Za-z]:|\\)|(^|[\\/])\.\.([\\/]|$)|[$%`]/.test(word);
+
+/** Every command in a line of shell, as words. Commands given in quotes (concurrently "a" "b") count too. */
+function commandsIn(text: string): string[][] {
+  const out: string[][] = [];
+  const read = (line: string) => {
+    for (const part of line.split(/&&|\|\||[;&|\n()]+(?![^"']*["'](?:\s|$))/)) {
+      const words = [...part.matchAll(/"((?:[^"\\]|\\.)*)"|'([^']*)'|(\S+)/g)].map((m) => ({ text: m[1] ?? m[2] ?? m[3]!, quoted: m[3] === undefined }));
+      let i = 0;
+      let runner = false;
+      while (i < words.length) {
+        const w = words[i]!;
+        if (/^[A-Za-z_]\w*=/.test(w.text)) i++;
+        else if (RUNS_COMMANDS.test(w.text) && !w.quoted) {
+          runner ||= /^(concurrently|conc|run-p|run-s|npm-run-all|start-server-and-test)$/i.test(w.text);
+          i++;
+        } else break;
+      }
+      if (runner) for (const w of words.slice(i)) w.quoted && /\s/.test(w.text) && !/^(npm|pnpm|yarn):/.test(w.text) && read(w.text);
+      else if (i < words.length) out.push(words.slice(i).map((w) => w.text));
+    }
+  };
+  read(text);
+  return out;
+}
+
+/**
+ * Why a command can't be run in the copy, in words, or undefined when it can. It follows the
+ * scripts the command names, in the folder it runs in and, for a workspace, in the others.
+ */
+export function cantGuard(command: string, folder: string, projectDir: string): string | undefined {
+  const all = packagesUnder(projectDir);
+  const start = resolve(projectDir, folder);
+  const here = all.find((p) => p.dir === start) ?? { dir: start, scripts: scriptsOf(start) };
+  const queue: Array<{ text: string; name?: string; from: Scripts }> = [{ text: command, from: here }];
+  const seen = new Set<string>();
+  while (queue.length) {
+    const { text, name, from } = queue.shift()!;
+    const id = `${from.dir}\n${text}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    const says = name ? `The script "${name}" (${text})` : `The command ${text}`;
+    if (SKIPS_GUARD.test(text)) return `${says} sets Node's options itself, which would leave out the protection Sentinly runs your app under`;
+    if (ANOTHER_RUNTIME.test(text)) return `${says} runs ${/deno/.test(ANOTHER_RUNTIME.exec(text)![0]) ? "Deno" : "Bun"}, and the protection Sentinly runs your app under only works in Node.js`;
+    let moved = false;
+    for (const [first, ...rest] of commandsIn(text)) {
+      const program = basename(first!.replace(/\\/g, "/")).replace(/\.(exe|cmd)$/i, "");
+      if (STOPS_OTHERS.test(program)) return `${says} runs ${program}, which could stop a server of yours that's running`;
+      if (/^(npm|pnpm|pnpx|yarn|yarnpkg)$/i.test(program)) {
+        const word = rest.find((w) => !w.startsWith("-"));
+        // Plain yarn installs too.
+        if (program === "pnpx" || (word ? INSTALLS.test(word) && !(word in from.scripts && !/^(npm|pnpm)$/i.test(program)) : /^yarn/i.test(program))) return `${says} installs packages, and those could end up in your own project`;
+      }
+      if (/^(cd|pushd|chdir)$/i.test(program) && rest.some(leavesFolder)) {
+        // Another folder of the workspace is fine, but from there a file command could reach anything.
+        if (rest.some((w) => !/^\.\.?([\\/]|$)/.test(w) && leavesFolder(w))) return `${says} moves to ${rest.join(" ")}, outside the copy Sentinly makes`;
+        moved = true;
+        continue;
+      }
+      if (NODE_TOOLS.test(program) || SHELL_WORDS.test(program)) continue;
+      if (FILE_WORDS.test(program) && !moved && !rest.some(leavesFolder)) continue;
+      if (!/[\\/]/.test(first!) && installed(program, from.dir)) continue;
+      if (/(^|\/)node_modules\/\.bin\//.test(first!.replace(/\\/g, "/")) || /\.[cm]?[jt]s$/.test(first!)) continue;
+      // Packages that aren't installed yet still say what they are.
+      if (/^(tsx|ts-node|ts-node-dev|tsc|nodemon|next|vite|prisma|drizzle-kit|knex|sequelize|sequelize-cli|typeorm|rimraf|turbo|nx|lerna|wait-on)$/.test(program)) continue;
+      return `${says} runs ${program}, and Sentinly can only watch what Node.js programs do`;
+    }
+    const words = text.split(/[\s"'`;&|()=]+/).filter(Boolean).map((w) => w.replace(/^(npm|pnpm|yarn):/, ""));
+    const elsewhere = /\b(turbo|nx|lerna|wsrun|ultra|workspaces?|cd)\b|--(filter|prefix|cwd|recursive)\b|\s-[wrFC]\b/.test(text);
+    for (const p of elsewhere ? all : [from]) {
+      for (const [n, body] of Object.entries(p.scripts)) {
+        const named = words.some((w) => w === n || (/[*{]/.test(w) && n.startsWith(w.replace(/[*{].*$/, ""))) || (/^(pre|post)/.test(n) && w === n.replace(/^(pre|post)/, "")));
+        if (named) queue.push({ text: body, name: n, from: p });
+      }
+    }
+  }
+  return undefined;
+}

@@ -13,7 +13,7 @@ import { contextFromLock, inScope, mergeScoped, type Scope } from "../lock/scope
 import { sentence } from "../report/hints.js";
 import { writeReport } from "../report/write.js";
 import { runMainPass, type RunResult } from "../run/engine.js";
-import { withCopy } from "../copy/run.js";
+import { copyLimits, withCopy } from "../copy/run.js";
 import { ensureGitignore } from "../run/store.js";
 import { saveRun } from "../run/store.js";
 
@@ -64,7 +64,7 @@ export async function runAndBuild(loaded: LoadedConfig, options: RunOptionsBase 
       ...(options.old ? { corsMarked: options.old.entries.filter((e) => e.pass === "main" && e.notes?.includes("cors_any_origin")).map((e) => `${e.action}\n${e.role}\n${e.target}`) } : {}),
     }),
   );
-  if (loaded.refused?.length) result.refused = loaded.refused;
+  for (const what of ["refused", "blocked", "unwatched"] as const) if (loaded[what]?.length) result[what] = loaded[what];
   const saved = options.save === false ? "" : saveRun(loaded.dir, result);
   return { result, saved, entries: buildEntries(result.tries, loaded.config, contextFromLock(options.old?.entries, options.scope)) };
 }
@@ -118,6 +118,8 @@ export function formatCheck(o: CheckOutcome): string {
     lines.push("", `Still marked wrong (${o.open.length}):`);
     for (const e of o.open) lines.push(`  ✗ ${e.id}  ${sentence(e)}`);
   }
+  const limits = copyLimits(o.result);
+  if (limits.length) lines.push("", ...limits);
   if (o.changes.length) lines.push("", "Approve what's right with: sentinly approve <ids> (or --all). Replay one with: sentinly replay <id>");
   lines.push(`Report: ${o.report}`);
   return lines.join("\n");

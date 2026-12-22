@@ -23,7 +23,13 @@ That's all, for a Node.js API whose database is a file, like SQLite. It's tested
 3. It asks you only what it can't know, like whether a page is meant to be public. Enter is always the careful answer.
 4. It tries everything as everyone, opens the report, and deletes the copy.
 
-**Your own app isn't touched.** Not its database, its files, its running server or its `.env`. Your app's code can't connect to anything but itself while it's a copy, so no email is sent and no payment is made. The only things added to your project are `sentinly.yml` and the `sentinly/` folder.
+**Your own app isn't touched.** Not its database, its files, its running server or its `.env`. While it's a copy, your app's code can't connect to anything but itself, so no email is sent and no payment is made, and it can't change a file outside the copy and the temp folder. The only things added to your project are `sentinly.yml` and the `sentinly/` folder.
+
+Sentinly can promise that only for code it can watch, which is what runs in Node.js. So:
+
+- **It won't start** a script that runs Bun, Deno, Docker, a shell script or any other program, one that sets `NODE_OPTIONS`, or one that installs packages. It also won't load a database package it can't check, or start a Prisma app when it isn't sure where the database is. It says why, and you can set those up in steps (below).
+- **It tells you at the end** when your app's own code started another program or loaded native code Sentinly doesn't know. It can't say what those did.
+- **Reading isn't blocked.** If your app reads a file by its full path, the copy reads that same file.
 
 Run the same command again any time. From the second time on, it shows only what changed.
 

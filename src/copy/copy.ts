@@ -1,15 +1,21 @@
 // A throwaway copy of the developer's app: their files copied to a temp folder, started on a
 // free port with a new, empty database, and deleted afterwards. Their own folder, database and
 // running server are never touched: see guard.ts for what the copy can't do.
-import { spawn, spawnSync, type ChildProcess } from "node:child_process";
-import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readSync, closeSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { execFile, spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, readlinkSync, readSync, closeSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { redact } from "../secrets.js";
-import { GUARD } from "./guard.js";
+import { guardSource } from "./guard.js";
+import { PrismaError, readyPrisma } from "./prisma.js";
+import { cantGuard } from "./scripts.js";
 
 export class CopyError extends Error {}
+/** The copy couldn't be kept away from the developer's things, so nothing was started. */
+export class NotStartedError extends CopyError {}
+/** Something ran without the guard, and was stopped. Trying another way would only run it again. */
+export class UnguardedError extends CopyError {}
 
 const PREFIX = "sentinly-copy-";
 /** Never copied, whatever git says: installed packages are linked, the rest isn't the app's code. */
@@ -50,7 +56,7 @@ export function copyProject(from: string, to: string): void {
       const path = join(src, name);
       const target = join(dst, name);
       if (name === "node_modules") {
-        linkPackages(path, target, root, to);
+        linkPackages(path, target, [[root, to]]);
         continue;
       }
       if (NEVER.has(name) || (ENV_FILE.test(name) && !EXAMPLE_ENV.test(name)) || DATABASE_FILE.test(name)) continue;
@@ -89,15 +95,43 @@ function wrapPackage(name: string, real: string, target: string): void {
   writeFileSync(join(target, "index.js"), `const guard = globalThis.__sentinlyGuard;\nif (!guard) throw new Error("Sentinly's guard isn't loaded, so this copy can't open a database");\nmodule.exports = guard.sqlite(require(${JSON.stringify(real)}));\n`);
 }
 
-/** node_modules in the copy: a link per package. A workspace package links to the copy's own source. */
-function linkPackages(from: string, to: string, root: string, copyRoot: string): void {
+/** Folders of the developer's, and where each one is in the copy. The project itself is first. */
+type Places = Array<[from: string, to: string]>;
+
+/** Where a file of the developer's would be in the copy. */
+function inCopy(real: string, places: Places): string | undefined {
+  const at = places.find(([from]) => real.startsWith(from + sep));
+  return at && join(at[1], relative(at[0], real));
+}
+
+/** An installed package as files of the copy's own, for one that something is generated into. */
+function copyPackage(from: string, to: string, places: Places): void {
   mkdirSync(to, { recursive: true });
+  for (const name of readdirSync(from)) {
+    const path = join(from, name);
+    const target = join(to, name);
+    if (name === "node_modules") linkPackages(path, target, places);
+    else if (statSync(path, { throwIfNoEntry: false })?.isDirectory()) copyPackage(path, target, places);
+    else if (existsSync(path)) copyFileSync(path, target, constants.COPYFILE_FICLONE);
+  }
+}
+
+/** Prisma generates its client into node_modules, so what it writes to and reads from is copied, not linked. */
+const generatedInto = (name: string, path: string) => name === ".prisma" || name === "@prisma/client" || existsSync(join(path, "schema.prisma"));
+
+/** pnpm and Bun keep packages one level down, and link to them from node_modules. */
+const STORES = new Set([".pnpm", ".bun"]);
+
+/** node_modules in the copy: a link per package. A workspace package links to the copy's own source. */
+function linkPackages(from: string, to: string, places: Places): void {
+  mkdirSync(to, { recursive: true });
+  const [root, copyRoot] = places[0]!;
   for (const name of readdirSync(from)) {
     if (name === ".cache" || name === ".vite") continue;
     const path = join(from, name);
     const target = join(to, name);
     if (name.startsWith("@") && lstatSync(path).isDirectory()) {
-      linkPackages(path, target, root, copyRoot);
+      linkPackages(path, target, places);
       continue;
     }
     let real: string;
@@ -106,13 +140,61 @@ function linkPackages(from: string, to: string, root: string, copyRoot: string):
     } catch {
       continue;
     }
+    // Package managers write these. The copy has its own.
+    if (name === ".bin") {
+      linkCommands(path, target, places);
+      continue;
+    }
+    if (statSync(real).isFile()) {
+      copyFileSync(real, target, constants.COPYFILE_FICLONE);
+      continue;
+    }
     const full = basename(from).startsWith("@") ? `${basename(from)}/${name}` : name;
     if (OPENS_FILES.has(full)) {
       wrapPackage(full, real, target);
       continue;
     }
+    if (STORES.has(name)) {
+      linkStore(path, target, places);
+      continue;
+    }
+    if (generatedInto(full, path)) {
+      // Linked from a store: the store's own copy is in the copy too.
+      const own = lstatSync(path).isSymbolicLink() ? inCopy(real, places) : undefined;
+      if (own) symlinkSync(own, target, "junction");
+      else copyPackage(path, target, places);
+      continue;
+    }
     const own = real.startsWith(root + sep) && !relative(root, real).split(sep).includes("node_modules");
-    symlinkSync(own ? join(copyRoot, relative(root, real)) : real, target, statSync(real).isDirectory() ? "junction" : "file");
+    symlinkSync(own ? join(copyRoot, relative(root, real)) : real, target, "junction");
+  }
+}
+
+/** node_modules/.bin: links to each command's file, or small scripts that find it from where they are. */
+function linkCommands(from: string, to: string, places: Places): void {
+  mkdirSync(to, { recursive: true });
+  const [root, copyRoot] = places[0]!;
+  for (const name of readdirSync(from)) {
+    const path = join(from, name);
+    try {
+      const real = realpathSync(path);
+      if (!lstatSync(path).isSymbolicLink()) copyFileSync(path, join(to, name));
+      else symlinkSync(real.startsWith(root + sep) && !relative(root, real).split(sep).includes("node_modules") ? join(copyRoot, relative(root, real)) : real, join(to, name), "file");
+    } catch {
+      // A command whose package is gone.
+    }
+  }
+}
+
+function linkStore(from: string, to: string, places: Places): void {
+  mkdirSync(to, { recursive: true });
+  for (const name of readdirSync(from)) {
+    const path = join(from, name);
+    const packages = join(path, "node_modules");
+    const client = join(packages, "@prisma", "client");
+    const own = existsSync(join(packages, ".prisma")) || (existsSync(client) && !lstatSync(client).isSymbolicLink());
+    if (own && name !== "node_modules") linkPackages(packages, join(to, name, "node_modules"), places);
+    else symlinkSync(realpathSync(path), join(to, name), statSync(path).isDirectory() ? "junction" : "file");
   }
 }
 
@@ -156,8 +238,14 @@ export interface Copy {
   origin: string;
   /** The project's folder in the copy. */
   dir: string;
-  /** What the guard stopped, like "smtp.example.com:587". */
+  /** Services the guard kept it from, like "smtp.example.com:587". */
   refused: () => string[];
+  /** Files and programs the guard kept it from, like "/data/users.json". */
+  blocked: () => string[];
+  /** What ran that the guard can't see inside, like a program that isn't Node.js. */
+  unwatched: () => string[];
+  /** Why the copy was stopped in the middle, when something ran without the guard. */
+  problem: () => string | undefined;
   /** The app's own output so far. */
   output: () => string;
   /** SQLite files the app has made in the copy. */
@@ -212,6 +300,10 @@ export interface CopyFiles {
   temp: string;
   /** The project's folder inside it. */
   dir: string;
+  /** The copied workspace's folder: the same one, or a parent of it. */
+  root: string;
+  /** The developer's own folders, which nothing in the copy may write to. */
+  keep: string[];
   remove: () => void;
 }
 
@@ -229,28 +321,35 @@ export function makeCopy(projectDir: string): CopyFiles {
     const root = copyRootOf(projectDir);
     const to = join(temp, "app", basename(root) || "project");
     copyProject(root, to);
+    const keep = [realpathSync(root)];
     // Packages installed further up (a repository's root) are found where Node looks for them.
     for (let up = dirname(root); ; up = dirname(up)) {
       const packages = join(up, "node_modules");
       if (existsSync(packages)) {
-        linkPackages(packages, join(temp, "app", "node_modules"), realpathSync(root), to);
+        linkPackages(packages, join(temp, "app", "node_modules"), [[realpathSync(root), to], [realpathSync(up), join(temp, "app")]]);
+        keep.push(realpathSync(packages));
         break;
       }
       if (dirname(up) === up || existsSync(join(up, ".git"))) break;
     }
-    return { temp, dir: join(to, relative(root, resolve(projectDir))), remove };
+    return { temp, dir: join(to, relative(root, resolve(projectDir))), root: to, keep, remove };
   } catch (err) {
     remove();
     throw new CopyError(`Couldn't copy the project: ${(err as Error).message}`);
   }
 }
 
+/** What the copy has run so far that the guard can't see inside, whether or not the app came up. */
+export const unwatchedIn = (files: CopyFiles): string[] => lines(join(files.temp, "control", "unwatched"));
+
 /** The environment for anything run in the copy: guarded, and with none of the developer's settings. */
 export function copyEnv(files: CopyFiles, port: number, extra: Record<string, string>, owner = process.pid): NodeJS.ProcessEnv {
   const control = join(files.temp, "control");
   mkdirSync(join(control, "ports"), { recursive: true });
+  mkdirSync(join(control, "guarded"), { recursive: true });
   const guard = join(files.temp, "guard.cjs");
-  writeFileSync(guard, GUARD);
+  writeFileSync(guard, guardSource({ control, root: files.temp, port, owner, keep: files.keep }));
+  const options = `--require ${JSON.stringify(guard.split(sep).join("/"))}`;
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) if (PASSED_ON.test(k)) env[k] = v;
   return {
@@ -262,11 +361,15 @@ export function copyEnv(files: CopyFiles, port: number, extra: Record<string, st
     NEXT_TELEMETRY_DISABLED: "1",
     npm_config_update_notifier: "false",
     npm_config_fund: "false",
-    NODE_OPTIONS: `--require ${JSON.stringify(guard.split(sep).join("/"))}`,
-    SENTINLY_COPY_CONTROL: control,
-    SENTINLY_COPY_ROOT: files.temp,
-    SENTINLY_COPY_PORT: String(port),
-    SENTINLY_COPY_OWNER: String(owner),
+    CHECKPOINT_DISABLE: "1",
+    PRISMA_HIDE_UPDATE_MESSAGE: "1",
+    PRISMA_GENERATE_SKIP_AUTOINSTALL: "1",
+    NODE_OPTIONS: options,
+    // npm and pnpm can set it for scripts, from an .npmrc. This wins over that.
+    npm_config_node_options: options,
+    // pnpm would install the packages again before a script, seeing that they're links.
+    npm_config_verify_deps_before_run: "false",
+    pnpm_config_verify_deps_before_run: "false",
   };
 }
 
@@ -283,17 +386,152 @@ function killGroup(child: ChildProcess, signal: NodeJS.Signals): void {
 
 const lines = (path: string): string[] => (existsSync(path) ? [...new Set(readFileSync(path, "utf8").split("\n").filter(Boolean))].sort() : []);
 
+interface Running {
+  pid: number;
+  parent: number;
+  group: number;
+  name: string;
+}
+
+/** What runs on this machine now, by the program's own name rather than what it calls itself. */
+async function running(): Promise<Running[]> {
+  if (process.platform === "linux") {
+    const out: Running[] = [];
+    for (const pid of readdirSync("/proc").filter((n) => /^\d+$/.test(n))) {
+      try {
+        const stat = readFileSync(`/proc/${pid}/stat`, "utf8");
+        const [, parent, group] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+        out.push({ pid: Number(pid), parent: Number(parent), group: Number(group), name: basename(readlinkSync(`/proc/${pid}/exe`)) });
+      } catch {
+        // Gone already, or somebody else's.
+      }
+    }
+    return out;
+  }
+  const [command, args] =
+    process.platform === "win32"
+      ? ["powershell", ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId) $($_.ParentProcessId) 0 $($_.Name)\" }"]]
+      : ["ps", ["-axo", "pid=,ppid=,pgid=,ucomm="]];
+  const text = await new Promise<string>((ok) => execFile(command as string, args as string[], { maxBuffer: 16 * 1024 * 1024, windowsHide: true }, (_err, out) => ok(out ?? "")));
+  return [...text.matchAll(/^\s*(\d+)\s+(\d+)\s+(\d+)\s+(.+?)\s*$/gm)].map((m) => ({ pid: Number(m[1]), parent: Number(m[2]), group: Number(m[3]), name: m[4]! }));
+}
+
+/** A process's whole command line. */
+async function commandLine(pid: number): Promise<string> {
+  if (process.platform === "linux") {
+    try {
+      return readFileSync(`/proc/${pid}/cmdline`, "utf8").replace(/\0/g, " ");
+    } catch {
+      return "";
+    }
+  }
+  const [command, args] = process.platform === "win32" ? ["powershell", ["-NoProfile", "-Command", `(Get-CimInstance Win32_Process -Filter "ProcessId=${pid}").CommandLine`]] : ["ps", ["-o", "args=", "-p", String(pid)]];
+  return await new Promise<string>((ok) => execFile(command as string, args as string[], { windowsHide: true }, (_err, out) => ok(out ?? "")));
+}
+
+/** node --watch, --run and --test only start other processes, which are looked at themselves. They run no code of the app's, and load no guard. */
+export function onlyStartsOthers(line: string): boolean {
+  const words = line.trim().replace(/^("[^"]*"|\S+)\s*/, "").split(/\s+/);
+  for (let i = 0; i < words.length && words[i]!.startsWith("-"); i++) {
+    if (/^--(watch|watch-path|run|test)(=|$)/.test(words[i]!)) return true;
+    if (/^(-r|--require|--import|--loader|--experimental-loader|--env-file|--env-file-if-exists|-C|--conditions|--inspect-port)$/.test(words[i]!)) i++;
+  }
+  return false;
+}
+
+/** How long Node.js gets to load the guard. It's the first thing it does, but a busy machine is slow. */
+const GRACE_MS = 1500;
+
+/** Look for a process of the copy's that runs JavaScript without the guard. `found` is called once, at most. */
+function watchFor(top: number, control: string, found: (what: string) => void): () => void {
+  const since = new Map<number, number>();
+  const fine = new Set<number>();
+  let over = false;
+  const look = async () => {
+    const all = await running();
+    if (over) return;
+    const ours = new Set([top]);
+    for (let size = 0; size !== ours.size; ) {
+      size = ours.size;
+      for (const p of all) if (ours.has(p.parent) || (process.platform !== "win32" && p.group === top)) ours.add(p.pid);
+    }
+    for (const p of all) {
+      if (!ours.has(p.pid) || fine.has(p.pid) || existsSync(join(control, "guarded", String(p.pid)))) continue;
+      const other = /^(bun|deno)(\.exe)?$/i.test(p.name);
+      if (!other && !/^node(js)?[\d.]*(\.exe)?$/i.test(p.name)) continue;
+      if (!since.has(p.pid)) since.set(p.pid, Date.now());
+      if (!other && Date.now() - since.get(p.pid)! < GRACE_MS) continue;
+      if (!other && onlyStartsOthers(await commandLine(p.pid))) {
+        fine.add(p.pid);
+        continue;
+      }
+      if (over || existsSync(join(control, "guarded", String(p.pid)))) continue;
+      // It may have ended in the meantime, having done whatever it did.
+      over = true;
+      return found(p.name.replace(/\.exe$/i, ""));
+    }
+  };
+  void (async () => {
+    while (!over) {
+      await look();
+      // Looking is slow on Windows, so less often there.
+      await new Promise((r) => setTimeout(r, process.platform === "win32" ? 1000 : 250).unref());
+    }
+  })();
+  return () => {
+    over = true;
+  };
+}
+
+const unguarded = (what: string) => `Part of your app (${what}) ran without the protection Sentinly runs it under, so Sentinly stopped the copy. For a moment it could have reached your own files and services, so have a look at them. Sentinly can't run this app by itself`;
+
+/** Run a command in the copy to its end. */
+async function runToEnd(command: string, cwd: string, env: NodeJS.ProcessEnv, control: string, timeoutMs: number): Promise<{ ok: boolean; output: string }> {
+  const child = spawn(command, { cwd, env, shell: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+  const now = () => killGroup(child, "SIGKILL");
+  stopWithUs(now);
+  let output = "";
+  let bad: string | undefined;
+  const keep = (c: Buffer) => (output = (output + c.toString()).slice(-20_000));
+  child.stdout!.on("data", keep);
+  child.stderr!.on("data", keep);
+  const stopWatching = child.pid === undefined ? () => {} : watchFor(child.pid, control, (what) => ((bad = what), now()));
+  const timer = setTimeout(now, timeoutMs);
+  const code = await new Promise<number | null>((ok) => child.on("error", () => ok(-1)).on("close", ok));
+  clearTimeout(timer);
+  stopWatching();
+  alive.delete(now);
+  if (bad) throw new UnguardedError(unguarded(bad));
+  return { ok: code === 0, output };
+}
+
+/** Everything that has to be certain before the app is started, on the developer's folder or on the copy. */
+export function checkStart(projectDir: string, start: Pick<StartSettings, "command" | "folder" | "prepare">): void {
+  for (const command of [start.command, start.prepare]) {
+    const why = command && cantGuard(command, start.folder, projectDir);
+    if (why) throw new NotStartedError(why);
+  }
+}
+
 /** Start the app in the copy and wait until it answers. */
 export async function startCopy(files: CopyFiles, start: StartSettings, options: { timeoutMs?: number; owner?: number } = {}): Promise<Copy> {
+  checkStart(files.dir, start);
   const port = await freePort();
-  const env = copyEnv(files, port, start.env, options.owner);
-  const control = env.SENTINLY_COPY_CONTROL!;
   const cwd = resolve(files.dir, start.folder);
+  let prisma: Record<string, string> | undefined;
+  try {
+    prisma = readyPrisma({ temp: files.temp, root: files.root, api: cwd }, start.env, (extra) => copyEnv(files, port, extra, options.owner));
+  } catch (err) {
+    if (err instanceof PrismaError) throw new NotStartedError(err.message);
+    throw err;
+  }
+  const env = copyEnv(files, port, { ...prisma, ...start.env }, options.owner);
+  const control = join(files.temp, "control");
   const before = new Set(databasesIn(files.temp));
   if (start.prepare) {
-    const made = spawnSync(start.prepare, { cwd, env, shell: true, encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" });
-    if (made.status !== 0) {
-      const tail = redact(`${made.stdout ?? ""}${made.stderr ?? ""}`.trim().split("\n").slice(-6).join("\n"));
+    const made = await runToEnd(start.prepare, cwd, env, control, 60_000);
+    if (!made.ok) {
+      const tail = redact(made.output.trim().split("\n").slice(-6).join("\n"));
       throw new CopyError(`${start.prepare}, which makes the database's tables, didn't work${tail ? `:\n${tail}` : ""}`);
     }
     // Nothing it listened on for a moment counts as the app.
@@ -309,8 +547,11 @@ export async function startCopy(files: CopyFiles, start: StartSettings, options:
   child.on("exit", (code) => (exited = code ?? -1));
   const now = () => killGroup(child, "SIGKILL");
   stopWithUs(now);
+  let bad: string | undefined;
+  const stopWatching = child.pid === undefined ? () => {} : watchFor(child.pid, control, (what) => ((bad = unguarded(what)), now()));
   const stop = async () => {
     alive.delete(now);
+    stopWatching();
     killGroup(child, "SIGTERM");
     for (let i = 0; i < 30 && exited === undefined; i++) await new Promise((r) => setTimeout(r, 100));
     killGroup(child, "SIGKILL");
@@ -326,8 +567,9 @@ export async function startCopy(files: CopyFiles, start: StartSettings, options:
       );
       if (up) break;
     }
-    if (exited !== undefined || Date.now() > until) {
+    if (bad || exited !== undefined || Date.now() > until) {
       await stop();
+      if (bad) throw new UnguardedError(bad);
       const tail = redact(output.trim().split("\n").filter((l) => !/^> |^$/.test(l)).slice(-8).join("\n"));
       throw new CopyError(`${start.command} ${exited !== undefined ? "stopped before the app was up" : "didn't bring the app up in time"}${tail ? `:\n${tail}` : ""}`);
     }
@@ -337,6 +579,9 @@ export async function startCopy(files: CopyFiles, start: StartSettings, options:
     origin,
     dir: files.dir,
     refused: () => lines(join(control, "refused")),
+    blocked: () => lines(join(control, "blocked")),
+    unwatched: () => lines(join(control, "unwatched")),
+    problem: () => bad,
     output: () => output,
     databases: () => databasesIn(files.temp).filter((d) => !before.has(d)),
     stop,

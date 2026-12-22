@@ -25,6 +25,9 @@ export interface LoadedConfig {
   copy?: { dir: string; databases: () => string[] };
   /** Services that copy tried to reach and was kept from, once it's gone. */
   refused?: string[];
+  /** Files and programs it was kept from, and what it ran that Sentinly can't see inside. */
+  blocked?: string[];
+  unwatched?: string[];
   /** app.url as the file has it, when --url (SENTINLY_URL) or a throwaway copy replaced it for this run. */
   urlInFile?: string;
 }

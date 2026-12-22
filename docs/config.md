@@ -59,8 +59,10 @@ start:
 
 With it, `map`, `check`, `replay` and `doctor` each copy the project's code to a temporary folder, start it on a free port with an empty database, and delete it afterwards. Nothing needs resetting.
 
-- **Not copied:** `.env` files, database files, `.git`, and what git ignores apart from built code. Installed packages are linked.
-- **The copy can't connect to anything but itself,** listens only on this machine, and gets none of your environment and an empty home folder. This is enforced inside every Node.js process it runs. A program in another language that your app starts isn't covered.
+- **Not copied:** `.env` files, database files, `.git`, and what git ignores apart from built code. Installed packages are linked, and can't be written to. Prisma's generated client is the exception: the copy gets its own.
+- **The copy can't connect to anything but itself,** listens only on this machine, and gets none of your environment and an empty home folder. It can't change files outside itself and the temp folder, and a SQLite file anywhere else opens as a new, empty one. This is enforced inside every Node.js process and worker it runs, and a process that runs without it is stopped.
+- **Not started at all:** a `command` or `prepare` that runs something other than Node.js (Bun, Deno, Docker, a shell script), sets `NODE_OPTIONS`, installs packages, or stops whatever is on a port. The same goes for a Prisma app whose database isn't surely in the copy, and packages like DuckDB, LMDB or `pg-native`, which open files or connections in native code.
+- **Not covered, and named at the end of the run and in the report:** a program that isn't Node.js, started by your app's own code, and native packages Sentinly doesn't know. Reading files outside the copy isn't blocked either.
 - **`prepare`** runs first, for an app whose tables are made by a step of its own, like `npm run db:migrate`.
 - **`settings: stand-in`** gives the copy a `.env` made from yours, for an app that can't start without one: random values for secrets, and nothing that points at another machine.
 - **`app.url`** is only the address the lock file and the report show.

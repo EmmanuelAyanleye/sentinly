@@ -61,6 +61,10 @@ export interface RunResult {
   partly?: Array<{ action: string; reason: string }>;
   /** Other services the throwaway copy tried to reach, and was kept from. */
   refused?: string[];
+  /** Files and programs outside itself that the copy tried to use, and was kept from. */
+  blocked?: string[];
+  /** What the copy ran that Sentinly can't see inside. */
+  unwatched?: string[];
   /** Things Sentinly made and couldn't remove. */
   leftovers: string[];
   reset: { before: boolean; after: boolean };

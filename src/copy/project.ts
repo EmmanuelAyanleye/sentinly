@@ -4,6 +4,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { detect, sourceFiles, type Detected } from "../commands/init.js";
+import { schemasIn } from "./prisma.js";
 
 export interface ApiProject {
   /** The API's folder, from the project's ("." when it's the project itself). */
@@ -64,17 +65,12 @@ function serverDatabaseOf(dir: string, pkg: Package): string | undefined {
   const deps = Object.keys(pkg.dependencies ?? {});
   for (const [name, what] of SERVER_DATABASES) if (deps.some((d) => name.test(d))) return what;
   // Prisma says which in its schema.
-  if (deps.includes("@prisma/client")) {
-    for (const file of [join(dir, "prisma", "schema.prisma"), join(dir, "schema.prisma")]) {
-      const provider = existsSync(file) ? /datasource\s+\w+\s*\{[^}]*provider\s*=\s*"(\w+)"/.exec(readFileSync(file, "utf8"))?.[1] : undefined;
-      if (provider && provider !== "sqlite") return { postgresql: "Postgres", postgres: "Postgres", cockroachdb: "CockroachDB", mysql: "MySQL", mongodb: "MongoDB", sqlserver: "SQL Server" }[provider] ?? provider;
-    }
-  }
+  if (deps.includes("@prisma/client")) return schemasIn(dir).find((schema) => schema.server)?.server;
   return undefined;
 }
 
-const runnerOf = (dir: string): string =>
-  existsSync(join(dir, "pnpm-lock.yaml")) ? "pnpm" : existsSync(join(dir, "yarn.lock")) ? "yarn" : existsSync(join(dir, "bun.lockb")) || existsSync(join(dir, "bun.lock")) ? "bun" : "npm";
+/** Never bun: it doesn't load the guard. npm runs the same scripts, and one that needs Bun is refused (scripts.ts). */
+const runnerOf = (dir: string): string => (existsSync(join(dir, "pnpm-lock.yaml")) ? "pnpm" : existsSync(join(dir, "yarn.lock")) ? "yarn" : "npm");
 
 /** The scripts that could start it. One that needs a build first goes last. */
 function commandsOf(dir: string, pkg: Package): string[] {

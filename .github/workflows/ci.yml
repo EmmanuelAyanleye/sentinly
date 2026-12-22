@@ -154,6 +154,8 @@ jobs:
       - run: npm ci
         working-directory: demos/express
       - run: node e2e/one-command-checks.mjs
+      # The real Prisma, better-sqlite3, drizzle and libsql: the developer's files stay the same.
+      - run: node e2e/real-packages-checks.mjs
 
   # The PRD's acceptance list: every demo, plus one real open-source app (e2e/realapp).
   demo-sentinly:

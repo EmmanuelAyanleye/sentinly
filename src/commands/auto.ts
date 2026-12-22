@@ -9,9 +9,10 @@ import { findBlanks } from "../config/blanks.js";
 import { ensureGitignore, STATE_DIR } from "../config/confirm.js";
 import { DEFAULT_CONFIG, loadConfig } from "../config/load.js";
 import { routeBodies } from "../copy/bodies.js";
-import { CopyError, makeCopy, startCopy } from "../copy/copy.js";
+import { checkStart, CopyError, makeCopy, NotStartedError, startCopy, UnguardedError, unwatchedIn } from "../copy/copy.js";
 import { configFrom, explore, ExploreError, type Found } from "../copy/explore.js";
 import { findApi, type ApiProject } from "../copy/project.js";
+import { copyLimits } from "../copy/run.js";
 import { writeSettings } from "../copy/settings.js";
 import type { LockEntry } from "../lock/entries.js";
 import { lockPath } from "../lock/file.js";
@@ -70,12 +71,31 @@ function projectOf(dir: string): ApiProject {
   throw new AutoError(`Sentinly couldn't find an API here: a Node.js server with routes like app.get("/things"). Run it in the project's folder. ${GUIDED}`);
 }
 
+/** The commands Sentinly may try: the ones it can run with its protection on. Decided before anything is started. */
+function startsOf(dir: string, project: ApiProject, options: AutoOptions): string[] {
+  const all = options.start ? [options.start] : project.commands;
+  if (!all.length) throw new AutoError('Sentinly couldn\'t tell how your app starts. Say how, like: sentinly --start "node server.js"');
+  if (options.folder) project.folder = options.folder;
+  let why: string | undefined;
+  const commands = all.filter((command) => {
+    try {
+      checkStart(dir, { command, folder: project.folder, prepare: project.prepare });
+      return true;
+    } catch (err) {
+      if (!(err instanceof NotStartedError)) throw err;
+      why ??= err.message;
+      return false;
+    }
+  });
+  if (!commands.length) throw new AutoError(`${why}.\nNothing was started or changed. If your app can start with plain Node.js, say how: sentinly --start "node server.js". ${GUIDED}`);
+  return commands;
+}
+
 /** Start a copy and work the app out on it. A second go, with stand-in settings, when the app needs a .env. */
 async function workOutApp(dir: string, project: ApiProject, options: AutoOptions, log: (l: string) => void, detail: (l: string) => void) {
-  const commands = options.start ? [options.start] : project.commands;
-  if (!commands.length) throw new AutoError('Sentinly couldn\'t tell how your app starts. Say how, like: sentinly --start "node server.js"');
-  if (options.folder) project.folder = options.folder;
+  const commands = startsOf(dir, project, options);
   const problems: string[] = [];
+  const unwatched = new Set<string>();
   for (const standIn of [false, true]) {
     for (const command of commands) {
       const files = makeCopy(dir);
@@ -87,22 +107,28 @@ async function workOutApp(dir: string, project: ApiProject, options: AutoOptions
         try {
           if (!standIn || problems.length) log("Your app's copy is running. Working out how it signs people up and in");
           const found = await explore(copy, project, bodies, detail);
+          if (copy.problem()) throw new UnguardedError(copy.problem());
           return { found, command, standIn };
+        } catch (err) {
+          throw copy.problem() ? new UnguardedError(copy.problem()) : err;
         } finally {
           await copy.stop();
         }
       } catch (err) {
+        if (err instanceof NotStartedError) throw new AutoError(`${err.message}.\nNothing was started or changed. ${GUIDED}`);
+        if (err instanceof UnguardedError) throw new AutoError(`${err.message}. ${GUIDED}`);
         if (!(err instanceof CopyError || err instanceof ExploreError)) throw err;
         problems.push(err.message);
         detail(err.message);
       } finally {
+        for (const name of unwatchedIn(files)) unwatched.add(name);
         files.remove();
       }
     }
   }
   const [first, ...rest] = [...new Set(problems)];
   const exploring = rest.at(-1) ?? first!;
-  throw new AutoError(`Sentinly couldn't work your app out by itself: ${exploring}\nNothing of yours was changed. ${options.start ? "" : 'If it starts another way, say how: sentinly --start "<command>". '}${GUIDED}`);
+  throw new AutoError(`Sentinly couldn't work your app out by itself: ${exploring}\n${unwatched.size ? copyLimits({ unwatched: [...unwatched] })[0] : "Nothing of yours was changed."} ${options.start ? "" : 'If it starts another way, say how: sentinly --start "<command>". '}${GUIDED}`);
 }
 
 /** The two things only the developer can know. Enter gives the careful answer. */
@@ -173,6 +199,7 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
   if (project.serverDatabase) {
     throw new AutoError(`Your app keeps its data in ${project.serverDatabase}. The one-command way needs a database it can throw away, and so far it can only do that for apps whose database is a file. Nothing was started or changed. ${GUIDED}`);
   }
+  startsOf(dir, project, options);
   log(`Found your API${project.folder === "." ? "" : ` in ${project.folder}/`}: ${project.detected.routes.length} routes`);
   log("Starting a throwaway copy of it, on an empty database. Your own app and data aren't used");
   const { found, command, standIn } = await workOutApp(dir, project, options, log, detail);
@@ -209,8 +236,8 @@ export function formatAuto(o: AutoOutcome): string {
     if (byAction.size > 10) lines.push(`  … and ${byAction.size - 10} more, in the report`);
   } else lines.push("Nothing looks risky.");
   if (yellow.length) lines.push(`${many(yellow.length, "result")} worth a look, in the report.`);
-  if (result.refused?.length) lines.push(`Your app tried to reach ${result.refused.join(", ")}. The copy isn't allowed to, so whatever needs ${result.refused.length === 1 ? "it" : "them"} wasn't really tested.`);
+  lines.push(...copyLimits(result));
   if (result.skipped.length) lines.push(`${many(result.skipped.length, "action")} not tried. The report says why.`);
-  lines.push("", `Report: ${o.report}`, "The copy is deleted, and your app and data weren't touched. Run sentinly again any time to see what changed.");
+  lines.push("", `Report: ${o.report}`, `The copy is deleted, and ${result.unwatched?.length ? "nothing Sentinly could watch touched your app and data" : "your app and data weren't touched"}. Run sentinly again any time to see what changed.`);
   return lines.join("\n");
 }
