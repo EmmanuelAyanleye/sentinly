@@ -8,13 +8,64 @@ Sentinly signs in to your app as every kind of user, tries every action, and wri
 
 The most common serious bug in web apps is broken access control: one user reading or changing another user's data, or a normal user doing something only an admin should. It's number 1 in the [OWASP Top 10](https://top10.owasp.org/2025/A01_2025-Broken_Access_Control/index.html). Checking it by hand means trying every role against every action, on your own records and on someone else's, and doing it again after every change. Sentinly does that for you.
 
-## Install
+## Try it
 
-With Node 20 or later:
+In your project's folder, with Node 20 or later:
 
 ```bash
-npx sentinly init           # or: npm install --save-dev sentinly
+npx sentinly
 ```
+
+That's all, for a Node.js API whose database is a file, like SQLite. It's tested with Express; other servers with `app.get("/path", …)` style routes may work too. There's nothing to set up:
+
+1. It starts **its own copy** of your app, on a new and empty database.
+2. It works out how people sign up and in, which kinds of user there are, and what each form sends.
+3. It asks you only what it can't know, like whether a page is meant to be public. Enter is always the careful answer.
+4. It tries everything as everyone, opens the report, and deletes the copy.
+
+**Your own app isn't touched.** Not its database, its files, its running server or its `.env`. While it's a copy, your app's code can't connect to anything but itself, so no email is sent and no payment is made, and it can't change a file outside the copy and the temp folder. The only things added to your project are `sentinly.yml` and the `sentinly/` folder.
+
+Sentinly can promise that only for code it can watch, which is what runs in Node.js. So:
+
+- **It won't start** a script that runs Bun, Deno, Docker, a shell script or any other program, one that sets `NODE_OPTIONS`, one that installs packages, or one that leads out of the copy by a full path. It also won't load a database package it can't check, or start a Prisma app when it isn't sure where the database is. It says why, and you can set those up in steps (below).
+- **If your app can't start without its `.env`**, the copy gets one made from yours. It keeps the names, and only values that are clearly harmless, like `true`, a port or `http://localhost:3000`. Every other value is replaced with a random one, and addresses of databases, caches and queues are left out.
+- **It tells you at the end** when your app's own code started another program or loaded native code Sentinly doesn't know. It can't say what those did. Every command your code gives a shell is read first, through pipes, `;`, `&&` and nested shells. One that would change a file outside the copy fails, like `echo x > /your/file` or `cp a /your/file`. A git command that does more than read, like `git commit`, runs and is named.
+- **Reading isn't blocked.** If your app reads a file by its full path, the copy reads that same file.
+
+Run the same command again any time. From the second time on, it shows only what changed. A route you've added since is tried too, or named when Sentinly can't tell how to try it.
+
+With `--yes` or `--json` nobody is asked, so Sentinly takes the careful answers. Only clear staff names (`admin`, `staff`, `support`, `moderator`, `superuser`) count as allowed to see other people's things, and it says which ones did.
+
+If your app has several kinds of user and keeps them in SQLite, Sentinly needs Node 22.13 or newer to make one of each. On an older Node it stops and says so. If it can't make one of the kinds your code names for another reason, it says that at the end and in the report.
+
+If your app starts in an unusual way, say how: `npx sentinly --start "node server.js"`.
+
+## Other apps
+
+For Postgres, MySQL and MongoDB apps, and for Python and Supabase projects, set it up in steps. Start your app locally against a test database, then:
+
+```bash
+sentinly init      # look at the project, ask a few questions, write sentinly.yml
+sentinly doctor    # check the config: the app answers, every test account signs in
+sentinly map       # try everything, write sentinly/sentinly.lock and open the report
+```
+
+## After the first map
+
+Read the report, then commit `sentinly.yml` and `sentinly/sentinly.lock`. From then on:
+
+```bash
+sentinly check     # run again; exit 1 and show only what changed since the lock
+sentinly replay <id>      # send one finding's request again, with the answer
+sentinly approve <id>     # accept a change as expected (or --all), into the lock
+sentinly review    # mark entries Expected or Wrong in the report, on localhost
+```
+
+Every command takes `--config <path>`, `--json` (for CI or an AI coding tool) and `--url <address>` (an app that's already running, this time). `map` and `check` take `--role` and `--action` to run part of the app.
+
+## Install
+
+`npx sentinly` needs no install. To keep a version in your project: `npm install --save-dev sentinly`.
 
 Without Node, download one file for your system from the [latest release](https://github.com/EmmanuelAyanleye/sentinly/releases/latest). Nothing else is needed:
 
@@ -26,27 +77,6 @@ sentinly --version
 ```
 
 On macOS, if the file is blocked the first time, run `xattr -d com.apple.quarantine sentinly`. `SHA256SUMS` in the release has each file's checksum. There's no download for Intel Macs yet: use `npx sentinly` there.
-
-## Quick start
-
-Start your app locally against a test database, then:
-
-```bash
-sentinly init      # look at the project, ask a few questions, write sentinly.yml
-sentinly doctor    # check the config: the app answers, every test account signs in
-sentinly map       # try everything, write sentinly/sentinly.lock and open the report
-```
-
-Read the report, mark what's expected, and commit `sentinly.yml` and `sentinly/sentinly.lock`. From then on:
-
-```bash
-sentinly check     # run again; exit 1 and show only what changed since the lock
-sentinly replay <id>      # send one finding's request again, with the answer and a curl line
-sentinly approve <id>     # accept a change as expected (or --all), into the lock
-sentinly review    # mark entries Expected or Wrong in the report, on localhost
-```
-
-Every command takes `--config <path>`, `--json` (for CI or an AI coding tool) and `--url <address>` (the app's address this time). `map` and `check` take `--role` and `--action` to run part of the app.
 
 ## Framework helpers
 
@@ -62,7 +92,7 @@ Helpers only ever work with a database on your own machine. They refuse any sett
 
 ## In CI
 
-The [GitHub Action](action/README.md) runs `sentinly check` on each pull request, comments what changed, and fails the job when anything did. Your workflow starts the app and its test database; see the [example workflow](docs/example-workflow.yml).
+The [GitHub Action](action/README.md) runs `sentinly check` on each pull request, comments what changed, and fails the job when anything did. If `npx sentinly` set your project up, the workflow only installs your packages: Sentinly starts its own copy there too. Otherwise the workflow starts the app and its test database. The [example workflow](docs/example-workflow.yml) shows both.
 
 ## What it checks
 
@@ -83,7 +113,8 @@ The full config is described in [docs/config.md](docs/config.md).
 ## Safe by design
 
 - Runs only against your own machine (`localhost`, `127.0.0.1` or `::1`), and refuses any other address before sending anything.
-- Asks you to confirm the app uses a test database before it writes anything.
+- With `npx sentinly`, runs only on its own throwaway copy: a new database, none of your settings, and no connection to anything else.
+- With an app you started yourself (a `sentinly.yml` with no `start`), asks you to confirm it uses a test database before it writes anything, and says at the end that it ran there and what it couldn't remove.
 - Only touches records it created itself, and cleans up after each run, or runs your `reset` command.
 - Keeps passwords, tokens and keys out of everything you read or commit: the lock, the report, the raw results and its output. Its own project key stays in `sentinly/state.json`, which git ignores.
 - Never changes your code or permissions. It reports, shows proof and suggests a fix. A person decides.

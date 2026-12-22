@@ -52,7 +52,9 @@ export async function runReplay(id: string, options: RunOptionsBase = {}): Promi
   let curl: string | undefined;
   let noCurl: string | undefined;
   let csrf: string | undefined;
-  if (t && entry.role === "broken_token") {
+  if (t && loaded.config.start) {
+    noCurl = "It ran on Sentinly's own copy of the app, which is gone now, so there's no curl line to run against yours.";
+  } else if (t && entry.role === "broken_token") {
     // The tampered sign-in is the whole finding, and printing it would print a token made from a real one.
     noCurl = "Only sentinly replay can send a tampered sign-in, so there's no curl line for this one.";
   } else if (t) {

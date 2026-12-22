@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { Command } from "commander";
 import { formatActions, formatDoctor, runDoctor } from "./commands/doctor.js";
 import { formatApprove, runApprove } from "./commands/approve.js";
+import { askInTerminal, formatAuto, runAuto } from "./commands/auto.js";
 import { alreadyThere } from "./commands/init.js";
 import { askInit, formatInit, InitCancelled, roleNameOf, runInit, type Answers } from "./commands/init-cli.js";
 import { formatCheck, runCheck } from "./commands/check.js";
@@ -23,6 +24,43 @@ const program = new Command()
   .name("sentinly")
   .description("Signs in to your app as every kind of user and maps who can do what.")
   .version(version(), "-v, --version");
+
+program
+  .command("run", { isDefault: true })
+  .description("The one command: map this app on a throwaway copy of it, or, from the second time, show what changed. Same as plain: sentinly")
+  .option("--yes", "don't ask anything: take the careful answers. If your sentinly.yml has no start, this also says your running app uses a test database")
+  .option("--start <command>", 'how the app starts, when Sentinly can\'t tell, like "node server.js"')
+  .option("--folder <path>", "the folder to start it in")
+  .option("--no-open", "don't open the report in the browser")
+  .option("--verbose", "say everything it's doing")
+  .option("--json", "print JSON for CI or an AI coding tool")
+  .action(async (opts: { yes?: boolean; start?: string; folder?: string; open?: boolean; verbose?: boolean; json?: boolean }) => {
+    const say = (line: string) => console.error(redact(line));
+    const outcome = await runAuto({
+      yes: opts.yes,
+      ...(opts.start ? { start: opts.start } : {}),
+      ...(opts.folder ? { folder: opts.folder } : {}),
+      ...(opts.json ? {} : { log: say }),
+      ...(opts.verbose && !opts.json ? { detail: say } : {}),
+      ...(!opts.json && process.stdin.isTTY && process.stderr.isTTY ? { ask: askInTerminal } : {}),
+    });
+    const { check, map } = outcome;
+    console.log(
+      redact(
+        opts.json
+          ? JSON.stringify(
+              check
+                ? { copy: outcome.copy, changes: check.changes, open: check.open, fixed: check.fixed, untried: check.untried, exit: check.exit, report: check.report, leftovers: check.result.leftovers }
+                : { copy: outcome.copy, ...(outcome.assumed ? { can_access_others: { guessed: outcome.assumed.allowed, not_allowed: outcome.assumed.roles.filter((r) => !outcome.assumed!.allowed.includes(r)) } } : {}), lock: map!.written.path, report: map!.report, entries: map!.written.lock.entries, ...map!.result },
+              null,
+              2,
+            )
+          : formatAuto(outcome),
+      ),
+    );
+    if (shouldOpen(opts)) openInBrowser(resolve(process.cwd(), outcome.report));
+    process.exitCode = outcome.exit;
+  });
 
 program
   .command("init")

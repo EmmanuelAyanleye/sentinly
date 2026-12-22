@@ -1,0 +1,150 @@
+// What Sentinly has to know to run a project's API by itself: which folder it's in, the
+// command that starts it, the kind of database it uses, and the settings that would slow a
+// run down. Read from the project's files; nothing is run.
+import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
+import { dirname, join, relative, sep } from "node:path";
+import { detect, sourceFiles, type Detected } from "../commands/init.js";
+import { prismaFiles, schemasIn } from "./prisma.js";
+
+export interface ApiProject {
+  /** The API's folder, from the project's ("." when it's the project itself). */
+  folder: string;
+  detected: Detected;
+  /** Commands that might start it, best guess first. */
+  commands: string[];
+  /** What makes the tables of an empty database, when that's a step of its own. */
+  prepare?: string;
+  /** A database that needs a server of its own, like Postgres: a throwaway file can't stand in for it. */
+  serverDatabase?: string;
+  /** Rate limits the app reads from its settings, raised for the copy so they don't cut the run short. */
+  limits: Record<string, string>;
+  /** Every source file's text, by path from the API's folder. */
+  sources: Map<string, string>;
+}
+
+const SKIP = new Set(["node_modules", "dist", "build", "test", "tests", "docs", "sentinly", "coverage", "public", "e2e"]);
+const SERVER = ["express", "fastify", "koa", "hono", "@hono/node-server", "restify", "polka", "h3"];
+
+interface Package {
+  scripts?: Record<string, string>;
+  main?: string;
+  dependencies?: Record<string, string>;
+  devDependencies?: Record<string, string>;
+}
+
+const readPackage = (dir: string): Package | undefined => {
+  try {
+    return JSON.parse(readFileSync(join(dir, "package.json"), "utf8")) as Package;
+  } catch {
+    return undefined;
+  }
+};
+
+/** Folders that hold a package.json, the project first, at most three levels down. */
+function packageFolders(dir: string, depth = 0, out: string[] = []): string[] {
+  if (existsSync(join(dir, "package.json"))) out.push(dir);
+  if (depth === 3) return out;
+  for (const name of readdirSync(dir)) {
+    if (name.startsWith(".") || SKIP.has(name)) continue;
+    const path = join(dir, name);
+    if (statSync(path, { throwIfNoEntry: false })?.isDirectory()) packageFolders(path, depth + 1, out);
+  }
+  return out;
+}
+
+/** The clients of databases that run as a server. */
+const SERVER_DATABASES: Array<[RegExp, string]> = [
+  [/^(pg|postgres|pg-promise|@neondatabase\/serverless|@vercel\/postgres)$/, "Postgres"],
+  [/^(mysql|mysql2|mariadb)$/, "MySQL"],
+  [/^(mongodb|mongoose)$/, "MongoDB"],
+  [/^(mssql|tedious)$/, "SQL Server"],
+  [/^(oracledb)$/, "Oracle"],
+];
+
+function serverDatabaseOf(dir: string, pkg: Package): string | undefined {
+  const deps = Object.keys(pkg.dependencies ?? {});
+  for (const [name, what] of SERVER_DATABASES) if (deps.some((d) => name.test(d))) return what;
+  // Prisma says which in its schema, which can be one file or a folder of them (prisma/schema/).
+  return schemasIn(dir).find((schema) => schema.server)?.server;
+}
+
+/** Never bun: it doesn't load the guard. npm runs the same scripts, and one that needs Bun is refused (scripts.ts). */
+const runnerOf = (dir: string): string => (existsSync(join(dir, "pnpm-lock.yaml")) ? "pnpm" : existsSync(join(dir, "yarn.lock")) ? "yarn" : "npm");
+
+/** The scripts that could start it. One that needs a build first goes last. */
+function commandsOf(dir: string, pkg: Package): string[] {
+  const runner = runnerOf(dir);
+  const scripts = pkg.scripts ?? {};
+  const names = ["dev", "start", "start:dev", "dev:server", "server", "serve", "api"].filter((n) => scripts[n]);
+  const built = (n: string) => /\b(dist|build|\.next|out)\//.test(scripts[n]!);
+  const ordered = [...names.filter((n) => !built(n)), ...names.filter(built)];
+  const out = ordered.map((n) => `${runner} run ${n}`);
+  if (!out.length && pkg.main && existsSync(join(dir, pkg.main))) out.push(`node ${JSON.stringify(pkg.main)}`);
+  return out;
+}
+
+/** A step that makes the database's tables: the project's own script for it, else Prisma's. */
+function prepareOf(dir: string, pkg: Package): string | undefined {
+  const scripts = pkg.scripts ?? {};
+  const name = ["db:migrate", "migrate", "migrate:deploy", "db:deploy", "db:push", "db:setup", "prisma:migrate", "migrate:latest"].find((n) => scripts[n]);
+  // migrate dev asks questions. What it does without asking is deploy.
+  if (name && !/prisma\s+migrate\s+dev/.test(scripts[name]!)) return `${runnerOf(dir)} run ${name}`;
+  const schemas = schemasIn(dir);
+  if (schemas.length !== 1) return undefined;
+  const folder = dirname(schemas[0]!.file);
+  const config = [dir, join(dir, ".config")].some((d) => existsSync(d) && readdirSync(d).some((n) => /^prisma(\.config)?\.[cm]?[jt]s$/.test(n)));
+  const several = prismaFiles(folder) > 1;
+  // In the usual place, or where prisma.config says. Anything else has to be named, a folder of files by the folder.
+  const usual = config || (!several && schemas[0]!.file === join(dir, "prisma", "schema.prisma"));
+  const at = usual ? "" : ` --schema=${relative(dir, several ? folder : schemas[0]!.file).split(sep).join("/")}`;
+  if (/[^\w./=\- ]/.test(at)) return undefined;
+  const migrations = [join(folder, "migrations"), join(dirname(folder), "migrations"), join(dir, "prisma", "migrations")].some((p) => existsSync(p));
+  return `npx --no-install prisma ${migrations ? "migrate deploy" : "db push"}${at}`;
+}
+
+/** Limits read from settings, like WRITE_LIMIT_PER_MINUTE: a number. Only names that say they count requests over time. */
+export function rateLimitSettings(code: string): string[] {
+  const names = code.match(/\b[A-Z][A-Z0-9_]*\b/g) ?? [];
+  return [...new Set(names)].filter((n) => /(LIMIT|THROTTLE|MAX_REQUESTS|REQUESTS)/.test(n) && /(RATE|PER_(SEC|SECOND|MIN|MINUTE|HOUR|DAY)|THROTTLE|MAX_REQUESTS)/.test(n) && !/(WINDOW|_MS$|SECONDS$|MINUTES$|ENABLED|MESSAGE)/.test(n)).sort();
+}
+
+/** Every source file's text, by path from a folder. */
+export const sourcesIn = (dir: string): Map<string, string> => new Map(sourceFiles(dir).map((f) => [relative(dir, f).split(sep).join("/"), readFileSync(f, "utf8")]));
+
+export function findApi(dir: string): ApiProject | undefined {
+  let best: { at: string; pkg: Package; detected: Detected; score: number } | undefined;
+  for (const at of packageFolders(dir)) {
+    const pkg = readPackage(at);
+    if (!pkg) continue;
+    const deps = Object.keys(pkg.dependencies ?? {});
+    const detected = detect(at);
+    const score = (SERVER.some((s) => deps.includes(s)) ? 1000 : 0) + detected.routes.length;
+    if (detected.routes.length === 0) continue;
+    // A deeper folder wins only when it holds the server itself; its parent sees the same routes.
+    if (!best || score > best.score) best = { at, pkg, detected, score };
+  }
+  return best && projectAt(dir, best.at, best.pkg, best.detected);
+}
+
+/** The project when the developer says which folder it's in. Undefined when no routes are there. */
+export function apiIn(dir: string, folder: string): ApiProject | undefined {
+  const at = join(dir, folder);
+  const detected = detect(at);
+  return detected.routes.length ? projectAt(dir, at, readPackage(at) ?? {}, detected) : undefined;
+}
+
+function projectAt(dir: string, at: string, pkg: Package, detected: Detected): ApiProject {
+  const sources = sourcesIn(at);
+  const code = [...sources.values()].join("\n");
+  const serverDatabase = serverDatabaseOf(at, pkg);
+  const prepare = prepareOf(at, pkg);
+  return {
+    folder: relative(dir, at).split(sep).join("/") || ".",
+    detected,
+    commands: commandsOf(at, pkg),
+    ...(serverDatabase ? { serverDatabase } : {}),
+    ...(prepare ? { prepare } : {}),
+    limits: Object.fromEntries(rateLimitSettings(code).map((n) => [n, "1000000"])),
+    sources,
+  };
+}

@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { LoadedConfig } from "../config/load.js";
-import { signupRoleOf, type Config } from "../config/schema.js";
+import { signupGivesRole, signupRoleOf, type Config } from "../config/schema.js";
 import { HttpClient, joinUrl } from "../http.js";
 import { signupPassword } from "../run/keys.js";
 import { rememberSecret, snippet } from "../secrets.js";
@@ -15,6 +15,7 @@ import { csrfHeaders, CsrfError, fetchCsrf } from "./csrf.js";
 import { signIn, SignInError, type Credentials } from "./signin.js";
 import { fillPath, fillValue, readField, readId, splitAction } from "./template.js";
 import { testEmail } from "./test-email.js";
+import { setRole } from "../copy/database.js";
 
 export interface TestAccount extends Credentials {
   role: string;
@@ -105,7 +106,18 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
   const acc = config.accounts;
   rememberSecret(acc.admin?.password);
   const signedUp = signupRoleOf(config);
+  const byBody = signupGivesRole(acc.signup_body);
   const base = config.app.url;
+
+  // A throwaway copy's own database: roles go straight in, no admin account needed.
+  const setInDatabase = async (email: string, role: string) => {
+    if (!acc.role_column || !loaded.copy) return;
+    try {
+      await setRole(loaded.copy.databases(), acc.role_column, email, role);
+    } catch (err) {
+      throw new AccountsError(`Couldn't give a test account the role ${role} in the copy's database: ${(err as Error).message}`);
+    }
+  };
 
   let adminHeaders: Record<string, string> | undefined;
   const asAdmin = async () => {
@@ -174,11 +186,12 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
       const userId = readId(res.json, acc.user_id_field, [role, "user", "account"]);
       // Only giving a role needs it: an account that keeps the role signup gave can do without.
       const roleBody = acc.role_bodies[role];
-      if (userId === undefined && (role !== signedUp || roleBody)) {
+      if (acc.role_column) await setInDatabase(email, role);
+      else if (userId === undefined && !byBody && (role !== signedUp || roleBody)) {
         throw new AccountsError(`${acc.signup} answered without a "${acc.user_id_field}" field. Set accounts.user_id_field`);
       }
 
-      if (role !== signedUp || roleBody) {
+      if (!acc.role_column && !byBody && (role !== signedUp || roleBody)) {
         if (!acc.set_role) throw new AccountsError(`accounts.set_role is needed to give ${who} its role`);
         const setRole = splitAction(acc.set_role);
         const roleVars = { ...vars, user_id: userId };

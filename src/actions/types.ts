@@ -1,7 +1,8 @@
 export const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE"] as const;
 export type Method = (typeof METHODS)[number];
 
-export type ActionSource = "openapi" | "har" | "extra";
+/** "code": read from the source at this run, and not in the config yet. */
+export type ActionSource = "openapi" | "har" | "extra" | "code";
 
 /** A JSON schema, loosely typed: only the parts Sentinly reads. */
 export interface Schema {
@@ -43,6 +44,8 @@ export interface Action {
   exampleBody?: unknown;
   /** Query parameters the API description marks as required. */
   requiredQuery?: string[];
+  /** A new route Sentinly knows too little about to try, and why. */
+  cantTry?: string;
 }
 
 export interface SkippedAction {

@@ -43,7 +43,32 @@ reset: python manage.py flush --no-input
 | `app.url` | | Where the app runs. Must be `localhost`, `127.0.0.1` or `::1`. `--url` replaces it for one run |
 | `app.ready` | | A path that answers 2xx once the app is up. Waited for before a run |
 | `framework` | `auto` | `auto`, `fastapi`, `django`, `supabase` or `none`. Picks the helper and the fix hints' terms |
+| `start` | | How Sentinly starts its own throwaway copy of the app for each run: `command`, `folder` (from this file's; one outside the project is refused), `prepare`, `env` (settings only the copy gets) and `settings`. See below |
 | `reset` | | A command that resets the test database, run before and after each run. Strongly recommended: without it, Sentinly only sends writes it can undo |
+
+### A throwaway copy
+
+`npx sentinly` writes `start` for you:
+
+```yaml
+start:
+  command: npm run dev
+  folder: server
+  env: { WRITE_LIMIT_PER_MINUTE: "1000000" }   # rate limits, raised so they don't cut a run short
+```
+
+With it, `map`, `check`, `replay` and `doctor` each copy the project's code to a temporary folder, start it on a free port with an empty database, and delete it afterwards. Nothing needs resetting.
+
+- **Not copied:** `.env` files, database files, `.git`, and what git ignores apart from built code. Installed packages are linked, and can't be written to. Prisma's generated client is the exception: the copy gets its own.
+- **The copy can't connect to anything but itself,** listens only on this machine, and gets none of your environment and an empty home folder. It can't change files outside itself and the temp folder, and a SQLite file anywhere else opens as a new, empty one. This is enforced inside every Node.js process and worker it runs, and a process that runs without it is stopped.
+- **Not started at all:** a `command` or `prepare` that runs something other than Node.js (Bun, Deno, Docker, a shell script), sets `NODE_OPTIONS`, installs packages, leads out of the copy by a full path, or stops whatever is on a port. The same goes for a Prisma app whose database isn't surely in the copy, and packages like DuckDB, LMDB or `pg-native`, which open files or connections in native code.
+- **Not covered, and named at the end of the run and in the report:** a program that isn't Node.js, started by your app's own code, and native packages Sentinly doesn't know. Commands that only look (`cat`, `ls`, `git log`, `git status`) and file commands that stay in the copy aren't named. A redirect, `cp`, `mv`, `rm`, `tee` and the like that lead outside the copy fail instead, and so does a redirect whose file can't be told before it runs. Reading files outside the copy isn't blocked either.
+- **`prepare`** runs first, for an app whose tables are made by a step of its own, like `npm run db:migrate`. When Prisma's schema is in another package of the workspace, Sentinly makes the tables from it without one.
+- **If you stop it,** with Ctrl+C or by closing the terminal, the copy and its folder go too.
+- **`settings: stand-in`** gives the copy a `.env` made from yours, for an app that can't start without one. It keeps only values that are clearly harmless: `true`, small numbers, words like `development`, pages on this machine like `http://localhost:3000`. Everything else gets a random value, whatever its name. Addresses of other machines, and of databases, caches and queues on this one, are left out.
+- **Routes added later:** each run compares the code with this file. A new route is tried when it needs nothing Sentinly doesn't know, and shows up as a change. One that needs a body or a record is named instead, and `check` exits 1, until you add it under `actions.bodies` or `resources`, or list it under `actions.ignore`.
+- **`app.url`** is only the address the lock file and the report show.
+- **`--url`** uses an app that's already running instead.
 
 ## Where actions come from
 
@@ -53,6 +78,8 @@ reset: python manage.py flush --no-input
 | `actions.har` | | A browser recording (`.har`) of someone using the app. Ids in its paths become `{id}`, and its bodies are used for edits |
 | `actions.extra` | `[]` | More actions, typed by hand |
 | `actions.ignore` | `[]` | Actions never to try, like `POST /api/logout` |
+| `actions.bodies` | `{}` | What to send with an action, like `POST /api/me/avatar: { url: "https://example.com/a.png" }`. Comes before every other source |
+| `actions.unsure` | `[]` | Actions `npx sentinly` couldn't find a working body for. Not tried, and listed in the report. Give one a body under `actions.bodies` to have it tried |
 
 ## Records
 
@@ -94,7 +121,7 @@ Two accounts per role, plus one per role in a second organisation when `tenants`
 
 | `accounts.method` | Keys | What it does |
 |---|---|---|
-| `signup` | `signup`, `signup_body`, `user_id_field` (`id`), `signup_role`, `set_role`, `set_role_body`, `role_bodies`, `admin` | Signs each account up through the app, then the test super admin (`admin`) gives it its role. `role_bodies` holds per-role bodies for roles that are really plans, like `pro_customer: { role: customer, plan: pro }`. When there's only one role, signup gives it, and `set_role` and `admin` can be left out |
+| `signup` | `signup`, `signup_body`, `user_id_field` (`id`), `signup_role`, `set_role`, `set_role_body`, `role_bodies`, `admin` | Signs each account up through the app, then the test super admin (`admin`) gives it its role. `role_bodies` holds per-role bodies for roles that are really plans, like `pro_customer: { role: customer, plan: pro }`. When there's only one role, signup gives it, and `set_role` and `admin` can be left out. The same goes when `signup_body` has `"{role}"` in it. With `start`, `role_column` (like `users.role`) sets each role straight in the copy's own database, with no admin account |
 | `seed` | `command`, `accounts` | Runs your command, then signs in as the accounts it lists |
 | `manual` | `accounts` | Signs in as the accounts it lists: per role, `email` and `password` (or `token`), and `tenant` (1 or 2) |
 | `helper` | | The Django or Supabase helper makes them straight in the local test database, and removes them after |
@@ -107,6 +134,7 @@ Two accounts per role, plus one per role in a second organisation when `tenants`
 | `can_access_others` | | Roles allowed to act on other accounts' records, like staff. Their tries are "expected", not red. Left out, every such try is "needs review" |
 | `tenants` | | For apps where users belong to organisations: `create` (the action that makes one), `body`, `id_field`, and `field`, the signup field that ties a user to one |
 | `can_access_other_tenants` | `[]` | Roles allowed across organisations, like a platform admin |
+| `roles_not_tried` | `[]` | Kinds of user the code names that Sentinly couldn't make a test user of. Written by `npx sentinly`, and said at the end of every run |
 | `only` | `{}` | Actions only some roles may use, like `GET /api/admin/stats: [admin]`. Any other role that gets through is red |
 | `public` | `[]` | Actions anyone may use on purpose. Shown as expected |
 | `api_keys` | `{}` | Roles that sign in with a key: `of` (the role that owns it), `create` and `body` (how one is made), `key_field` (`key`), `header` (`X-API-Key`), `scheme` |

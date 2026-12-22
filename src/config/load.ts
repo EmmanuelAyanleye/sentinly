@@ -2,6 +2,7 @@ import { findBlanks } from "./blanks.js";
 import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
+import { startFolder } from "../copy/folder.js";
 import { configSchema, type Config } from "./schema.js";
 
 export const DEFAULT_CONFIG = "sentinly.yml";
@@ -21,7 +22,14 @@ export interface LoadedConfig {
   path: string;
   /** Folder the config file lives in. Relative paths in the config start here. */
   dir: string;
-  /** app.url as the file has it, when --url (SENTINLY_URL) replaced it for this run. */
+  /** The throwaway copy this run uses, once it's up. */
+  copy?: { dir: string; databases: () => string[] };
+  /** Services that copy tried to reach and was kept from, once it's gone. */
+  refused?: string[];
+  /** Files and programs it was kept from, and what it ran that Sentinly can't see inside. */
+  blocked?: string[];
+  unwatched?: string[];
+  /** app.url as the file has it, when --url (SENTINLY_URL) or a throwaway copy replaced it for this run. */
   urlInFile?: string;
 }
 
@@ -96,6 +104,20 @@ export function loadConfig(path = DEFAULT_CONFIG, cwd = process.cwd(), env = pro
   // --url (or SENTINLY_URL): the address to use this time, like the one a CI workflow starts the app on.
   // The local-only check applies to it like any other address.
   const urlInFile = config.app.url;
-  if (env.SENTINLY_URL) config.app.url = env.SENTINLY_URL;
+  if (env.SENTINLY_URL) {
+    if (config.accounts.method === "signup" && config.accounts.role_column) {
+      throw new ConfigError("--url can't be used with accounts.role_column: roles are only ever written in Sentinly's own copy of the database, never in a running app's");
+    }
+    config.app.url = env.SENTINLY_URL;
+    // An app that's already running is the one to use, so there's no copy, and nothing only a copy may do.
+    delete config.start;
+  }
+  if (config.start) {
+    const folder = startFolder(dirname(abs), config.start.folder);
+    if (folder === undefined) {
+      throw new ConfigError("The config file has problems", [`start.folder: ${config.start.folder} is outside this project, so it isn't in the copy Sentinly starts. Write it from this file's folder, like "." or "server"`]);
+    }
+    config.start.folder = folder;
+  }
   return { config, path: abs, dir: dirname(abs), ...(env.SENTINLY_URL ? { urlInFile } : {}) };
 }

@@ -50,4 +50,11 @@ describe("--url", () => {
     const dir = tempDir({ "sentinly.yml": minimalConfig("http://localhost:8000") });
     expect(loadConfig("sentinly.yml", dir, { SENTINLY_URL: "http://127.0.0.1:9000" }).urlInFile).toBe("http://localhost:8000");
   });
+
+  it("names new routes that weren't tried, and doesn't call that no changes", () => {
+    const body = commentBody({ changes: [], open: [], fixed: [], untried: [{ action: "POST /invites", reason: "nothing says what to send with it" }] }, "1");
+    expect(body).toContain("1 new route not tried");
+    expect(body).toContain("- `POST /invites`: nothing says what to send with it");
+    expect(body).not.toContain("no changes");
+  });
 });

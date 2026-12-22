@@ -1,0 +1,681 @@
+// The guard Sentinly loads into every Node process of its throwaway copy (NODE_OPTIONS --require).
+// It makes the promise "nothing of yours is touched" hold whatever the app's code does:
+// - the copy listens on Sentinly's port and on 127.0.0.1, whatever port and host it asks for;
+// - it can only connect to itself: other machines and other local services (a database, a
+//   payment node, a mail server) are refused, and each refusal is written down;
+// - it can't change files outside the copy and the temp folder, and the home folder is empty;
+// - a SQLite file outside the copy opens as a new, empty one inside it. Drivers are native code,
+//   so they're checked where Node loads them (process.dlopen): there's no way past that, however
+//   a driver was imported. A database driver that can't be checked isn't loaded;
+// - the processes and workers it starts get the guard too, whatever environment they're given;
+// - every command its code gives a shell is read before it runs: one that would change a file
+//   outside the copy fails, and a program nothing here can watch is written down;
+// - when Sentinly is gone, even killed, the copy stops by itself.
+// What it can't see inside is written down (unwatched), and said at the end of the run.
+// It's kept as text because the npm package and the single-file download both write it out
+// next to the copy. Plain CommonJS, for any Node the app runs on.
+import { ANOTHER_RUNTIME, INSTALLS, SKIPS_GUARD } from "./scripts.js";
+import { readShell } from "./shell.js";
+
+export interface GuardSettings {
+  /** Where the guard writes things down for Sentinly. */
+  control: string;
+  /** The copy's temp folder. */
+  root: string;
+  /** The port the app is given. */
+  port: number;
+  /** The Sentinly process: the copy stops when it's gone. */
+  owner: number;
+  /** The developer's own folders, never written to even when they're in the temp folder. */
+  keep: string[];
+}
+
+/** The guard's code. The settings are in the file, so a process started with an empty environment has them too. */
+export const guardSource = (settings: GuardSettings): string =>
+  GUARD.replace("__SETTINGS__", () => JSON.stringify(settings)).replace("__RUNTIME__", () => JSON.stringify(ANOTHER_RUNTIME.source)).replace("__SKIPS__", () => JSON.stringify(SKIPS_GUARD.source)).replace("__INSTALLS__", () => JSON.stringify(INSTALLS.source)).replace("__SHELL__", () => `(${readShell.toString()})`);
+
+const GUARD = String.raw`"use strict";
+if (!globalThis.__sentinlyGuard) {
+  const settings = __SETTINGS__;
+  const { control, root, port: wanted, owner, keep } = settings;
+  const net = require("net");
+  const fs = require("fs");
+  const os = require("os");
+  const path = require("path");
+  const cp = require("child_process");
+  const workers = require("worker_threads");
+  const Module = require("module");
+  const { fileURLToPath } = require("url");
+  // Node's own, from before anything below replaces them.
+  const { appendFileSync, writeFileSync, mkdirSync, readFileSync, readlinkSync, lstatSync } = fs;
+  // The system's own, which also writes out Windows's short names (RUNNER~1).
+  const realpathSync = fs.realpathSync.native;
+
+  // The copy's wrapper around a SQLite package asks for this (see wrapPackage).
+  globalThis.__sentinlyGuard = { sqlite: (m) => wrapped(m) };
+  const note = (kind, what) => {
+    try { appendFileSync(path.join(control, kind), String(what).replace(/\s*\n\s*/g, " ") + "\n"); } catch {}
+  };
+  const portFile = (p) => path.join(control, "ports", String(p));
+
+  // Stop with Sentinly.
+  setInterval(() => {
+    try { process.kill(owner, 0); } catch (e) { if (e.code === "ESRCH") process.exit(0); }
+  }, 1000).unref();
+
+  // Where a path really leads, through links, even when the end of it doesn't exist yet.
+  const realOf = (p) => {
+    let at = path.resolve(p);
+    const rest = [];
+    for (let links = 0; ; ) {
+      try { return path.join(realpathSync(at), ...rest); } catch {}
+      let to;
+      try { to = readlinkSync(at); } catch {}
+      if (to !== undefined && links++ < 40) { at = path.resolve(path.dirname(at), to); continue; }
+      const up = path.dirname(at);
+      if (up === at) return path.join(at, ...rest);
+      rest.unshift(path.basename(at));
+      at = up;
+    }
+  };
+  const same = process.platform === "win32" ? (p) => p.toLowerCase() : (p) => p;
+  const under = (p, dir) => same(p) === same(dir) || same(p).startsWith(same(dir.endsWith(path.sep) ? dir : dir + path.sep));
+  const asPath = (p) => (p instanceof URL ? (p.protocol === "file:" ? fileURLToPath(p) : p.href) : Buffer.isBuffer(p) || p instanceof Uint8Array ? Buffer.from(p).toString() : p);
+  const managed = /(npm|npx|pnpm|yarn|corepack)(-cli)?(\.[cm]?js)?$/.test(process.argv[1] || "") && !under(realOf(process.argv[1]), root);
+
+  // Listening: the first server gets Sentinly's port, any other a free one, all on this machine only.
+  const listen = net.Server.prototype.listen;
+  net.Server.prototype.listen = function (...args) {
+    const first = args[0];
+    const options = first !== null && typeof first === "object" ? first : undefined;
+    const isPort = (v) => v === undefined || v === null || typeof v === "number" || (typeof v === "string" && /^\d+$/.test(v));
+    if (options ? options.path !== undefined || options.fd !== undefined || options._handle || options.handle : !isPort(first) && typeof first !== "function") {
+      return listen.apply(this, args);
+    }
+    const callback = args.find((a) => typeof a === "function");
+    let port = 0;
+    try {
+      fs.writeFileSync(path.join(control, "main"), String(process.pid), { flag: "wx" });
+      port = wanted;
+    } catch {}
+    this.once("listening", () => {
+      const at = this.address();
+      if (at && typeof at === "object") try { fs.writeFileSync(portFile(at.port), ""); } catch {}
+    });
+    return listen.call(this, { port, host: "127.0.0.1", ...(options && options.backlog ? { backlog: options.backlog } : {}) }, ...(callback ? [callback] : []));
+  };
+
+  // Connecting: only to a port this copy listens on.
+  const connect = net.Socket.prototype.connect;
+  net.Socket.prototype.connect = function (...args) {
+    const normal = Array.isArray(args[0]) ? args[0] : net._normalizeArgs(args);
+    const o = normal[0] || {};
+    let where;
+    if (o.path !== undefined && o.path !== null) {
+      // Tools talk to their own helpers over a socket file. A database's or Docker's isn't one of those.
+      if (/pgsql|postgres|mysql|maria|mongo|redis|docker|containerd/i.test(String(o.path))) where = String(o.path);
+    } else {
+      const host = String(o.host || "localhost").replace(/^\[|\]$/g, "");
+      const local = /^(localhost|127\.\d+\.\d+\.\d+|::1|::ffff:127\.\d+\.\d+\.\d+|0\.0\.0\.0|::)$/i.test(host);
+      if (!(local && fs.existsSync(portFile(Number(o.port))))) where = host + ":" + o.port;
+    }
+    if (where === undefined) return connect.apply(this, args);
+    note("refused", where);
+    const err = new Error("connect ECONNREFUSED " + where + " (Sentinly's copy of the app can't reach other services)");
+    err.code = "ECONNREFUSED";
+    err.syscall = "connect";
+    process.nextTick(() => this.destroy(err));
+    return this;
+  };
+  try {
+    const dgram = require("dgram");
+    const send = dgram.Socket.prototype.send;
+    dgram.Socket.prototype.send = function (...args) {
+      note("refused", "a UDP message");
+      const callback = args.find((a) => typeof a === "function");
+      if (callback) process.nextTick(callback, null, 0);
+      return void send;
+    };
+  } catch {}
+
+  // The home folder is an empty one: some apps keep their data there. Package managers need the real one.
+  if (!managed) {
+    const home = path.join(root, ".sentinly-home");
+    mkdirSync(home, { recursive: true });
+    os.homedir = () => home;
+    process.env.HOME = home;
+    // Windows, and Linux when it's told to, name the folders for settings and caches one by one.
+    for (const name of ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"]) delete process.env[name];
+    if (process.platform === "win32") Object.assign(process.env, { USERPROFILE: home, APPDATA: path.join(home, "AppData", "Roaming"), LOCALAPPDATA: path.join(home, "AppData", "Local") });
+  }
+
+  // Files: changed only inside the copy, or in the temp folder.
+  const temps = [...new Set([os.tmpdir(), ...(process.platform === "win32" ? [] : ["/tmp"])].map(realOf))];
+  const mayChange = (p, follow, trusted = managed) => {
+    const given = asPath(p);
+    if (typeof given !== "string") return true; // Already open, or not a path: Node says so itself.
+    const full = follow ? realOf(given) : path.join(realOf(path.dirname(path.resolve(given))), path.basename(path.resolve(given)));
+    if (under(full, root) || /^(\/dev\/|\\\\[.?]\\pipe\\)/i.test(full)) return true;
+    if (keep.some((k) => under(full, k))) return false;
+    return trusted || temps.some((t) => under(full, t));
+  };
+  const refusal = (what, p) => {
+    note("blocked", asPath(p));
+    const err = new Error("EACCES: permission denied, " + what + " '" + asPath(p) + "' (Sentinly's copy of the app can't change anything outside itself)");
+    err.code = "EACCES";
+    err.syscall = what;
+    err.path = asPath(p);
+    return err;
+  };
+  const there = (p) => { try { return lstatSync(p); } catch { return undefined; } };
+  const { O_WRONLY, O_RDWR, O_CREAT, O_TRUNC, O_APPEND } = fs.constants;
+  const forWriting = (flags) => (typeof flags === "number" ? (flags & (O_WRONLY | O_RDWR | O_CREAT | O_TRUNC | O_APPEND)) !== 0 : typeof flags === "string" && /[wa+]/.test(flags));
+  // Which arguments each one changes, and whether it goes through a link or changes the link itself.
+  const CHANGES = {
+    writeFile: [[0], true], appendFile: [[0], true], truncate: [[0], true], chmod: [[0], true], chown: [[0], true], utimes: [[0], true],
+    copyFile: [[1], true], cp: [[1], true], link: [[0, 1], true], mkdir: [[0], true], mkdtemp: [[0], false], mkdtempDisposable: [[0], false],
+    lchmod: [[0], false], lchown: [[0], false], lutimes: [[0], false], rmdir: [[0], false], rm: [[0], false], unlink: [[0], false], rename: [[0, 1], false], symlink: [[1], false],
+  };
+  const refusedChange = (name, args) => {
+    if (name === "open") return forWriting(args[1]) && !mayChange(args[0], true) ? refusal(name, args[0]) : undefined;
+    const [which, follow] = CHANGES[name];
+    for (const i of which) {
+      if (mayChange(args[i], follow)) continue;
+      // Making a folder that's there, or removing what isn't, changes nothing.
+      if (name === "mkdir" && there(realOf(asPath(args[i])))?.isDirectory()) continue;
+      if (/^(rm|rmdir|unlink)$/.test(name) && !there(asPath(args[i]))) continue;
+      return refusal(name, args[i]);
+    }
+    return undefined;
+  };
+  for (const name of ["open", ...Object.keys(CHANGES)]) {
+    const [callback, sync, promise] = [fs[name], fs[name + "Sync"], fs.promises[name]];
+    if (typeof callback === "function") {
+      fs[name] = function (...args) {
+        const err = refusedChange(name, args);
+        const done = args[args.length - 1];
+        if (!err || typeof done !== "function") return callback.apply(this, args);
+        process.nextTick(done, err);
+      };
+      for (const key of Reflect.ownKeys(callback)) if (typeof key === "symbol") fs[name][key] = callback[key];
+    }
+    if (typeof sync === "function") fs[name + "Sync"] = function (...args) {
+      const err = refusedChange(name, args);
+      if (err) throw err;
+      return sync.apply(this, args);
+    };
+    if (typeof promise === "function") fs.promises[name] = async function (...args) {
+      const err = refusedChange(name, args);
+      if (err) throw err;
+      return promise.apply(this, args);
+    };
+  }
+
+  // SQLite files: only inside the copy. A driver may read a name as a path or as an address, so both have to be.
+  const readings = (file, from) => {
+    const out = [file];
+    if (/^file:/i.test(file)) {
+      const plain = file.slice(5).replace(/[?#].*$/, "").replace(/^\/\/(localhost)?(?=\/)/, "");
+      out.push(plain);
+      try { out.push(decodeURIComponent(plain)); } catch {}
+      for (const p of [...out]) if (/^\/[A-Za-z]:/.test(p)) out.push(p.slice(1));
+      out.shift();
+    }
+    return out.map((p) => realOf(path.resolve(from || ".", p)));
+  };
+  const nameless = (file) => /^(file:)?(:memory:)?([?].*)?$/i.test(file);
+  const isOurs = (file, from) => nameless(file) || readings(file, from).every((p) => under(p, root));
+  const inside = (file) => {
+    file = file instanceof URL ? file.href : Buffer.isBuffer(file) || file instanceof Uint8Array ? Buffer.from(file).toString() : file;
+    if (typeof file !== "string" || isOurs(file.trim())) return file;
+    const moved = path.join(root, ".sentinly-databases", file.trim().replace(/[?#].*$/, "").replace(/[^A-Za-z0-9.]+/g, "_"));
+    mkdirSync(path.dirname(moved), { recursive: true });
+    note("moved", file);
+    return moved;
+  };
+
+  // SQL that opens another file: ATTACH, and VACUUM INTO.
+  const statements = (sql) => {
+    const out = [""];
+    for (const [part] of sql.matchAll(/'(?:[^']|'')*'|"(?:[^"]|"")*"|\x60[^\x60]*\x60|\[[^\]]*\]|--[^\n]*|\/\*[\s\S]*?(?:\*\/|$)|[\s\S]/g)) {
+      if (part === ";") out.push("");
+      else out[out.length - 1] += /^(--|\/\*)/.test(part) ? " " : part;
+    }
+    return out.map((s) => s.trim());
+  };
+  const checkSql = (sql) => {
+    if (typeof sql !== "string" || !/attach|vacuum/i.test(sql)) return;
+    for (const s of statements(sql)) {
+      const m = /^(?:explain\s+(?:query\s+plan\s+)?)?(?:attach(?![\w$])(?:\s*database(?![\w$]))?|vacuum(?![\w$])[^'"]*?(?<![\w$])into(?![\w$]))\s*([\s\S]*)$/i.exec(s);
+      if (!m) continue;
+      const literal = /^('(?:[^']|'')*'|"(?:[^"]|"")*")\s*(as(?![\w$])[\s\S]*)?$/i.exec(m[1]);
+      const file = literal && literal[1].slice(1, -1).replace(literal[1][0] === "'" ? /''/g : /""/g, literal[1][0]);
+      // A name that isn't written out can't be checked.
+      if (file === null || !isOurs(file)) throw refusal("open", file === null ? "a database named in " + s.slice(0, 80) : file);
+    }
+  };
+  const check = { exec: (a) => checkSql(a[0]), prepare: (a) => checkSql(a[0]), loadExtension: (a) => { throw refusal("loadExtension", a[0]); } };
+  const covered = (method, before) => function (...args) { before(args); return Reflect.apply(method, this, args); };
+  const guarded = (Database) => new Proxy(Database, {
+    construct: (T, args, N) => Reflect.construct(T, [inside(args[0]), ...args.slice(1)], N),
+    apply: (T, self, args) => Reflect.apply(T, self, [inside(args[0]), ...args.slice(1)]),
+  });
+  /** A driver's own Database class, whose methods take the SQL. */
+  const guardedDriver = (Database, more) => {
+    const checks = { ...check, ...more };
+    const names = Object.keys(checks).filter((n) => typeof Database.prototype[n] === "function");
+    // Some drivers' methods can't be replaced on the class, so they are on each database.
+    const each = names.filter((n) => {
+      const value = covered(Database.prototype[n], checks[n]);
+      try { Object.defineProperty(Database.prototype, n, { value, writable: true, configurable: true }); return false; } catch { return true; }
+    });
+    return new Proxy(Database, {
+      construct: (T, args, N) => {
+        const db = Reflect.construct(T, [inside(args[0]), ...args.slice(1)], N);
+        for (const n of each) Object.defineProperty(db, n, { value: covered(db[n], checks[n]), writable: true, configurable: true });
+        return db;
+      },
+      apply: (T, self, args) => Reflect.apply(T, self, [inside(args[0]), ...args.slice(1)]),
+    });
+  };
+  const seen = new WeakMap();
+  const wrapped = (m) => {
+    if (typeof m === "function") {
+      if (!seen.has(m)) { const g = guarded(m); seen.set(m, g); seen.set(g, g); }
+      return seen.get(m);
+    }
+    if (m && m.Database && !seen.has(m)) {
+      seen.set(m, m);
+      m.Database = guarded(m.Database);
+    }
+    return m;
+  };
+  // Another package may load it from where it's really installed, past the wrapper.
+  const load = Module._load;
+  Module._load = function (request, ...rest) {
+    const m = load.call(this, request, ...rest);
+    return request === "better-sqlite3" || request === "sqlite3" ? wrapped(m) : m;
+  };
+  if (Module.isBuiltin && Module.isBuiltin("node:sqlite")) {
+    const warn = process.emitWarning;
+    let sqlite;
+    try {
+      process.emitWarning = () => {};
+      sqlite = load.call(Module, "node:sqlite", module, false);
+    } catch {
+      // Behind a flag on this Node, so the app can't load it either.
+    } finally { process.emitWarning = warn; }
+    if (sqlite) {
+      const P = sqlite.DatabaseSync.prototype;
+      if (P.createTagStore) {
+        const make = P.createTagStore;
+        P.createTagStore = function (...args) {
+          const store = Reflect.apply(make, this, args);
+          for (const n of ["run", "get", "all", "iterate"]) if (typeof store[n] === "function") {
+            Object.defineProperty(store, n, { value: covered(store[n], (a) => checkSql(Array.isArray(a[0]) ? a[0].join("?") : a[0])) });
+          }
+          return store;
+        };
+      }
+      sqlite.DatabaseSync = guardedDriver(sqlite.DatabaseSync);
+      if (sqlite.backup) sqlite.backup = covered(sqlite.backup, (a) => { const to = asPath(a[1]); if (typeof to === "string" && !isOurs(to)) throw refusal("open", to); });
+    }
+  }
+
+  // Prisma's engines open the database themselves. They're told where it is when they start.
+  const checkPrisma = (schema, overrides, env, from) => {
+    const text = String(schema);
+    const block = /(?:^|\n)\s*datasource\s+\w+\s*\{([\s\S]*?)\n?\s*\}/.exec(text);
+    const said = block && /(?:^|\n)\s*url\s*=\s*(?:env\(\s*"([^"]+)"\s*\)|"([^"]*)")/.exec(block[1]);
+    const urls = Object.values(overrides || {}).map((o) => (o && typeof o === "object" ? o.url : o)).filter((u) => typeof u === "string");
+    const url = urls.length ? undefined : said ? (said[1] ? env[said[1]] : said[2]) : undefined;
+    if (url !== undefined) urls.push(url);
+    // No address: Prisma says so itself, and opens nothing.
+    for (const u of urls) checkPrismaUrl(u, from);
+  };
+  const checkPrismaUrl = (url, from) => {
+    const file = String(url).replace(/^sqlite:/i, "file:");
+    if (!/^file:/i.test(file) || !isOurs(file, from)) throw refusal("open", /^file:/i.test(file) ? file.slice(5) : "a database server, with Prisma");
+  };
+
+  // Native code, the only code the rest of the guard can't see into, comes in through here.
+  const packageOf = (file) => {
+    const parts = String(file).split(/[\\/]/);
+    const at = parts.lastIndexOf("node_modules");
+    return at === -1 ? path.basename(String(file)) : parts[at + 1].startsWith("@") ? parts[at + 1] + "/" + parts[at + 2] : parts[at + 1];
+  };
+  const HARMLESS = /^(@img\/|sharp$|@swc\/|@next\/swc|@esbuild\/|@rollup\/|@rolldown\/|@oxc|@unrs\/|lightningcss|@tailwindcss\/|@parcel\/watcher|fsevents$|bcrypt$|@node-rs\/|argon2$|bufferutil$|utf-8-validate$|@?msgpackr-extract|cpu-features$|ssh2$|canvas$|@napi-rs\/canvas|snappy$|@napi-rs\/snappy|re2$|farmhash$|xxhash|sodium-native$|@sentry)/;
+  const CANT_CHECK = /(duckdb|lmdb|leveldown|classic-level|rocksdb|realm|turso|pg-native|libpq|oracledb|ibm_db|odbc|msnodesqlv8|couchbase|rdkafka|confluent-kafka|zeromq|hiredis|@grpc|^grpc$)/i;
+  const dlopen = process.dlopen;
+  process.dlopen = function (module, file, ...rest) {
+    const name = packageOf(file);
+    if (CANT_CHECK.test(name)) {
+      note("blocked", "a database or service, with " + name);
+      throw new Error("Sentinly's copy of the app can't load " + name + ": it reaches files or services in a way Sentinly can't check");
+    }
+    const result = Reflect.apply(dlopen, this, [module, file, ...rest]);
+    const native = module.exports;
+    const put = {};
+    if (native && typeof native.QueryEngine === "function") {
+      put.QueryEngine = new Proxy(native.QueryEngine, {
+        construct: (T, args, N) => {
+          const o = args[0] || {};
+          // With a driver of its own (an adapter), that's what opens the database.
+          if (!args[2]) checkPrisma(o.datamodel, o.datasourceOverrides, o.env || process.env, o.configDir);
+          return Reflect.construct(T, args, N);
+        },
+      });
+    } else if (native && typeof native.databaseOpen === "function") {
+      // libsql.
+      const local = (a) => {
+        if (typeof a[0] === "string" && /^(libsql|https?|wss?):/i.test(a[0])) throw refusal("connect", "a libsql server");
+        a[0] = inside(a[0]);
+      };
+      const before = {
+        databaseOpen: local,
+        databaseOpenWithSync: () => { throw refusal("connect", "a libsql server"); },
+        databaseExecSync: check.exec, databasePrepareSync: check.prepare, databaseExecAsync: check.exec, databasePrepareAsync: check.prepare,
+        databaseLoadExtension: check.loadExtension,
+      };
+      for (const n of Object.keys(before)) if (typeof native[n] === "function") put[n] = covered(native[n], before[n]);
+    } else if (native && typeof native.Database === "function") {
+      // better-sqlite3 (where backup is given the file third), sqlite3, and the packages made from them.
+      put.Database = guardedDriver(native.Database, { backup: (a) => { const to = a.find((x, i) => i > 1 && typeof x === "string"); if (to !== undefined && !isOurs(to)) throw refusal("open", to); } });
+      const second = (T, before) => new Proxy(T, { construct: (C, args, N) => { before(args[1]); return Reflect.construct(C, args, N); } });
+      if (typeof native.Statement === "function" && native.Backup) put.Statement = second(native.Statement, checkSql);
+      if (typeof native.Backup === "function") put.Backup = second(native.Backup, (to) => { if (typeof to === "string" && !isOurs(to)) throw refusal("open", to); });
+    } else if (!HARMLESS.test(name)) note("unwatched", name);
+    if (Object.keys(put).length) {
+      try {
+        for (const n of Object.keys(put)) Object.defineProperty(native, n, { value: put[n], writable: true, configurable: true, enumerable: true });
+      } catch {
+        module.exports = Object.assign({}, native, put);
+      }
+    }
+    return result;
+  };
+
+  // Processes and workers it starts: with the guard, whatever environment they're given.
+  const option = "--require " + JSON.stringify(__filename.split(path.sep).join("/"));
+  const withGuard = (value) => (value && value.includes(option) ? value : option + (value ? " " + value : ""));
+  const guardedEnv = (env) => {
+    const out = { ...(env || process.env) };
+    const name = process.platform === "win32" ? Object.keys(out).find((k) => k.toUpperCase() === "NODE_OPTIONS") || "NODE_OPTIONS" : "NODE_OPTIONS";
+    out[name] = withGuard(out[name]);
+    return out;
+  };
+  const RUNTIME = new RegExp(__RUNTIME__, "i");
+  const SKIPS = new RegExp(__SKIPS__, "i");
+  const INSTALLS = new RegExp(__INSTALLS__, "i");
+  const readShell = __SHELL__;
+  const WINDOWS = process.platform === "win32";
+  const stop = (what) => {
+    note("blocked", what);
+    throw new Error("Sentinly's copy of the app can't start " + what);
+  };
+  // A command that would change something outside the copy. It fails, as it would without permission.
+  const refuse = (word) => Object.assign(refusal("open", word), { command: true });
+  const unwatched = (what) => note("unwatched", what);
+  const nameOf = (file) => path.basename(WINDOWS ? file : file.replace(/\\/g, "/")).replace(/^@/, "").replace(/\.(exe|cmd|bat)$/i, "");
+
+  // These only print or look, whatever they're given, or change nothing but the shell itself.
+  const LOOKS = /^(which|where|whereis|uname|ldd|getconf|sw_vers|ps|pgrep|cat|echo|echo\.|printf|ls|dir|type|grep|egrep|fgrep|head|tail|wc|cut|tr|pwd|dirname|basename|printenv|seq|true|false|:|test|\[|\[\[|exit|return|break|continue|shift|export|set|setlocal|endlocal|unset|local|declare|typeset|readonly|read|umask|ulimit|hash|sleep|wait|rem|title|ver|cls|chcp)$/i;
+  // These change files, and only the ones they're given.
+  const FILES = /^(mkdir|md|cp|copy|xcopy|mv|move|ren|rename|rm|del|erase|rmdir|rd|unlink|touch|ln|mklink|tee|truncate|chmod)$/i;
+  const SHELLS = /^(sh|bash|zsh|dash|ksh|cmd|powershell|pwsh)$/i;
+
+  // Where a word of a command leads: "in" the copy (or the temp folder), "out" of it, or "unsure".
+  // The folders are all the ones the shell may be in by then, or undefined when that can't be told.
+  const leads = (w, folders, follow) => {
+    if (/^(\/dev\/(null|zero|stdin|stdout|stderr|tty|fd\/\d+)|nul|con)$/i.test(w.text) || w.text === "") return "in";
+    if (/^\/dev\//.test(w.text)) return "out";
+    if (!w.known) return "unsure";
+    let text = w.text;
+    if (w.glob !== undefined) {
+      if (/[\\/]/.test(text.slice(w.glob))) return "unsure";
+      text = text.slice(0, w.glob).replace(/[^\\/]*$/, "") || ".";
+      follow = true;
+    }
+    if (!folders && !path.isAbsolute(text)) return "unsure";
+    return (folders || ["."]).every((f) => mayChange(path.resolve(f, text), follow || /[\\/]$/.test(text), false)) ? "in" : "out";
+  };
+
+  const checkFiles = (name, rest, folders, windows) => {
+    const given = [];
+    let [flags, all] = [true, !/^(cp|copy|xcopy)$/i.test(name)];
+    for (const w of rest) {
+      if (flags && w.text === "--") flags = false;
+      else if (flags && (/^-./.test(w.text) || (windows && /^\/[a-z?-]+(:\S*)?$/i.test(w.text)))) {
+        // cp -t /somewhere a b
+        if (/^(-\w*t|--target)/.test(w.text)) all = true;
+        const at = w.text.search(/=|[\\/~]|\.\./);
+        if (at > 0 && w.text[0] === "-") given.push({ ...w, text: w.text.slice(at).replace(/^=/, "") });
+      } else given.push(w);
+    }
+    // What a copy is made from is only read. Removing or moving a link leaves what it leads to alone.
+    const stays = /^(rm|del|erase|rmdir|rd|unlink|mv|move|ren|rename)$/i.test(name);
+    const last = given[given.length - 1];
+    const found = (all ? given : given.slice(-1)).flatMap((w) => [[w, leads(w, folders, !stays)], ...(w === last && /^(mv|move)$/i.test(name) ? [[w, leads(w, folders, true)]] : [])]);
+    const out = found.find(([, where]) => where === "out");
+    if (out) throw refuse(out[0].text);
+    if (found.some(([, where]) => where === "unsure")) unwatched(name);
+  };
+
+  // Which of git's and the package managers' own commands it is, past the options that take a value.
+  const subcommand = (rest, takesValue) => {
+    for (let i = 0; i < rest.length; i++) {
+      if (takesValue.test(rest[i].text)) i++;
+      else if (!/^-/.test(rest[i].text)) return i;
+    }
+    return -1;
+  };
+  const checkGit = (rest) => {
+    const at = subcommand(rest, /^(-C|-c|--git-dir|--work-tree|--namespace|--config-env|--exec-path)$/);
+    if (at === -1 && rest.every((w) => /^(-v|--version|-h|--help)$/.test(w.text))) return;
+    const sub = at === -1 ? "" : rest[at].text;
+    // A setting given with -c can run a program of its own, and --output writes a file.
+    const plain = rest.every((w, i) => w.known && !(i < at && /^(-c|--config-env|--exec-path)/.test(w.text)) && !/^--(output|ext-diff|textconv)/.test(w.text));
+    if (!plain || !/^(rev-parse|log|status|describe)$/.test(sub)) unwatched(/^[a-z-]+$/.test(sub) ? "git " + sub : "git");
+  };
+  const checkPackages = (name, rest) => {
+    const at = subcommand(rest, /^(--prefix|-C|--dir|--cwd|--filter|-F|-w|--workspace)$/);
+    const sub = at === -1 ? "" : rest[at].text;
+    if (/^(npx|pnpx)$/i.test(name) || (at !== -1 && /^(run|run-script|start|test|exec)$/.test(sub))) return;
+    // Plain yarn installs too.
+    const changes = at === -1 ? /^yarn/i.test(name) && !rest.some((w) => /^(-v|--version)$/.test(w.text)) : !rest[at].known || INSTALLS.test(sub) || /^(publish|unpublish|version|pkg|init|create|patch|global|enable|disable|prepare|use|audit|cache|store|set|login|logout)$/.test(sub) || (sub === "config" && !/^(get|list|ls)$/.test(rest[at + 1]?.text || ""));
+    if (changes) unwatched(/^[a-z-]+$/.test(sub) ? name + " " + sub : name);
+  };
+
+  // Tools start these all the time, in a way that changes nothing. Any other way is written down.
+  const looksOnly = (name, args, folders) => {
+    const words = args.map((w) => w.text);
+    if (/^openssl$/i.test(name)) return words[0] === "version";
+    if (/^ldconfig$/i.test(name)) return words.every((a) => /^-[pNXv]*p[NXv]*$/.test(a)) && words.length > 0;
+    if (/^reg$/i.test(name)) return /^query$/i.test(words[0] || "");
+    if (/^sysctl$/i.test(name)) return !words.some((a) => /^-\w*[wpf]|=/.test(a));
+    if (/^taskkill$/i.test(name)) return words.some((a) => /^[/-]pid$/i.test(a)) && !words.some((a) => /^[/-](im|fi)$/i.test(a));
+    if (/^sass$/i.test(name)) return words.includes("--embedded");
+    if (/^esbuild$/i.test(name)) return args.every((w) => { const m = /^--(?:outfile|outdir|metafile|mangle-cache)=(.*)$/.exec(w.text); return !m || leads({ ...w, text: m[1] }, folders, true) === "in"; });
+    return false;
+  };
+  // A command written in JavaScript, like the ones packages bring: Node.js runs it, with the guard.
+  const isNodes = (file, env, folders) => {
+    const dirs = /[\\/]/.test(file) ? folders || [] : String(env[Object.keys(env).find((k) => (WINDOWS ? k.toUpperCase() : k) === "PATH")] || "").split(path.delimiter);
+    for (const dir of dirs) for (const ext of WINDOWS ? [".exe", ".cmd", ".bat", ""] : [""]) {
+      const at = path.resolve(dir || ".", file + ext);
+      if (!there(at)) continue;
+      const start = Buffer.alloc(2048);
+      try {
+        const fd = fs.openSync(at, "r");
+        try { fs.readSync(fd, start, 0, start.length, 0); } finally { fs.closeSync(fd); }
+      } catch { continue; }
+      const text = start.toString("latin1");
+      if (/^#![^\n]*\bnode\b/.test(text)) return true;
+      // The small script a package manager puts in .bin, which starts Node.js.
+      return /[\\/]\.bin[\\/]/.test(at) && /^(#!\/bin\/sh|@)/i.test(text) && /(^|[\s"=/\\])node(\.exe)?["\s]/.test(text);
+    }
+    return false;
+  };
+
+  const checkShell = (text, env, folders, windows) => {
+    if (RUNTIME.test(text) || SKIPS.test(text)) stop(text.slice(0, 120));
+    const vars = windows ? Object.fromEntries(Object.entries(env).map(([k, v]) => [k.toUpperCase(), v])) : env;
+    const outer = [];
+    for (const { words, writes, scope } of readShell(text, vars, windows)) {
+      if (scope === "in") outer.push(folders);
+      else if (scope === "out") folders = outer.pop();
+      else {
+        // The shell writes these itself. One that can't be told from here isn't tried.
+        for (const w of writes) if (leads(w, folders, true) !== "in") throw refuse(w.text);
+        folders = checkCommand(words, env, folders, windows);
+      }
+    }
+    return folders;
+  };
+  const checkShellProgram = (name, rest, env, folders) => {
+    const texts = rest.map((w) => w.text);
+    const line = texts.join(" ");
+    if (RUNTIME.test(line) || SKIPS.test(line)) stop(line.slice(0, 120));
+    if (/^(powershell|pwsh)$/i.test(name)) return unwatched(name);
+    if (/^cmd$/i.test(name)) {
+      // Windows gets it all as one line, so "/d /s /c" may be one word, and /c may touch what follows.
+      const given = /^\s*(?:\/(?![ck])[a-z?](?::\w+)?\s*)*\/[ck]\s*([\s\S]*)$/i.exec(line);
+      if (!given || rest.some((w) => !w.known)) return unwatched(name);
+      return void checkShell(given[1].replace(/^\s*"([\s\S]*)"\s*$/, "$1"), env, folders, true);
+    }
+    const at = texts.findIndex((a) => /^-[a-z]*c$/i.test(a));
+    if (at === -1) {
+      // A script in a file, or whatever is sent to it.
+      const script = texts.find((a) => !/^[-+]/.test(a));
+      if (!managed && !texts.includes("--version")) unwatched(script ? path.basename(script) : name);
+      return;
+    }
+    const given = rest.slice(at + 1).find((w) => !/^-/.test(w.text));
+    if (given && !given.known) return unwatched(name);
+    if (given) checkShell(given.text, env, folders, false);
+  };
+
+  // One command, wherever it was given. Says which folders the shell may be in after it.
+  const checkCommand = (words, env, folders, windows) => {
+    while (words.length && /^[A-Za-z_]\w*\+?=/.test(words[0].text)) words = words.slice(1);
+    if (!words.length) return folders;
+    const [first, ...rest] = words;
+    if (!first.known) {
+      unwatched(/^\$\{?\w+\}?$/.test(first.text) ? first.text : "a command its shell puts together");
+      return folders;
+    }
+    const name = nameOf(first.text);
+    if (/^(bun|bunx|deno)$/i.test(name)) stop(name);
+    if (/^(exec|command|builtin|time|nohup|env|call)$/i.test(name)) {
+      if (/^env$/i.test(name)) { const line = "env " + rest.map((w) => w.text).join(" "); if (SKIPS.test(line)) stop(line.slice(0, 120)); }
+      if (!/^-/.test(rest[0]?.text || "")) return checkCommand(rest, env, folders, windows);
+      if (!/^-v$/i.test(rest[0].text)) unwatched(name);
+      return folders;
+    }
+    if (/^(cd|chdir|pushd|popd)$/i.test(name)) {
+      const to = rest.find((w) => !/^(-.+|\/d)$/i.test(w.text));
+      if (/^popd$/i.test(name) || !folders || (to ? !to.known || to.glob !== undefined || to.text === "-" : !windows && !env.HOME)) return undefined;
+      // It may fail, or not be reached, so the folder it was in still counts.
+      const after = [...new Set([...folders, ...folders.map((f) => (to ? path.resolve(f, to.text) : windows ? f : env.HOME))])];
+      return after.length > 64 ? undefined : after;
+    }
+    if (/^(eval|trap)$/i.test(name)) {
+      const code = /^eval$/i.test(name) ? rest : rest.slice(0, 1);
+      if (code.every((w) => w.known)) return checkShell(code.map((w) => w.text).join(" "), env, folders, windows);
+      unwatched("a command its shell puts together");
+      return undefined;
+    }
+    if (/^(source|\.)$/i.test(name)) {
+      unwatched(rest[0] ? path.basename(rest[0].text) : name);
+      return undefined;
+    }
+    // A file of the app's own with the name of a well-known program isn't that program.
+    const own = /[\\/]/.test(first.text) && (!folders || folders.some((f) => under(realOf(path.resolve(f, first.text)), root)));
+    if (SHELLS.test(name)) checkShellProgram(name, rest, env, folders);
+    else if (FILES.test(name) && !own) checkFiles(name, rest, folders, windows);
+    else if (/^git$/i.test(name) && !own) checkGit(rest);
+    else if (/^(npm|npx|pnpm|pnpx|yarn|yarnpkg|corepack)$/i.test(name)) checkPackages(name, rest);
+    else if (!/^(node|nodejs)$/i.test(name) && !(LOOKS.test(name) && !own) && !looksOnly(name, rest, folders) && !isNodes(first.text, env, folders)) unwatched(name);
+    return folders;
+  };
+
+  const checkProgram = (file, args, env, cwd) => {
+    const name = nameOf(String(file));
+    const list = (args || []).map(String);
+    const from = path.resolve(asPath(cwd || "."));
+    if (/^query-engine/i.test(name)) stop("Prisma's separate query engine");
+    else if (/^(schema|migration)-engine/i.test(name)) {
+      const value = (flag) => { const i = list.findIndex((a) => flag.test(a)); return i === -1 ? undefined : list[i + 1]; };
+      const given = value(/^--datasource$/);
+      if (given !== undefined) {
+        let url = given;
+        if (/^\s*\{/.test(given)) url = JSON.parse(given).url;
+        if (url !== undefined) checkPrismaUrl(url, from);
+      }
+      const schemas = value(/^(-d|--datamodels?)$/);
+      for (const f of schemas ? schemas.split(",") : []) if (path.isAbsolute(f) && there(f)?.isFile()) checkPrisma(readFileSync(f, "utf8"), undefined, env, path.dirname(f));
+    } else checkCommand([String(file), ...list].map((text) => ({ text, known: true })), env, [from], WINDOWS);
+  };
+  const checkLine = (text, shell, env, cwd) => {
+    const file = typeof shell === "string" ? shell : WINDOWS ? "cmd" : "sh";
+    checkProgram(file, [/^cmd$/i.test(nameOf(file)) ? "/c" : "-c", text], env, cwd);
+  };
+  const spawn = cp.ChildProcess.prototype.spawn;
+  cp.ChildProcess.prototype.spawn = function (options) {
+    if (options && typeof options === "object") {
+      const env = guardedEnv(options.envPairs && Object.fromEntries(options.envPairs.map((e) => [e.slice(0, e.indexOf("=", 1)), e.slice(e.indexOf("=", 1) + 1)])));
+      try {
+        checkProgram(options.file, (options.args || []).slice(1), env, options.cwd);
+      } catch (e) {
+        if (!e.command) throw e;
+        // In its place, one that says why and fails: the app hears it the way it hears any failure.
+        env.SENTINLY_SAYS = e.message;
+        Object.assign(options, { file: process.execPath, args: [process.execPath, "-e", "console.error(process.env.SENTINLY_SAYS);process.exitCode=1"], windowsVerbatimArguments: false });
+      }
+      options.envPairs = Object.entries(env).filter(([, v]) => v !== undefined).map(([k, v]) => k + "=" + v);
+    }
+    return Reflect.apply(spawn, this, arguments);
+  };
+  const optionsIn = (args, from) => args.findIndex((a, i) => i >= from && a !== null && typeof a === "object" && !Array.isArray(a));
+  const withOptions = (args, from, change) => {
+    const at = optionsIn(args, from);
+    const o = at === -1 ? {} : args[at];
+    const out = at === -1 ? args.filter((a) => a !== undefined && a !== null) : [...args];
+    out[at === -1 ? out.length : at] = change(o);
+    return out;
+  };
+  for (const name of ["spawnSync", "execFileSync", "execSync"]) {
+    const run = cp[name];
+    cp[name] = function (...args) {
+      return Reflect.apply(run, this, withOptions(args, 1, (o) => {
+        const env = guardedEnv(o.env);
+        if (name === "execSync" || o.shell) checkLine([args[0], ...(Array.isArray(args[1]) ? args[1] : [])].join(" "), o.shell, env, o.cwd);
+        else checkProgram(args[0], Array.isArray(args[1]) ? args[1] : [], env, o.cwd);
+        return { ...o, env };
+      }));
+    };
+  }
+  if (typeof process.execve === "function") {
+    const execve = process.execve;
+    process.execve = function (file, args, env) {
+      const given = guardedEnv(env);
+      checkProgram(file, (args || []).slice(1), given);
+      return Reflect.apply(execve, this, [file, args || [], given]);
+    };
+  }
+  const Worker = workers.Worker;
+  workers.Worker = class extends Worker {
+    constructor(file, options) {
+      const o = { ...options };
+      if (o.env && typeof o.env === "object") o.env = { ...o.env, NODE_OPTIONS: withGuard(o.env.NODE_OPTIONS) };
+      if (o.execArgv) o.execArgv = ["--require", __filename, ...o.execArgv];
+      super(file, o);
+    }
+  };
+  Object.defineProperty(workers.Worker, "name", { value: "Worker" });
+
+  Module.syncBuiltinESMExports();
+  // Everything is in place: Sentinly stops a process that never says so.
+  if (workers.isMainThread) writeFileSync(path.join(control, "guarded", String(process.pid)), "");
+}
+`;

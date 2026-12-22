@@ -137,7 +137,11 @@ export function renderReport({ run, lock, command = "npx sentinly", review, fram
   const rowColour = (a: string) => worst(entries.filter((e) => e.action === a)) ?? "grey";
 
   const notTried = [
+    ...(run.rolesNotTried ?? []).map((r) => `<li>Everything as <code>${esc(r)}</code>: your code names this kind of user, but Sentinly couldn't make one</li>`),
     ...run.skipped.map((s) => `<li><code>${esc(s.action)}</code>: ${esc(s.reason)}</li>`),
+    ...(run.refused ?? []).map((s) => `<li>Anything that needs <code>${esc(s)}</code>: Sentinly's copy of the app isn't allowed to reach other services, so your real ones aren't used</li>`),
+    ...(run.blocked ?? []).map((s) => `<li>Anything that needs <code>${esc(s)}</code>: it's outside Sentinly's copy of the app, so the copy was kept from it</li>`),
+    ...(run.unwatched ?? []).map((s) => `<li>What <code>${esc(s)}</code> does: your app ran it, and Sentinly only watches Node.js code</li>`),
     ...(run.partly ?? []).map((s) => `<li><code>${esc(s.action)}</code>, only in part: ${esc(s.reason)}</li>`),
     ...[...new Map(run.tries.filter((t) => t.result === "skipped").map((t) => [`${t.action}|${t.reason}`, t])).values()].map(
       (t) => `<li><code>${esc(t.action)}</code> as ${esc(roleName(t.role))}: ${esc(t.reason ?? "skipped")}</li>`,

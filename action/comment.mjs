@@ -14,7 +14,8 @@ export function commentBody(result, exit) {
   const changes = result?.changes ?? [];
   const open = result?.open ?? [];
   const fixed = result?.fixed ?? [];
-  if (!changes.length && !open.length) {
+  const untried = result?.untried ?? [];
+  if (!changes.length && !open.length && !untried.length) {
     return `${MARK}\n### Sentinly: no changes in who can do what\n\nEvery role and action gives the same result as \`sentinly.lock\`.${fixed.length ? ` ${fixed.length} entr${fixed.length === 1 ? "y" : "ies"} marked wrong now behave differently: approve them once they're right.` : ""}\n`;
   }
   const colour = { red: "🔴 red", yellow: "🟡 yellow", green: "🟢 green", expected: "🟢 expected", grey: "⚪ not tried" };
@@ -25,13 +26,16 @@ export function commentBody(result, exit) {
   };
   const lines = [
     MARK,
-    `### Sentinly: ${changes.length} change${changes.length === 1 ? "" : "s"} in who can do what`,
+    !changes.length && !open.length ? `### Sentinly: ${untried.length} new route${untried.length === 1 ? "" : "s"} not tried` : `### Sentinly: ${changes.length} change${changes.length === 1 ? "" : "s"} in who can do what`,
     "",
   ];
   if (changes.length) {
     const sorted = [...changes].sort((a, b) => rank(a.entry.colour) - rank(b.entry.colour));
     lines.push("| | Now | What happens | Id |", "|---|---|---|---|", ...sorted.slice(0, 50).map(row));
     if (sorted.length > 50) lines.push("", `…and ${sorted.length - 50} more. The full list is in \`sentinly check\`'s output.`);
+  }
+  if (untried.length) {
+    lines.push("", `**New in the code, and not tried (${untried.length}):**`, ...untried.slice(0, 20).map((u) => `- \`${escape(u.action)}\`: ${escape(u.reason)}`));
   }
   if (open.length) {
     lines.push("", `**Still marked wrong (${open.length}):**`, ...open.slice(0, 20).map((e) => `- \`${e.id}\` ${escape(e.sentence ?? e.action)}`));

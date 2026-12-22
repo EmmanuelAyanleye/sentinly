@@ -2,6 +2,7 @@
 // and write the lock file (or sentinly.lock.new when one already exists).
 import type { ConfirmOptions } from "../config/confirm.js";
 import { loadConfig } from "../config/load.js";
+import { copyLimits } from "../copy/run.js";
 import type { FetchLike } from "../http.js";
 import type { RunResult } from "../run/engine.js";
 import { readLockForMap, writeMapLock, type WrittenLock } from "../lock/file.js";
@@ -57,6 +58,7 @@ export function formatMap({ result, saved, written, report }: MapOutcome): strin
   ];
   const notTried = result.tries.filter((t) => t.result === "skipped").length + result.skipped.length;
   if (notTried) lines.push(`${notTried} not tried. The reasons are in the raw results.`);
+  lines.push(...copyLimits(result));
   if (result.leftovers.length) lines.push(`Couldn't clean up: ${result.leftovers.join("; ")}`);
   return lines.join("\n");
 }

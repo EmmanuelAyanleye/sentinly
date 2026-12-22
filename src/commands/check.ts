@@ -13,6 +13,7 @@ import { contextFromLock, inScope, mergeScoped, type Scope } from "../lock/scope
 import { sentence } from "../report/hints.js";
 import { writeReport } from "../report/write.js";
 import { runMainPass, type RunResult } from "../run/engine.js";
+import { copyLimits, withCopy } from "../copy/run.js";
 import { ensureGitignore } from "../run/store.js";
 import { saveRun } from "../run/store.js";
 
@@ -44,6 +45,8 @@ export interface CheckOutcome {
   open: LockEntry[];
   /** Entries marked wrong whose result changed: ready to approve. */
   fixed: Array<{ before: LockEntry; after?: LockEntry }>;
+  /** Routes added to the code that couldn't be tried, and why. */
+  untried: Array<{ action: string; reason: string }>;
   exit: 0 | 1;
   saved: string;
   report: string;
@@ -53,13 +56,17 @@ export interface CheckOutcome {
 /** Run the app and build its entries, saving the raw results. Shared by map, check and replay. */
 export async function runAndBuild(loaded: LoadedConfig, options: RunOptionsBase & { keepAnswers?: boolean; save?: boolean; old?: Lock }) {
   const http = new HttpClient(options.fetchImpl);
-  const result = await runMainPass(loaded, http, {
-    confirm: options.confirm ?? {},
-    ...(options.log ? { log: options.log } : {}),
-    ...(options.scope ? { scope: options.scope } : {}),
-    ...(options.keepAnswers ? { keepAnswers: true } : {}),
-    ...(options.old ? { corsMarked: options.old.entries.filter((e) => e.pass === "main" && e.notes?.includes("cors_any_origin")).map((e) => `${e.action}\n${e.role}\n${e.target}`) } : {}),
-  });
+  // With start in the config, the run gets a throwaway copy of the app, gone when it's done.
+  const result = await withCopy(loaded, options.log ?? (() => {}), () =>
+    runMainPass(loaded, http, {
+      confirm: options.confirm ?? {},
+      ...(options.log ? { log: options.log } : {}),
+      ...(options.scope ? { scope: options.scope } : {}),
+      ...(options.keepAnswers ? { keepAnswers: true } : {}),
+      ...(options.old ? { corsMarked: options.old.entries.filter((e) => e.pass === "main" && e.notes?.includes("cors_any_origin")).map((e) => `${e.action}\n${e.role}\n${e.target}`) } : {}),
+    }),
+  );
+  for (const what of ["refused", "blocked", "unwatched"] as const) if (loaded[what]?.length) result[what] = loaded[what];
   const saved = options.save === false ? "" : saveRun(loaded.dir, result);
   return { result, saved, entries: buildEntries(result.tries, loaded.config, contextFromLock(options.old?.entries, options.scope)) };
 }
@@ -92,18 +99,24 @@ export async function runCheck(options: RunOptionsBase = {}): Promise<CheckOutco
     if (n && n.result === e.result && n.colour === e.colour) open.push(e);
     else fixed.push({ before: e, ...(n ? { after: n } : {}) });
   }
-  return { changes, open, fixed, exit: changes.length || open.length ? 1 : 0, saved, report, result };
+  const untried = result.skipped.filter((s) => result.fresh?.includes(s.action));
+  return { changes, open, fixed, untried, exit: changes.length || open.length || untried.length ? 1 : 0, saved, report, result };
 }
 
 const mark = { added: "+", removed: "-", changed: "~" } as const;
 
 export function formatCheck(o: CheckOutcome): string {
   const lines: string[] = [];
-  if (o.changes.length === 0) lines.push("No changes since your last approval.");
+  const news = `${o.untried.length} new route${o.untried.length === 1 ? "" : "s"} in your code couldn't be tried`;
+  if (o.changes.length === 0) lines.push(o.untried.length ? `${news}. Nothing else changed since your last approval.` : "No changes since your last approval.");
   else lines.push(`${o.changes.length} change${o.changes.length === 1 ? "" : "s"} since your last approval:`);
   for (const c of o.changes) {
     const what = c.kind === "changed" ? `${c.before!.colour} → ${c.entry.colour}` : c.entry.colour;
     lines.push(`  ${mark[c.kind]} ${c.entry.id}  ${what.padEnd(16)} ${sentence(c.entry)}`);
+  }
+  if (o.untried.length) {
+    if (o.changes.length) lines.push("", `${news}:`);
+    for (const u of o.untried) lines.push(`  ? ${u.action}: ${u.reason}`);
   }
   if (o.fixed.length) {
     lines.push("", "Fixed (marked wrong before, different now). Approve the new result:");
@@ -113,6 +126,9 @@ export function formatCheck(o: CheckOutcome): string {
     lines.push("", `Still marked wrong (${o.open.length}):`);
     for (const e of o.open) lines.push(`  ✗ ${e.id}  ${sentence(e)}`);
   }
+  const limits = copyLimits(o.result);
+  if (o.result.leftovers.length) limits.push(`Couldn't clean up: ${o.result.leftovers.join("; ")}`);
+  if (limits.length) lines.push("", ...limits);
   if (o.changes.length) lines.push("", "Approve what's right with: sentinly approve <ids> (or --all). Replay one with: sentinly replay <id>");
   lines.push(`Report: ${o.report}`);
   return lines.join("\n");

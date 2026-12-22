@@ -66,10 +66,12 @@ export interface Answers {
 }
 
 const SOURCE_EXT = /\.(js|mjs|cjs|ts|tsx|py|php|rb)$/;
-const SKIP_DIR = new Set(["node_modules", ".git", "dist", "build", ".venv", "venv", "__pycache__", "vendor", "sentinly", "coverage", ".next"]);
+const SKIP_DIR = new Set(["node_modules", ".git", "dist", "build", ".venv", "venv", "__pycache__", "vendor", "sentinly", "coverage", ".next", "test", "tests", "__tests__", "__mocks__"]);
+/** Tests declare routes of their own, which the app doesn't have. */
+const TEST_FILE = /\.(test|spec|e2e)\.[a-z]+$/;
 
 /** Source files of the project, small enough to read, at most a few hundred. */
-function sourceFiles(dir: string, out: string[] = [], depth = 0): string[] {
+export function sourceFiles(dir: string, out: string[] = [], depth = 0): string[] {
   if (depth > 6 || out.length > 400) return out;
   for (const name of readdirSync(dir)) {
     if (name.startsWith(".") && name !== ".") continue;
@@ -82,7 +84,7 @@ function sourceFiles(dir: string, out: string[] = [], depth = 0): string[] {
     }
     if (st.isDirectory()) {
       if (!SKIP_DIR.has(name)) sourceFiles(path, out, depth + 1);
-    } else if (SOURCE_EXT.test(name) && st.size < 500_000) out.push(path);
+    } else if (SOURCE_EXT.test(name) && !TEST_FILE.test(name) && st.size < 500_000) out.push(path);
   }
   return out;
 }
@@ -126,7 +128,7 @@ const DEFAULT_URL: Record<Framework, string> = {
 /** Express-style routes: app.get("/api/x/:id", …), router.post('/y', …). */
 export function readRoutes(code: string, dynamic: string[] = []): Route[] {
   const out: Route[] = [];
-  const re = /\b(?:app|router|api|server)\s*\.\s*(get|post|put|patch|delete)\s*\(\s*(["'`])(\/[^"'`]*)\2/gi;
+  const re = /\b(?:app|router|api|server|fastify)\s*\.\s*(get|post|put|patch|delete)\s*\(\s*(["'`])(\/[^"'`]*)\2/gi;
   for (const m of code.matchAll(re)) {
     // A template literal with ${...} is built at run time; sentinly.yml would read it from the environment.
     if (m[3]!.includes("${")) {
@@ -139,13 +141,13 @@ export function readRoutes(code: string, dynamic: string[] = []): Route[] {
   return out;
 }
 
-/** Role names listed together, like ["customer", "staff", "admin"] or CHECK (role IN (...)). */
-export function readRoles(code: string): string[] {
+/** Role names listed together, like ["customer", "staff", "admin"] or CHECK (role IN (...)). Only names sentinly.yml can spell, unless any case will do. */
+export function readRoles(code: string, anyCase = false): string[] {
   const lists = [
     ...code.matchAll(/ROLES\s*=\s*\[([^\]]+)\]/g),
     ...code.matchAll(/role\s+IN\s*\(([^)]+)\)/gi),
     ...code.matchAll(/Literal\[([^\]]+)\]/g),
-  ].map((m) => [...m[1]!.matchAll(/["']([a-z][a-z0-9_-]*)["']/g)].map((x) => x[1]!));
+  ].map((m) => [...m[1]!.matchAll(anyCase ? /["']([a-z][a-z0-9_-]*)["']/gi : /["']([a-z][a-z0-9_-]*)["']/g)].map((x) => x[1]!));
   const best = lists.filter((l) => l.length >= 2).sort((a, b) => b.length - a.length)[0];
   return best ? [...new Set(best)] : [];
 }
@@ -479,6 +481,13 @@ function helperText(dir: string, framework: Framework, a: Answers, log: (line: s
     throw err;
   }
 }
+
+/**
+ * Roles that surely may act on other people's records: the guess for can_access_others. Only plain
+ * staff words. An owner, an agent or a team_admin may be a customer like any other, and a wrong
+ * guess hides a hole, while a missing one only shows a red that's easy to accept.
+ */
+export const STAFF_LIKE = /^(((super|site|system|platform)[_-]?)?admin(istrator)?|staff|support|moderator|super[_-]?user)$/i;
 
 /** What init says when the config is already there. */
 export const alreadyThere = (file: string): string => `${file} already exists. To write over it, run the same command with --force at the end, like: sentinly init --force`;

@@ -30,7 +30,8 @@ export function thingOf(action: string): string {
 
 const VERB: Record<string, string> = { GET: "read", HEAD: "read", POST: "used", PUT: "replaced", PATCH: "edited", DELETE: "deleted" };
 
-const article = (word: string) => (/^[aeiou]/i.test(word) ? "an" : "a");
+/** a or an, by sound: an admin, but a user. */
+export const article = (word: string) => (/^[aeiou]/i.test(word) && !/^(us|uni|eu|one)/i.test(word) ? "an" : "a");
 const role = (r: string) => r.replace(/_/g, " ");
 
 /** Whose record, around the thing: ["a customer's", " in another organisation"]. */

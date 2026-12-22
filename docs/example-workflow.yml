@@ -16,6 +16,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      # If npx sentinly set your project up, this is all it needs: Sentinly starts its own copy.
+      #   - run: npm ci                            # in your API's folder
+      #   - uses: EmmanuelAyanleye/sentinly/action@main
+      # Otherwise, start the app and say where it is:
       - run: docker compose up -d                 # your app and its test database
       - run: npx wait-on http://localhost:8000/health
       - uses: EmmanuelAyanleye/sentinly/action@main   # until the first release is tagged
