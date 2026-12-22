@@ -63,7 +63,8 @@ export function assumptionsOf(config: Config, entries: LockEntry[]): Assumption[
       confidence: theirs ? "high" : was.confidence,
       reason: theirs ? YOU_SAID : was.reason,
       by: theirs ? "you" : "guess",
-      hides: decided ? red(recolour(entries, without(config, { kind, about })), concerns) - risky : 0,
+      // Counted everywhere: what's public here can be why something else isn't a leak.
+      hides: decided ? red(recolour(entries, without(config, { kind, about })), () => true) - red(entries, () => true) : 0,
       risky,
     };
   };

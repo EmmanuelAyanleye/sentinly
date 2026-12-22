@@ -5,6 +5,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { formatAuto, runAuto, type AutoOutcome } from "../src/commands/auto.js";
 import { FixError } from "../src/commands/fix.js";
+import { assumptionId } from "../src/config/assumptions.js";
 import { smallApp, TASKS } from "./small-app.js";
 
 // Tasks anyone can read, signed in or not.
@@ -37,8 +38,22 @@ describe("Sentinly's guesses", () => {
     expect(formatAuto(first)).toContain("Sentinly made 1 guess about what's public. Check them in the report.");
     expect(yml(dir)).toMatchObject({ public: [READ], assumptions: { public: { [READ]: { public: true, confidence: "high", by: "guess" } } } });
 
+    // Somebody approved the map while it was still public.
+    const lockFile = join(dir, "sentinly/sentinly.lock");
+    const lock = JSON.parse(readFileSync(lockFile, "utf8")) as { entries: Array<Record<string, any>> };
+    for (const e of lock.entries) Object.assign(e, { approved: true, verdict: "expected" });
+    writeFileSync(lockFile, JSON.stringify(lock, null, 2));
+
     const fixed = await run(dir, { fix: [the(first).id] });
     expect(redActions(fixed)).toContain(READ);
+    // As many as it said, and what was approved as public isn't approved as a hole.
+    const red = fixed.check!.now.filter((e) => e.colour === "red").length - first.map!.written.lock.entries.filter((e) => e.colour === "red").length;
+    expect(red).toBe(the(first).hides);
+    const kept = (JSON.parse(readFileSync(lockFile, "utf8")) as typeof lock).entries;
+    const now = kept.filter((e) => e.action === READ && e.colour === "red");
+    expect(now.length).toBeGreaterThan(0);
+    expect(now.every((e) => !e.approved && e.verdict === "unreviewed")).toBe(true);
+    expect(kept.filter((e) => e.action === "GET /tasks").every((e) => e.approved)).toBe(true);
     expect(formatAuto(fixed)).toContain("read a member's task");
     expect(fixed.check!.changes).toEqual([]);
     expect(yml(dir).public).toBeUndefined();
@@ -92,6 +107,8 @@ describe("Sentinly's guesses", () => {
     expect(bad).toBeInstanceOf(FixError);
     expect((bad as Error).message).toContain(`${the(o).id}  ${READ} is not public on purpose`);
     await expect(run(dir, { fix: [the(o).id], right: [the(o).id] })).rejects.toThrow("both right and wrong");
+    // One id says it's public, the other that it isn't. Marking both wrong can't be meant.
+    await expect(run(dir, { fix: [assumptionId(READ, true), assumptionId(READ, false)] })).rejects.toThrow(`two different things about ${READ}`);
     expect([readFileSync(join(dir, "sentinly.yml"), "utf8"), readFileSync(join(dir, "sentinly/sentinly.lock"), "utf8")]).toEqual(before);
   }, 60_000);
 
@@ -118,6 +135,25 @@ describe("Sentinly's guesses", () => {
     const fixed = await run(dir, { fix: [the(o).id] });
     expect(redActions(fixed)).not.toContain(READ);
   }, 60_000);
+
+  // One hole, and one thing in the project that has a public word in it without meaning it.
+  const HOLE = (comment = "", more = "") => TASKS().replace('app.post("/tasks"', `${comment}\napp.get("/all-tasks", (req, res) => res.json(200, tasks.filter(Boolean)));\n${more}\napp.post("/tasks"`).replace("if (at === -1)", "if (at === -1 || tasks[at].owner !== req.user.id)");
+  it("never lets a word hide a hole", async () => {
+    const table = (cell: string) => ({ "README.md": `| Route | Who |\n|---|---|\n| \`GET /all-tasks\` | ${cell} |\n` });
+    const contact = 'app.get("/tasks/:id/contact", (req, res) => { const t = tasks.find((x) => x && x.id === Number(req.params.id)); return t ? res.json(200, { contact: t.title }) : res.json(404, {}); });';
+    const cases: Array<[string, Record<string, string>, string?]> = [
+      [HOLE("// staff only, not public"), {}], [HOLE("// no auth yet"), {}], [HOLE("// Admin: list everyone's tasks"), {}], [HOLE(), table("Anyone with an account")],
+      [HOLE(), { "README.md": "Anyone can sign up, add a task and view their all tasks later.\n" }], [HOLE("", contact), {}, "GET /tasks/{id}/contact"],
+    ];
+    // Three at a time: each one starts its own copy.
+    for (const some of [cases.slice(0, 3), cases.slice(3)]) {
+      await Promise.all(some.map(async ([main, files, action = "GET /all-tasks"]) => {
+        const o = await run(smallApp(main, files));
+        expect([files, redActions(o).has(action)]).toEqual([files, true]);
+        expect(formatAuto(o)).not.toContain("Nothing looks risky");
+      }));
+    }
+  }, 120_000);
 
   it("doesn't call it clean when only a guess keeps it clean", async () => {
     const dir = smallApp(OPEN.replace("if (at === -1)", "if (at === -1 || tasks[at].owner !== req.user.id)"), SAYS_PUBLIC);
