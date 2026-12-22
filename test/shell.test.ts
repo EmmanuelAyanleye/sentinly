@@ -137,6 +137,19 @@ app.post("/run", async (req, res) => res.json(200, await run(req.body.how, req.b
     }
   }, 60_000);
 
+  // Refused or read before anything starts, so this holds where there's no cmd.exe too.
+  it("are read in Windows's own shell, however its options are given", async () => {
+    for (const flags of [["/c"], ["/d", "/s", "/c"], ["/d /s /c"], ["/V:ON", "/C"], ["/k"]]) {
+      const got = await run(["cmd.exe", ...flags, '"echo hi& echo gone> FILE"']);
+      expect([flags, got.failed, got.blocked, got.unwatched]).toEqual([flags, true, [join(theirs, "file")], []]);
+      untouched();
+      expect([flags, (await run(["cmd.exe", ...flags, '"node -v"'])).unwatched]).toEqual([flags, []]);
+      expect([flags, (await run(["cmd.exe", ...flags, "python x.py"])).unwatched]).toEqual([flags, ["python"]]);
+    }
+    expect((await run(["cmd.exe", "/cecho gone> FILE"])).blocked).toEqual([join(theirs, "file")]);
+    untouched();
+  }, 60_000);
+
   it("are named when Sentinly can't watch them", async () => {
     const cases: Array<[string | string[], string[]]> = [
       ["git commit --allow-empty -m x", ["git commit"]], ["git log --output=x.txt", ["git log"]], [["git", "push"], ["git push"]], ["git -c core.fsmonitor=x status", ["git status"]],

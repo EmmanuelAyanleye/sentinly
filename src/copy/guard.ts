@@ -537,18 +537,22 @@ if (!globalThis.__sentinlyGuard) {
     const line = texts.join(" ");
     if (RUNTIME.test(line) || SKIPS.test(line)) stop(line.slice(0, 120));
     if (/^(powershell|pwsh)$/i.test(name)) return unwatched(name);
-    const cmd = /^cmd$/i.test(name);
-    const at = texts.findIndex((a) => (cmd ? /^\/[ck]$/i : /^-[a-z]*c$/i).test(a));
+    if (/^cmd$/i.test(name)) {
+      // Windows gets it all as one line, so "/d /s /c" may be one word, and /c may touch what follows.
+      const given = /^\s*(?:\/(?![ck])[a-z?](?::\w+)?\s*)*\/[ck]\s*([\s\S]*)$/i.exec(line);
+      if (!given || rest.some((w) => !w.known)) return unwatched(name);
+      return void checkShell(given[1].replace(/^\s*"([\s\S]*)"\s*$/, "$1"), env, folders, true);
+    }
+    const at = texts.findIndex((a) => /^-[a-z]*c$/i.test(a));
     if (at === -1) {
       // A script in a file, or whatever is sent to it.
       const script = texts.find((a) => !/^[-+]/.test(a));
       if (!managed && !texts.includes("--version")) unwatched(script ? path.basename(script) : name);
       return;
     }
-    const given = cmd ? rest.slice(at + 1) : rest.slice(at + 1).filter((w) => !/^-/.test(w.text)).slice(0, 1);
-    if (given.some((w) => !w.known)) return unwatched(name);
-    const text = given.map((w) => w.text).join(" ");
-    checkShell(cmd ? text.replace(/^\s*"([\s\S]*)"\s*$/, "$1") : text, env, folders, cmd);
+    const given = rest.slice(at + 1).find((w) => !/^-/.test(w.text));
+    if (given && !given.known) return unwatched(name);
+    if (given) checkShell(given.text, env, folders, false);
   };
 
   // One command, wherever it was given. Says which folders the shell may be in after it.

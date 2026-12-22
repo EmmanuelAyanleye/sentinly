@@ -19,7 +19,17 @@ writeFileSync(join(dir, ".env"), "STRIPE_SECRET_KEY=not-a-real-one\n");
 const results = [];
 const check = (name, ok, detail = "") => results.push({ name, ok: Boolean(ok), detail });
 const files = (at) => readdirSync(at, { withFileTypes: true }).flatMap((e) => (e.name === "node_modules" || /^sentinly(\.yml)?$/.test(e.name) ? [] : e.isDirectory() ? files(join(at, e.name)) : [`${join(at, e.name)} ${statSync(join(at, e.name)).size} ${statSync(join(at, e.name)).mtimeMs}`]));
-const copies = () => readdirSync(tmpdir()).filter((n) => n.startsWith("sentinly-copy-")).length;
+/** Copies whose Sentinly is gone. Another one may be running on this machine. */
+const copies = () =>
+  readdirSync(tmpdir()).filter((n) => {
+    if (!n.startsWith("sentinly-copy-")) return false;
+    try {
+      process.kill(Number(readFileSync(join(tmpdir(), n, "owner"), "utf8")), 0);
+      return false;
+    } catch (err) {
+      return err.code !== "ENOENT" || existsSync(join(tmpdir(), n));
+    }
+  }).length;
 const run = (...args) => {
   const started = Date.now();
   const r = spawnSync(process.execPath, [cli, ...args], { cwd: dir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });

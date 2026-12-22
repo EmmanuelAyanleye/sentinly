@@ -267,6 +267,23 @@ function stopWithUs(stopNow: () => void): void {
   }
 }
 
+/**
+ * Remove a copy's folder. Processes that were just stopped may still be writing in it, so it's
+ * tried for a few seconds. The owner's name goes last: with it, the next run can finish the job.
+ */
+function removeCopy(temp: string): void {
+  const until = Date.now() + 3000;
+  for (;;) {
+    try {
+      if (existsSync(temp)) for (const name of readdirSync(temp)) if (name !== "owner") rmSync(join(temp, name), { recursive: true, force: true });
+      return rmSync(temp, { recursive: true, force: true });
+    } catch (err) {
+      if (Date.now() > until) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    }
+  }
+}
+
 /** Folders a killed run left behind: its process is gone, so nothing uses them. */
 function removeOldCopies(): void {
   for (const name of readdirSync(tmpdir())) {
@@ -277,7 +294,7 @@ function removeOldCopies(): void {
       try {
         process.kill(pid, 0);
       } catch (err) {
-        if ((err as NodeJS.ErrnoException).code === "ESRCH") rmSync(dir, { recursive: true, force: true });
+        if ((err as NodeJS.ErrnoException).code === "ESRCH") removeCopy(dir);
       }
     } catch {
       // Not one of ours, or still being made.
@@ -316,7 +333,7 @@ export function makeCopy(projectDir: string): CopyFiles {
   writeFileSync(join(temp, "owner"), String(process.pid));
   const remove = () => {
     alive.delete(remove);
-    rmSync(temp, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    removeCopy(temp);
   };
   stopWithUs(remove);
   try {
