@@ -2,7 +2,7 @@
 // holes by itself, leave the project as it was, and show nothing changed the second time.
 // Works on a copy of the demo without its database, and starts nothing on a fixed port.
 // Usage: node e2e/one-command-checks.mjs (after npm run build, and npm ci in demos/express)
-import { spawnSync } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
@@ -25,6 +25,39 @@ const run = (...args) => {
   const r = spawnSync(process.execPath, [cli, ...args], { cwd: dir, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
   return { ...r, seconds: Math.round((Date.now() - started) / 1000) };
 };
+
+/** Stop Sentinly once its copy is as far as `when` says, and see whether the copy's folder is gone. */
+const stopped = async (signal, when) => {
+  const child = spawn(process.execPath, [cli, "--yes", "--no-open"], { cwd: dir, stdio: "ignore" });
+  const own = () =>
+    readdirSync(tmpdir()).map((n) => join(tmpdir(), n)).find((d) => {
+      try {
+        return basename(d).startsWith("sentinly-copy-") && readFileSync(join(d, "owner"), "utf8") === String(child.pid);
+      } catch {
+        return false;
+      }
+    });
+  const ended = new Promise((ok) => child.on("exit", (code, by) => ok(code ?? by)));
+  let ready = false;
+  for (let i = 0; i < 300 && !ready && child.exitCode === null; i++) {
+    const at = own();
+    ready = Boolean(at) && when(at);
+    if (!ready) await new Promise((r) => setTimeout(r, 50));
+  }
+  child.kill(signal);
+  const code = await ended;
+  return { ok: ready && own() === undefined && code !== 0, detail: `ready ${ready}, exit ${code}, folder ${own() ?? "gone"}` };
+};
+const listed = (at) => existsSync(at) && readdirSync(at).length > 0;
+// Windows has no signals to send another program.
+const signals = process.platform === "win32" ? [] : ["SIGINT", "SIGTERM", "SIGHUP"];
+await Promise.all(
+  signals.map(async (signal) => {
+    const r = await stopped(signal, (at) => listed(join(at, "control", "ports")));
+    check(`${signal} while it works the app out leaves no folder`, r.ok, r.detail);
+  }),
+);
+check("and writes no config", !existsSync(join(dir, "sentinly.yml")));
 
 const before = files(dir);
 const already = copies();
@@ -63,6 +96,10 @@ check("the same command again finds nothing changed", again.status === 0 && /No 
 check("the project's files, database and .env are as they were", files(dir).join("\n") === before.join("\n") && readFileSync(join(dir, "demo.db"), "utf8").includes("real data"));
 const written = ["sentinly.yml", "sentinly/sentinly.lock", "sentinly/report.html"].map((f) => (existsSync(join(dir, f)) ? readFileSync(join(dir, f), "utf8") : ""));
 check("it wrote its config, lock and report, with none of the .env in them", written.every((t) => t && !t.includes("not-a-real-one")));
+for (const signal of signals.slice(1)) {
+  const r = await stopped(signal, (at) => existsSync(join(at, "guard.cjs")));
+  check(`${signal} while a later run starts its copy leaves no folder`, r.ok, r.detail);
+}
 check("no copy is left behind", copies() <= already, `${copies()} folders`);
 
 rmSync(dirname(dir), { recursive: true, force: true });

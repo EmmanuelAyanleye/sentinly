@@ -3,11 +3,6 @@ import type { LoadedConfig } from "../config/load.js";
 import { checkStart, makeCopy, startCopy, UnguardedError, type Copy } from "./copy.js";
 import { writeSettings } from "./settings.js";
 
-/** Before a run is under way, Ctrl+C just stops: the copy goes with the process. */
-const quit = () => {
-  if (process.listenerCount("SIGINT") <= 1) process.exit(130);
-};
-
 /** What a run on the copy left untested, and what Sentinly couldn't watch, in sentences. */
 export function copyLimits(run: { refused?: string[]; blocked?: string[]; unwatched?: string[]; rolesNotTried?: string[] }): string[] {
   const lines: string[] = [];
@@ -25,7 +20,6 @@ export async function withCopy<T>(loaded: LoadedConfig, log: (line: string) => v
   const start = loaded.config.start;
   if (!start || loaded.copy) return run();
   checkStart(loaded.dir, start);
-  process.on("SIGINT", quit);
   const files = makeCopy(loaded.dir);
   const url = loaded.config.app.url;
   let copy: Copy | undefined;
@@ -53,7 +47,6 @@ export async function withCopy<T>(loaded: LoadedConfig, log: (line: string) => v
     loaded.unwatched = copy?.unwatched() ?? [];
     await copy?.stop();
     files.remove();
-    process.off("SIGINT", quit);
     loaded.refused = refused;
     if (refused.length) log(`The copy tried to reach ${refused.length === 1 ? "another service" : `${refused.length} other services`}, and was stopped: ${refused.join(", ")}`);
   }

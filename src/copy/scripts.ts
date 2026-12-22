@@ -3,7 +3,7 @@
 // runs something other than Node.js, would run without it, so Sentinly doesn't start it.
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
-import { readShell } from "./shell.js";
+import { readShell, type ShellWord } from "./shell.js";
 
 /** Bun or Deno as a command of its own in a line of shell. They don't read NODE_OPTIONS. */
 export const ANOTHER_RUNTIME = /(?:^|[\s;&|("'`/\\])(?:bunx?|deno)(?:\.exe)?(?=$|[\s;&|)"'`])/;
@@ -19,7 +19,7 @@ const SHELL_WORDS = /^(cd|echo|printf|true|false|:|exit|export|set|sleep|wait|te
 const FILE_WORDS = /^(mkdir|cp|mv|rm|touch|ln|copy|xcopy|del|rmdir|md|rd)$/i;
 /** Packages that stop whatever listens on a port: the developer's own server, most likely. */
 const STOPS_OTHERS = /^(kill-port|fkill|fkill-cli|kill-my-port|npx-kill-port)$/i;
-const RUNS_COMMANDS = /^(cross-env|cross-env-shell|env|exec|time|nice|dotenv|dotenvx|npx|concurrently|conc|run-p|run-s|npm-run-all|nodemon|start-server-and-test|wait-on|--|-[-\w=]*)$/i;
+const RUNS_COMMANDS = /^(cross-env|cross-env-shell|env|exec|time|nice|dotenv|dotenvx|npx|concurrently|conc|run-p|run-s|npm-run-all|start-server-and-test|--|-[-\w=]*)$/i;
 
 interface Scripts {
   dir: string;
@@ -57,6 +57,36 @@ const leavesFolder = (word: string) => /^(\/|~|[A-Za-z]:|\\)|(^|[\\/])\.\.([\\/]
 const fullPath = (words: string[]): string | undefined =>
   words.map((w) => w.replace(/^--?[\w-]+=/, "")).find((w) => /^(~|[A-Za-z]:[\\/]|\/.)/.test(w) && (w.startsWith("~") || existsSync(w)));
 
+/** nodemon's options that take a value, and the ones of Node.js's it passes on. */
+const NODEMON_VALUE = /^(-w|--watch|-e|--ext|-i|--ignore|-d|--delay|-s|--signal|--config|--cwd|-r|--require|--import|--loader|--env-file)$/;
+/** Files nodemon gives to another program when it isn't told which. */
+const NOT_NODES = /\.(py|rb|php|pl|sh)$/i;
+
+/** What nodemon runs: the command after --exec, with whatever isn't an option of nodemon's own, or else a file for Node.js. */
+function underNodemon(words: ShellWord[]): { line: string } | { command: string[] } | undefined {
+  let exec: string | undefined;
+  const rest: string[] = [];
+  for (let i = 0; i < words.length; i++) {
+    const { text } = words[i]!;
+    if (/^(-x|--exec)$/.test(text)) exec = words[++i]?.text;
+    else if (text.startsWith("--exec=")) exec = text.slice("--exec=".length);
+    else if (NODEMON_VALUE.test(text)) i++;
+    else if (!text.startsWith("-")) rest.push(text);
+  }
+  if (exec !== undefined) return /\s/.test(exec) ? { line: exec } : { command: [exec, ...rest] };
+  if (!rest.length) return undefined;
+  return { command: NOT_NODES.test(rest[0]!) ? rest : ["node", ...rest] };
+}
+
+/** Where the command starts after dotenv or dotenvx, whose options name a file or a setting. */
+function afterDotenv(words: ShellWord[], from: number): number {
+  const end = words.findIndex((w, n) => n >= from && w.text === "--");
+  if (end !== -1) return end + 1;
+  let i = from;
+  while (i < words.length && (words[i]!.text.startsWith("-") || words[i]!.text === "run")) i += /^(-e|-f|-v|-p|--env|--env-file)$/.test(words[i]!.text) ? 2 : 1;
+  return i;
+}
+
 /** Every command in a line of shell, as words, and every file the shell writes. Commands given in quotes (concurrently "a" "b") count too. */
 function commandsIn(text: string): { commands: string[][]; writes: string[] } {
   const commands: string[][] = [];
@@ -67,16 +97,25 @@ function commandsIn(text: string): { commands: string[][]; writes: string[] } {
       writes.push(...files.map((f) => f.text));
       let i = 0;
       let runner = false;
+      let nodemon = false;
       while (i < words.length) {
         const w = words[i]!;
         if (/^[A-Za-z_]\w*=/.test(w.text)) i++;
+        else if (/(^|[\\/])nodemon(\.cmd)?$/i.test(w.text)) {
+          nodemon = true;
+          break;
+        } else if (/^dotenvx?$/i.test(w.text) && !w.quoted) i = afterDotenv(words, i + 1);
         else if (RUNS_COMMANDS.test(w.text) && !w.quoted) {
           runner ||= /^(concurrently|conc|run-p|run-s|npm-run-all|start-server-and-test)$/i.test(w.text);
           i++;
         } else break;
       }
       const whole = (w: (typeof words)[number]) => w.quoted && /\s/.test(w.text);
-      if (runner) for (const w of words.slice(i)) whole(w) && !/^(npm|pnpm|yarn):/.test(w.text) && read(w.text);
+      if (nodemon) {
+        const runs = underNodemon(words.slice(i + 1));
+        if (runs && "line" in runs) read(runs.line);
+        else if (runs) commands.push(runs.command);
+      } else if (runner) for (const w of words.slice(i)) whole(w) && !/^(npm|pnpm|yarn):/.test(w.text) && read(w.text);
       else if (i > 0 && i < words.length && whole(words[i]!)) read(words[i]!.text);
       else if (i < words.length) commands.push(words.slice(i).map((w) => w.text));
     }

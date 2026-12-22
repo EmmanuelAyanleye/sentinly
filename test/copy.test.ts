@@ -1,7 +1,7 @@
 // The promise that nothing of the developer's is touched, against an app that tries to.
-import { spawn } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import { createServer } from "node:net";
-import { existsSync, readdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
@@ -48,6 +48,30 @@ describe("what goes into the copy", () => {
     expect(readdirSync(join(to, "data"))).toEqual([]);
     expect(existsSync(join(to, "src/lib/a.js"))).toBe(true);
     expect(readFileSync(join(to, "node_modules/left-pad/index.js"), "utf8")).toContain("module.exports");
+  });
+});
+
+describe("what stays out of the copy", () => {
+  it("doesn't follow a link that leaves the project, and points one inside it at the copy's own file", () => {
+    const outside = tempDir({ "private.txt": "theirs", "folder/private.txt": "theirs" });
+    const dir = smallApp(TASKS());
+    symlinkSync(join(outside, "private.txt"), join(dir, "file-link"));
+    symlinkSync(join(outside, "folder"), join(dir, "folder-link"));
+    symlinkSync("src/router.js", join(dir, "own-link"));
+    const to = join(tempDir(), "copy");
+    copyProject(dir, to);
+    expect(readdirSync(to).filter((n) => n.includes("link"))).toEqual(["own-link"]);
+    expect(realpathSync(join(to, "own-link"))).toBe(realpathSync(join(to, "src/router.js")));
+  });
+
+  it("leaves out what git ignores, but for code a build step made", () => {
+    const dir = smallApp(TASKS(), { ".gitignore": "uploads/\n*.pem\ndist/\n", "uploads/passport.txt": "theirs", "server.pem": "theirs", "src/own.pem": "theirs", "dist/main.js": "1", "kept.txt": "1" });
+    execFileSync("git", ["init", "-q", dir]);
+    const to = join(tempDir(), "copy");
+    copyProject(dir, to);
+    expect(readdirSync(to).sort()).toEqual([".gitignore", "dist", "kept.txt", "node_modules", "package.json", "src"]);
+    expect(readdirSync(join(to, "src")).sort()).toEqual(["main.js", "router.js"]);
+    expect(readdirSync(join(to, "dist"))).toEqual(["main.js"]);
   });
 });
 

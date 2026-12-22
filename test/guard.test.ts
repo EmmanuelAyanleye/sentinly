@@ -1,5 +1,6 @@
 // Each way code in the copy could get past the guard, or reach the developer's real files.
 import { createHash } from "node:crypto";
+import { createSocket } from "node:dgram";
 import { createServer } from "node:net";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
@@ -108,6 +109,20 @@ app.get("/children", async (req, res) => res.json(200, {
     );
   }, 30_000);
 
+  it("get it in a worker with options of its own, even when the app took it out of its settings", async () => {
+    await inCopy(
+      TASKS(`
+import { Worker } from "node:worker_threads";
+import { fileURLToPath } from "node:url";
+const reach = fileURLToPath(new URL("./reach.cjs", import.meta.url));
+delete process.env.NODE_OPTIONS;
+const posted = (options) => new Promise((ok) => { const w = new Worker(reach, options); w.on("message", ok); w.on("error", (e) => ok(e.message)); });
+app.get("/workers", async (req, res) => res.json(200, [await posted({ execArgv: [] }), await posted({ execArgv: ["--no-warnings"] }), await posted({ env: {}, execArgv: [] }), await posted()]));`),
+      async (copy) => expect(await get(copy, "/workers")).toEqual(Array(4).fill('["EACCES","ECONNREFUSED"]')),
+      { "src/reach.cjs": REACH() },
+    );
+  }, 30_000);
+
   it("can't be Bun or Deno, and one that isn't Node.js is named", async () => {
     await inCopy(
       TASKS(`
@@ -183,7 +198,11 @@ describe("scripts that would leave the guard out", () => {
   });
   it("tells safe scripts from ones it can't watch", () => {
     const why = (dev: string, more: Record<string, string> = {}) => cantGuard("npm run dev", ".", project({ dev, ...more }, { "node_modules/.bin/tool": "" }));
-    for (const fine of ["node src/main.js", "tsx watch src/index.ts", "nodemon --exec 'tsx src/index.ts'", "cross-env PORT=3 node a.js", "tsc && node dist/a.js", "rm -rf dist && tool build && node dist/a.js", 'concurrently "npm:web" "node api.js"', "node --watch --env-file-if-exists=.env src/index.ts", "npm run bundle", "cd ../api && node a.js"]) expect([fine, why(fine, { web: "vite", bundle: "node b.js" })]).toEqual([fine, undefined]);
+    for (const fine of ["node src/main.js", "tsx watch src/index.ts", "nodemon --exec 'tsx src/index.ts'", "cross-env PORT=3 node a.js", "tsc && node dist/a.js", "rm -rf dist && tool build && node dist/a.js", 'concurrently "npm:web" "node api.js"', "node --watch --env-file-if-exists=.env src/index.ts", "npm run bundle", "cd ../api && node a.js",
+      // nodemon: the values of its options aren't programs, and what's left is a file for Node.js.
+      'nodemon --watch src --ext js --exec "node src/main.js"', "nodemon --watch src --exec tsx src/main.js", "nodemon src/main", "tsc -w & nodemon dist", "nodemon -w src -w lib -e ts,json -i dist -d 1 --signal SIGTERM --config nodemon.json -x tsx src/main.ts", "nodemon --exec=tsx --inspect src/main.ts", "nodemon src/main.ts --exec tsx", "nodemon --ignore setup.sh src/main", "nodemon --exec npm run bundle", "nodemon", "cross-env PORT=3 nodemon --delay 500ms src/main", 'nodemon --exec "tsc && node dist/a.js"',
+      "dotenv -e .env.local -- node a.js", "dotenv -e .env.local node a.js", "dotenvx run -f .env -- nodemon src/main", "wait-on tcp:3000 && node a.js",
+    ]) expect([fine, why(fine, { web: "vite", bundle: "node b.js" })]).toEqual([fine, undefined]);
     for (const [bad, says] of [
       ["docker compose up -d && node a.js", "docker"],
       ["kill-port 3000 && node a.js", "kill-port"],
@@ -191,12 +210,77 @@ describe("scripts that would leave the guard out", () => {
       ["rm -rf ../data && node a.js", "rm"],
       ["npm install && node a.js", "installs packages"],
       ["env -i node a.js", "Node's options"],
+      ["nodemon --watch src --exec python api.py", "runs python"],
+      ['nodemon --watch src --exec "python api.py"', "runs python"],
+      ['nodemon -e py -x "node a.js && ./start.sh"', "start.sh"],
+      ["nodemon api.py", "api.py"],
+      ["nodemon src/main.js --exec python", "runs python"],
+      ["nodemon --exec npm install", "installs packages"],
+      ["nodemon --exec bun src/main.ts", "runs Bun"],
+      ["dotenv -e .env -- python api.py", "runs python"],
       ['concurrently "npm:web" "python api.py"', "python"],
       ["run-p dev:*", "runs Bun"],
       ["cd /srv/app && node a.js", "outside the copy"],
       ["cd ../.. && rm -rf data && node a.js", "rm"],
     ] as const) expect([bad, why(bad, { web: "vite", "dev:api": "bun api.ts" })?.includes(says)]).toEqual([bad, true]);
   });
+});
+
+describe("the network", () => {
+  it("only gets the copy on this machine's own address, whatever the app asks for", async () => {
+    await inCopy(
+      TASKS(
+        `import { createServer } from "node:http";
+const more = [];
+app.get("/at", (req, res) => res.json(200, [server, ...more].map((s) => s.address().address)));`,
+        'server.listen({ port: 3000, host: "0.0.0.0" }, () => { for (const host of [["0.0.0.0"], ["::"], []]) more.push(createServer().listen(0, ...host)); })',
+      ),
+      async (copy) => expect(await get(copy, "/at")).toEqual(Array(4).fill("127.0.0.1")),
+    );
+  }, 30_000);
+
+  it("gets no UDP messages, even to this machine", async () => {
+    const theirsToo = createSocket("udp4");
+    let got = 0;
+    theirsToo.on("message", () => got++);
+    await new Promise<void>((ok) => theirsToo.bind(0, "127.0.0.1", ok));
+    const at = theirsToo.address().port;
+    await inCopy(
+      TASKS(`
+import dgram, { createSocket } from "node:dgram";
+app.get("/udp", async (req, res) => {
+  await new Promise((ok) => createSocket("udp4").send("x", ${at}, "127.0.0.1", ok));
+  const s = dgram.createSocket("udp4");
+  await new Promise((ok) => s.connect(${at}, "127.0.0.1", ok));
+  await new Promise((ok) => s.send("x", ok));
+  res.json(200, "sent");
+});`),
+      async (copy) => {
+        expect(await get(copy, "/udp")).toBe("sent");
+        await new Promise((r) => setTimeout(r, 200));
+        expect(copy.refused()).toEqual(["a UDP message"]);
+      },
+    );
+    theirsToo.close();
+    expect(got).toBe(0);
+  }, 30_000);
+});
+
+describe("database packages in native code that can't be checked", () => {
+  it("aren't loaded, and one that isn't known is named", async () => {
+    await inCopy(
+      TASKS(`
+const load = (file) => { try { process.dlopen({ exports: {} }, file); return "loaded"; } catch (e) { return e.message; } };
+app.get("/load", (req, res) => res.json(200, ["duckdb/lib/binding/duckdb.node", "@duckdb/node-bindings-linux-x64/duckdb.node", "lmdb/build/Release/lmdb.node", "pg-native/build/Release/addon.node", "left-pad/build/pad.node"].map((f) => load("/nowhere/node_modules/" + f))));`),
+      async (copy) => {
+        const said = (await get(copy, "/load")) as string[];
+        for (const s of said.slice(0, 4)) expect(s).toMatch(/^Sentinly's copy of the app can't load (duckdb|@duckdb\/node-bindings-linux-x64|lmdb|pg-native): /);
+        // Node.js's own words: there's no such file.
+        expect(said[4]).not.toContain("Sentinly");
+        expect(copy.blocked()).toHaveLength(4);
+      },
+    );
+  }, 30_000);
 });
 
 describe("the developer's own files", () => {

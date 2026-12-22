@@ -147,6 +147,10 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
     first = account();
     return answerOf(await http.request("POST", joinUrl(base, d.signup!.path), { headers: await guard(), body: fillValue(body, first) }));
   });
+  // Said by SQLite, by Prisma and by most query builders, in the answer or only in the app's own output.
+  if (!signedUp.ok && signedUp.status >= 500 && /no such table|table\b.{0,80}\bdoes(n't| not) exist|\bP2021\b/i.test(`${signedUp.text}\n${copy.output()}`)) {
+    throw new ExploreError(`your app's database has no tables in the copy, so nobody can sign up. The copy starts with an empty database, and ${project.prepare ? `${project.prepare} didn't make them all` : "Sentinly didn't find what makes them"}. Put the command that does in ${project.folder === "." ? "" : `${project.folder}/`}package.json, as a script called db:migrate, and run sentinly again`);
+  }
   if (!signedUp.ok) throw new ExploreError(`signing a test user up with ${signupRoute} answered ${signedUp.status} ${snippet(signedUp.text)}`.trim());
   const signupBody = { ...signedUp.body };
   log(`Signed a test user up with ${signupRoute}`);

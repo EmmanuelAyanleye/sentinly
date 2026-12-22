@@ -9,7 +9,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path";
 import { redact } from "../secrets.js";
 import { copyRootOf, realpath } from "./folder.js";
 import { guardSource } from "./guard.js";
-import { PrismaError, readyPrisma } from "./prisma.js";
+import { PrismaError, readyPrisma, type ReadyPrisma } from "./prisma.js";
 import { cantGuard } from "./scripts.js";
 
 export class CopyError extends Error {}
@@ -250,8 +250,21 @@ function stopWithUs(stopNow: () => void): void {
   hooked = true;
   process.on("exit", () => {
     // Newest first: the app stops before its folder goes.
-    for (const s of [...alive].reverse()) s();
+    for (const s of [...alive].reverse()) {
+      try {
+        s();
+      } catch {
+        // The next run removes what's left.
+      }
+    }
   });
+  // Ctrl+C, a plain kill and a closed terminal end a process without that, unless it's asked for.
+  // A run under way has a way of its own to stop, so then it's left to that.
+  for (const [signal, number] of [["SIGINT", 2], ["SIGTERM", 15], ["SIGHUP", 1]] as const) {
+    process.on(signal, () => {
+      if (process.listenerCount(signal) <= 1) process.exit(128 + number);
+    });
+  }
 }
 
 /** Folders a killed run left behind: its process is gone, so nothing uses them. */
@@ -475,8 +488,9 @@ function watchFor(top: number, control: string, found: (what: string) => void): 
 const unguarded = (what: string) => `Part of your app (${what}) ran without the protection Sentinly runs it under, so Sentinly stopped the copy. For a moment it could have reached your own files and services, so have a look at them. Sentinly can't run this app by itself`;
 
 /** Run a command in the copy to its end. */
-async function runToEnd(command: string, cwd: string, env: NodeJS.ProcessEnv, control: string, timeoutMs: number): Promise<{ ok: boolean; output: string }> {
-  const child = spawn(command, { cwd, env, shell: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
+async function runToEnd(command: string | string[], cwd: string, env: NodeJS.ProcessEnv, control: string, timeoutMs: number): Promise<{ ok: boolean; output: string }> {
+  const options = { cwd, env, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"] };
+  const child = typeof command === "string" ? spawn(command, { ...options, shell: true }) : spawn(command[0]!, command.slice(1), options);
   const now = () => killGroup(child, "SIGKILL");
   stopWithUs(now);
   let output = "";
@@ -517,21 +531,23 @@ export async function startCopy(files: CopyFiles, start: StartSettings, options:
   const cwd = folderInCopy(files, start.folder);
   checkStart(files.dir, start);
   const port = await freePort();
-  let prisma: Record<string, string> | undefined;
+  let prisma: ReadyPrisma | undefined;
   try {
     prisma = readyPrisma({ temp: files.temp, root: files.root, api: cwd }, start.env, (extra) => copyEnv(files, port, extra, options.owner));
   } catch (err) {
     if (err instanceof PrismaError) throw new NotStartedError(err.message);
     throw err;
   }
-  const env = copyEnv(files, port, { ...prisma, ...start.env }, options.owner);
+  const env = copyEnv(files, port, { ...prisma?.env, ...start.env }, options.owner);
   const control = join(files.temp, "control");
   const before = new Set(databasesIn(files.temp));
-  if (start.prepare) {
-    const made = await runToEnd(start.prepare, cwd, env, control, 60_000);
+  // Prisma's tables, when its schema is in another package than the app and nothing else makes them.
+  const tables = start.prepare ? undefined : prisma?.tables;
+  if (start.prepare || tables) {
+    const made = tables ? await runToEnd(tables.command, tables.cwd, env, control, 60_000) : await runToEnd(start.prepare!, cwd, env, control, 60_000);
     if (!made.ok) {
       const tail = redact(made.output.trim().split("\n").slice(-6).join("\n"));
-      throw new CopyError(`${start.prepare}, which makes the database's tables, didn't work${tail ? `:\n${tail}` : ""}`);
+      throw new CopyError(`${tables ? tables.says : start.prepare}, which makes the database's tables, didn't work${tail ? `:\n${tail}` : ""}`);
     }
     // Nothing it listened on for a moment counts as the app.
     rmSync(join(control, "main"), { force: true });

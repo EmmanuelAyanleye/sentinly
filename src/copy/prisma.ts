@@ -110,12 +110,19 @@ const find = (from: string, name: string): string | undefined => {
 /** Prisma is there, and Sentinly can't be sure where its database is. The message says why. */
 export class PrismaError extends Error {}
 
+export interface ReadyPrisma {
+  /** The settings that put its database in the copy. */
+  env: Record<string, string>;
+  /** Makes the tables of the empty database, for a schema in another package of the workspace. */
+  tables?: { command: string[]; cwd: string; says: string };
+}
+
 /**
  * Make sure of Prisma, when the app uses it: one schema, on a SQLite file, and a client that was
- * generated in the copy. Returns the settings that put its database in the copy, or undefined
+ * generated in the copy. Returns what the copy needs for it, or undefined
  * when the app has no Prisma. `run` gives the guarded environment for a command in the copy.
  */
-export function readyPrisma(copy: { temp: string; root: string; api: string }, given: Record<string, string>, guarded: (env: Record<string, string>) => NodeJS.ProcessEnv): Record<string, string> | undefined {
+export function readyPrisma(copy: { temp: string; root: string; api: string }, given: Record<string, string>, guarded: (env: Record<string, string>) => NodeJS.ProcessEnv): ReadyPrisma | undefined {
   const packages = packagesOf(copy.api, copy.root);
   const uses = packages.filter((dir) => {
     const pkg = readJson(join(dir, "package.json"));
@@ -158,7 +165,8 @@ export function readyPrisma(copy: { temp: string; root: string; api: string }, g
   const bin = (JSON.parse(readFileSync(cli!, "utf8")) as { bin?: string | { prisma?: string } }).bin;
   const script = join(dirname(cli!), typeof bin === "string" ? bin : (bin?.prisma ?? "build/index.js"));
   // Several .prisma files in the folder make up one schema.
-  const args = [script, "generate", `--schema=${prismaFiles(folder) > 1 ? folder : schema.file}`];
+  const at = `--schema=${prismaFiles(folder) > 1 ? folder : schema.file}`;
+  const args = [script, "generate", at];
   const cwd = config ? dirname(config) : (uses.find((d) => folder.startsWith(d + sep)) ?? copy.api);
   const made = spawnSync("node", args, { cwd, env: guarded({ ...given, ...env }), encoding: "utf8", timeout: 60_000, killSignal: "SIGKILL" });
   if (made.status !== 0) {
@@ -178,5 +186,9 @@ export function readyPrisma(copy: { temp: string; root: string; api: string }, g
       if (back && resolve(dirname(generated!), JSON.parse(back) as string) !== folder) stop("its client wasn't made for the copy");
     }
   }
-  return env;
+  // With the schema in the API's own package, project.ts has found what makes the tables.
+  if (folder.startsWith(copy.api + sep)) return { env };
+  const migrated = [folder, dirname(folder)].some((d) => existsSync(join(d, "migrations")));
+  const how = migrated ? ["migrate", "deploy"] : ["db", "push"];
+  return { env, tables: { command: ["node", script, ...how, at], cwd, says: `prisma ${how.join(" ")}, for ${relative(copy.root, schema.file).split(sep).join("/")}` } };
 }

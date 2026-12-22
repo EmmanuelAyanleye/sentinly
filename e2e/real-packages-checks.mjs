@@ -1,7 +1,7 @@
 // The one command on apps with the real Prisma and SQLite packages, whose native code is what
 // a stand-in can't show. Each app holds a user and a note of the developer's: afterwards the
 // database and node_modules have to be the same, byte for byte.
-//   node e2e/real-packages-checks.mjs [prisma6-migrate prisma6-push prisma6-files prisma7 drivers]
+//   node e2e/real-packages-checks.mjs [prisma6-migrate prisma6-push prisma6-files prisma6-workspace prisma7 drivers nodemon]
 import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -146,6 +146,55 @@ async function prismaApp(name, version, setup) {
   check(`${name}: the developer's own app still starts`, again.code === 0, again.out);
 }
 
+/** Prisma in a package of its own, next to the API: nothing in the API's folder says how the tables are made. */
+async function workspace() {
+  const name = "prisma6-workspace";
+  const dir = join(work, name);
+  write(dir, {
+    "package.json": { name, private: true, workspaces: ["apps/*", "packages/*"] },
+    "packages/db/package.json": { name: "@ws/db", version: "1.0.0", main: "index.js", dependencies: { "@prisma/client": "6.19.3", prisma: "6.19.3" } },
+    "packages/db/index.js": 'const { PrismaClient } = require("@prisma/client");\nexports.db = new PrismaClient();\n',
+    "packages/db/prisma/schema.prisma": SCHEMA('  url      = "file:./dev.db"'),
+    "apps/api/package.json": { name: "api", version: "1.0.0", scripts: { dev: "node src/server.js" }, dependencies: { express: "4.21.2", "@ws/db": "*" } },
+    "apps/api/src/server.js": SERVER('const { db } = require("@ws/db");'),
+  });
+  await must("npm install --no-audit --no-fund --loglevel=error", dir);
+  await must("npx --no-install prisma db push --schema=packages/db/prisma/schema.prisma", dir);
+  const before = hashes(dir);
+  const first = await run(`node ${JSON.stringify(cli)} --yes --no-open`, dir);
+  check(`${name}: makes the tables, works the app out and tries it`, first.code === 0 && /actions tried/.test(first.out), first.out);
+  const again = await run(`node ${JSON.stringify(cli)} --yes --no-open`, dir);
+  check(`${name}: and again the next time`, again.code === 0 && /No changes/i.test(again.out), again.out);
+  const bad = changed(before, hashes(dir));
+  check(`${name}: dev.db and node_modules are the same, byte for byte`, bad.length === 0, bad.slice(0, 10).join("\n"));
+}
+
+/** The dev scripts most projects have. */
+async function nodemon() {
+  const dir = join(work, "nodemon");
+  const server = 'require("node:http").createServer((req, res) => res.end("up")).listen(3000);\n';
+  const packages = { nodemon: "3", tsx: "4", typescript: "5" };
+  write(dir, { "package.json": { name: "nodemon-app", version: "1.0.0", devDependencies: packages }, "src/main.js": server, "src/plain": server, "dist/index.js": server, "tsconfig.json": { compilerOptions: { outDir: "dist", allowJs: true, types: [] }, include: ["src/*.js"] } });
+  await must("npm install --no-audit --no-fund --loglevel=error", dir);
+  const { makeCopy, startCopy } = await import("../dist/copy/copy.js");
+  for (const dev of ['nodemon --watch src --ext js --exec "node src/main.js"', "nodemon --watch src --exec tsx src/main.js", "nodemon src/plain", "tsc -w & nodemon dist"]) {
+    write(dir, { "package.json": { name: "nodemon-app", version: "1.0.0", scripts: { dev }, devDependencies: packages } });
+    const files = makeCopy(dir);
+    let said;
+    try {
+      const copy = await startCopy(files, { command: "npm run dev", folder: ".", env: {} }, { timeoutMs: 30_000 });
+      said = [await (await fetch(copy.origin)).text(), ...copy.blocked(), ...copy.unwatched()].join(", ");
+      await copy.stop();
+    } catch (err) {
+      said = err.message;
+    } finally {
+      files.remove();
+    }
+    // Windows's shell runs the commands around an & one after the other, so nodemon would never start there.
+    if (process.platform !== "win32" || !dev.includes(" & ")) check(`nodemon: ${dev}`, said === "up", said);
+  }
+}
+
 /** Every SQLite driver, imported the way apps do, given the real file by its full path. */
 async function drivers() {
   const dir = join(work, "drivers");
@@ -195,8 +244,10 @@ const all = {
   "prisma6-migrate": () => prismaApp("prisma6-migrate", "6.19.3", "migrate"),
   "prisma6-push": () => prismaApp("prisma6-push", "6.19.3", "push"),
   "prisma6-files": () => prismaApp("prisma6-files", "6.19.3", "files"),
+  "prisma6-workspace": workspace,
   prisma7: () => prismaApp("prisma7", "7.10.1", "migrate"),
   drivers,
+  nodemon,
 };
 const picked = process.argv.slice(2).length ? process.argv.slice(2) : Object.keys(all);
 // Each has its own folder, port and copy, so they run side by side.

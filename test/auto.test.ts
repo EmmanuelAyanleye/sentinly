@@ -13,8 +13,10 @@ import { fieldsFromHandler, handlersOf, typeInCode, valuesInCode } from "../src/
 import { recordTypes } from "../src/copy/explore.js";
 import { findApi, rateLimitSettings } from "../src/copy/project.js";
 import { markerField, valuesFor, workOut } from "../src/copy/values.js";
+import { HttpClient } from "../src/http.js";
+import { runMainPass } from "../src/run/engine.js";
 import { smallApp, TASKS } from "./small-app.js";
-import { tempDir } from "./helpers.js";
+import { startServer, tempDir } from "./helpers.js";
 
 /** Every file outside sentinly/, with its size and time, to show nothing changed. */
 const fingerprint = (dir: string, at = ""): string[] =>
@@ -253,6 +255,54 @@ describe("what a run says about itself", () => {
     } finally {
       theirs.kill();
     }
+  }, 60_000);
+});
+
+describe("what a run says it couldn't do", () => {
+  it("is softer about what was touched when the app ran something Sentinly can't watch", async () => {
+    const plain = formatAuto(await runAuto({ cwd: smallApp(TASKS()), env: {} }));
+    expect(plain).toContain("your app and data weren't touched");
+    const text = formatAuto(await runAuto({ cwd: smallApp(TASKS('import { spawnSync } from "node:child_process"; spawnSync("hostname");')), env: {} }));
+    expect(text).toContain("Your app also ran hostname");
+    expect(text).toContain("nothing Sentinly could watch touched your app and data");
+    expect(text).not.toContain("weren't touched");
+  }, 60_000);
+
+  it("lists a write it couldn't work out, says why, and doesn't try it", async () => {
+    const dir = smallApp(TASKS('app.post("/import", (req, res) => { const { rows } = req.body; res.json(422, { error: "that is not an import" }); });\napp.patch("/teams/:id", (req, res) => res.json(200, {}));'));
+    const first = await runAuto({ cwd: dir, env: {} });
+    const both = ["PATCH /teams/{id}", "POST /import"];
+    const config = parse(readFileSync(join(dir, "sentinly.yml"), "utf8")) as Record<string, any>;
+    expect([...config.actions.unsure].sort()).toEqual(both);
+    const skipped = first.map!.result.skipped.filter((s) => both.includes(s.action));
+    expect(skipped.map((s) => s.reason)).toEqual(Array(2).fill(expect.stringContaining("couldn't work out what it expects")));
+    expect(first.map!.written.lock.entries.filter((e) => both.includes(e.action))).toEqual([]);
+    // They're in the file, so the next run doesn't take them for new ones.
+    expect((await runAuto({ cwd: dir, env: {} })).check!.untried).toEqual([]);
+  }, 60_000);
+
+  it("says in plain words that the tables are missing", async () => {
+    const dir = smallApp(TASKS().replace("const user = { id: users.length + 1", 'return res.json(500, { error: "The table `main.User` does not exist in the current database." });\n  const user = { id: users.length + 1'));
+    const err = (await runAuto({ cwd: dir, env: {} }).catch((e: unknown) => e)) as Error;
+    expect(err).toBeInstanceOf(AutoError);
+    expect(err.message).toContain("your app's database has no tables in the copy");
+    expect(err.message).toContain("db:migrate");
+    expect(err.message).not.toContain("main.User");
+  }, 60_000);
+
+  it("never runs a config with start against whatever answers at its address", async () => {
+    const dir = smallApp(TASKS());
+    await runAuto({ cwd: dir, env: {} });
+    let asked = 0;
+    const theirs = await startServer((_req, res) => {
+      asked++;
+      res.end("{}");
+    });
+    const loaded = loadConfig("sentinly.yml", dir, {});
+    loaded.config.app.url = theirs.url;
+    await expect(runMainPass(loaded, new HttpClient(), { confirm: { yes: true } })).rejects.toThrow("the copy isn't running");
+    await theirs.close();
+    expect(asked).toBe(0);
   }, 60_000);
 });
 
