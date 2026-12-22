@@ -220,7 +220,7 @@ describe("loading a config that isn't ready", () => {
  * signup and at login (express-session with a csurf-style guard). Every write needs the session's
  * token. Notes answer with two objects that have ids: { author: { id }, note: { id } }.
  */
-async function startSessionApp() {
+async function startSessionApp(shape: "wrapped" | "flat" = "wrapped") {
   const sessions = new Map<string, { csrf: string; userId?: string }>();
   const users: Array<{ id: string; email: string; password: string }> = [];
   const notes = new Map<string, { id: string; owner: string; text: string }>();
@@ -259,7 +259,7 @@ async function startSessionApp() {
     if (url === "/api/notes" && req.method === "POST") {
       const note = { id: String(nextNote++), owner: me.id, text: body.text ?? "" };
       notes.set(note.id, note);
-      return sendJson(res, 201, { author: { id: me.id }, note });
+      return sendJson(res, 201, shape === "wrapped" ? { author: { id: me.id }, note } : { noteId: note.id, text: note.text, author: { id: me.id } });
     }
     const one = /^\/api\/notes\/([^/]+)$/.exec(url);
     if (one) {
@@ -309,8 +309,8 @@ reset: "true"
 describe("an app that signs the CSRF session in at signup", () => {
   let session: Awaited<ReturnType<typeof startSessionApp>> | undefined;
   afterEach(async () => session?.close());
-  const mapIt = async (resource = "notes") => {
-    session = await startSessionApp();
+  const mapIt = async (resource = "notes", shape: "wrapped" | "flat" = "wrapped") => {
+    session = await startSessionApp(shape);
     const dir = tempDir({ "sentinly.yml": sessionConfig(session.url, resource) });
     return runMainPass(loadConfig("sentinly.yml", dir, {}), new HttpClient(), { confirm: { yes: true }, runId: "s1" });
   };
@@ -330,6 +330,13 @@ describe("an app that signs the CSRF session in at signup", () => {
     expect(session!.deletes.every((id) => Number(id) >= 100)).toBe(true);
   });
 
+  it("never takes the author's id for a note's, when the note's own id is noteId", async () => {
+    const r = await mapIt("notes", "flat");
+    expect(r.records.filter((x) => x.resource === "notes")).toEqual([]);
+    expect(r.tries.filter((t) => t.action === "DELETE /notes/{id}" && t.target === "own" && t.result !== "skipped")).toEqual([]);
+    expect(session!.deletes).toEqual([]);
+  });
+
   it("makes no record, and so deletes nothing, when two objects have ids and neither is named for it", async () => {
     const r = await mapIt("memos");
     expect(r.records.filter((x) => x.resource === "memos")).toEqual([]);
@@ -339,11 +346,22 @@ describe("an app that signs the CSRF session in at signup", () => {
 });
 
 describe("a new record's id, one level down", () => {
+  it("is never taken when the record's own id has another name", () => {
+    expect(readId({ jobId: 100, title: "t", employer: { id: 1 } }, "id", ["jobs"])).toBeUndefined();
+    expect(readId({ jobId: 100, title: "t", employer: { id: 1 } }, "id")).toBeUndefined();
+    expect(readId({ job_id: 7, owner: { id: 1 } }, "id")).toBeUndefined();
+    expect(readId({ _id: "a1", user: { id: 1 } }, "id", ["users"])).toBeUndefined();
+    expect(readId({ uuid: "u", data: { id: 1 } }, "id")).toBeUndefined();
+    // Named for the record, it still counts, beside other fields.
+    expect(readId({ ok: true, job: { id: 100 } }, "id", ["jobs"])).toBe(100);
+  });
+
   it("is taken by name, or when it's the only one, and never guessed between two", () => {
     expect(readId({ employer: { id: 1 }, job: { id: 100 } }, "id", ["jobs"])).toBe(100);
     expect(readId({ employer: { id: 1 }, job: { id: 100 } }, "id", ["notes"])).toBeUndefined();
     expect(readId({ employer: { id: 1 }, job: { id: 100 } }, "id")).toBeUndefined();
-    expect(readId({ data: { id: 5 }, meta: { page: 1 } }, "id", ["jobs"])).toBe(5);
+    expect(readId({ data: { id: 5 } }, "id", ["jobs"])).toBe(5);
+    expect(readId({ data: { id: 5 }, meta: { page: 1 } }, "id", ["jobs"])).toBeUndefined();
     expect(readId({ user: { id: "u_1" } }, "id", ["employer", "user", "account"])).toBe("u_1");
   });
 });
