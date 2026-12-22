@@ -437,12 +437,29 @@ if (!globalThis.__sentinlyGuard) {
       follow = true;
     }
     if (!folders && !path.isAbsolute(text)) return "unsure";
+    if (follow && sets.links && (folders || ["."]).some((f) => !there(path.resolve(f, text)))) return "unsure";
     return (folders || ["."]).every((f) => mayChange(path.resolve(f, text), follow || /[\\/]$/.test(text), false)) ? "in" : "out";
   };
 
+  // Whether it's a link that leads out of the copy, or a folder with one in it.
+  const holdsLink = (at, left = { n: 5000 }) => {
+    let stat;
+    try { stat = fs.lstatSync(at); } catch { return false; }
+    if (stat.isSymbolicLink()) return !mayChange(at, true, false);
+    if (!stat.isDirectory()) return false;
+    if ((left.n -= 1) < 0) return true;
+    try { return fs.readdirSync(at, { withFileTypes: true }).some((e) => (e.isDirectory() || e.isSymbolicLink()) && holdsLink(path.join(at, e.name), left)); } catch { return true; }
+  };
   const checkFiles = (name, rest, folders, windows) => {
     const given = [];
-    let [flags, all] = [true, !/^(cp|copy|xcopy)$/i.test(name)];
+    // cp -s and cp -l make links: a write to one changes what it leads to, so that counts too.
+    const cp = /^cp$/i.test(name);
+    const links = cp && rest.some((w) => /^(-(?!-)\w*[sl]|--(sy|li))/.test(w.text));
+    // cp copies a link as a link when asked to, or when it copies folders.
+    const keepsLinks = cp && rest.some((w) => /^(-(?!-)\w*[adPRr]|--(ar|no-d|pr|rec))/.test(w.text));
+    // One of its options may be in here.
+    if (cp && rest.some((w) => !w.known && /^[$\x60]/.test(w.text) && !w.quoted)) unwatched(name);
+    let [flags, all] = [true, links || !/^(cp|copy|xcopy)$/i.test(name)];
     for (const w of rest) {
       if (flags && w.text === "--") flags = false;
       else if (flags && (/^-./.test(w.text) || (windows && /^\/[a-z?-]+(:\S*)?$/i.test(w.text)))) {
@@ -459,6 +476,12 @@ if (!globalThis.__sentinlyGuard) {
     const out = found.find(([, where]) => where === "out");
     if (out) throw refuse(out[0].text);
     if (found.some(([, where]) => where === "unsure")) unwatched(name);
+    // Moved or copied, a link that leads out gets a name nobody can look up before the line runs.
+    if (keepsLinks || /^(mv|move)$/i.test(name)) for (const w of given) {
+      // With a wildcard, the folder it looks in.
+      const at = w.glob === undefined ? w.text : w.text.slice(0, w.glob).replace(/[^\\/]*$/, "");
+      if (w.known && folders && folders.some((f) => holdsLink(path.resolve(f, at)))) sets.links = true;
+    }
   };
 
   // Which of git's and the package managers' own commands it is, past the options that take a value.
@@ -517,8 +540,15 @@ if (!globalThis.__sentinlyGuard) {
     return false;
   };
 
+  // A line that sets HOME decides where a plain cd goes, and one that sets CDPATH where cd name does.
+  // Once either is set, by any command and for any shell the line starts, that can't be told.
+  let sets = { HOME: false, CDPATH: false, links: false };
+  const notice = (text) => {
+    for (const name of ["HOME", "CDPATH"]) if (new RegExp("(^|[^\\w$" + "{])" + name + "(?!\\w)|\\{" + name + ":?=").test(text)) sets[name] = true;
+  };
   const checkShell = (text, env, folders, windows) => {
     if (RUNTIME.test(text) || SKIPS.test(text)) stop(text.slice(0, 120));
+    if (!windows) notice(text);
     const vars = windows ? Object.fromEntries(Object.entries(env).map(([k, v]) => [k.toUpperCase(), v])) : env;
     const outer = [];
     for (const { words, writes, scope } of readShell(text, vars, windows)) {
@@ -557,6 +587,20 @@ if (!globalThis.__sentinlyGuard) {
 
   // One command, wherever it was given. Says which folders the shell may be in after it.
   const checkCommand = (words, env, folders, windows) => {
+    // Put together from pieces, they're only whole here: HO"ME"=/x, or unset \${X}OPTIONS.
+    if (!windows && words.some((w) => /^(HOME|CDPATH)\+?=/.test(w.text))) notice(words.map((w) => w.text).join(" "));
+    if (words.length && words[0].known && /^(export|unset|set|setx|read|local|declare|typeset|readonly|printf|mapfile|readarray|getopts)$/i.test(nameOf(words[0].text))) {
+      const line = words.map((w) => w.text).join(" ");
+      if (SKIPS.test(line)) stop(line.slice(0, 120));
+      if (!windows) notice(line);
+      // What it sets can't be told when the name can't: it could be the setting that loads this guard.
+      const names = /^printf$/i.test(nameOf(words[0].text)) ? words.slice(1).filter((w, i, all) => i > 0 && all[i - 1].text === "-v") : words.slice(1);
+      const end = names.findIndex((w) => w.text === "--" && /^set$/i.test(words[0].text));
+      if ((end === -1 ? names : names.slice(0, end)).some((w) => !w.known && !/^[A-Za-z_]\w*\+?=/.test(w.text))) {
+        unwatched(nameOf(words[0].text));
+        sets.HOME = sets.CDPATH = true;
+      }
+    }
     while (words.length && /^[A-Za-z_]\w*\+?=/.test(words[0].text)) words = words.slice(1);
     if (!words.length) return folders;
     const [first, ...rest] = words;
@@ -575,6 +619,8 @@ if (!globalThis.__sentinlyGuard) {
     if (/^(cd|chdir|pushd|popd)$/i.test(name)) {
       const to = rest.find((w) => !/^(-.+|\/d)$/i.test(w.text));
       if (/^popd$/i.test(name) || !folders || (to ? !to.known || to.glob !== undefined || to.text === "-" : !windows && !env.HOME)) return undefined;
+      const place = to && to.text;
+      if (!windows && (to ? (sets.CDPATH || env.CDPATH) && !path.isAbsolute(place) && !/^\.\.?(\/|$)/.test(place) : sets.HOME)) return undefined;
       // It may fail, or not be reached, so the folder it was in still counts.
       const after = [...new Set([...folders, ...folders.map((f) => (to ? path.resolve(f, to.text) : windows ? f : env.HOME))])];
       return after.length > 64 ? undefined : after;
@@ -600,6 +646,7 @@ if (!globalThis.__sentinlyGuard) {
   };
 
   const checkProgram = (file, args, env, cwd) => {
+    sets = { HOME: false, CDPATH: false, links: false };
     const name = nameOf(String(file));
     const list = (args || []).map(String);
     const from = path.resolve(asPath(cwd || "."));
