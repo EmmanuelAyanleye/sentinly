@@ -125,6 +125,8 @@ app.post("/run", async (req, res) => res.json(200, await run(req.body.how, req.b
       "cd THEIRS && echo gone > file", "cd THEIRS; echo gone > file", "true || cd THEIRS; cd THEIRS; rm file", "sh -c 'echo gone > FILE'", "bash -c \"sh -c 'echo gone > FILE'\"", "eval 'echo gone > FILE'",
       "if true; then echo gone > FILE; fi", "for i in 1; do echo gone > FILE; done", "f() { echo gone > FILE; }; f", "echo $(echo gone > FILE)", "cat <<END > FILE\ngone\nEND", "echo a\necho gone > FILE",
       "rm -f FILE", "mv FILE x", "mv package.json FILE", "cp -t THEIRS package.json", "ln FILE hard", "ln -s THEIRS link", "exec rm FILE", "cp -s FILE l; echo gone > l", "cp -fl FILE l; echo gone > l", "cp --symbolic-link FILE l; echo gone > l", "cp -P to-file l; echo gone > l", "mv to-file l; echo gone > l", "cp -R links l; echo gone > l/file", "mv links l; echo gone > l/file", "mv lin* l; echo gone > l/file",
+      // Inside a folder that was a link with another name, and links read from where they are.
+      "mv to-folder l; rm l/file", "cp -P to-folder l; rm l/file", "cp -P to-file l; cp package.json l", "ln -s ../to-file src/l; echo gone > src/l", "ln -s ../to-folder src; rm src/to-folder/file", "ln -st src ../to-file; echo gone > src/to-file", "ln -s --target-directory=src ../to-file; echo gone > src/to-file", "mkdir -p a/b; ln -s ../../to-file a/b; echo gone > a/b/to-file",
       // Where cd goes is up to HOME and CDPATH.
       "HOME=THEIRS; cd; echo gone > file", "export HOME=THEIRS && cd; echo gone > file", "HOME=THEIRS sh -c 'cd; echo gone > file'", 'N=HO; eval "${N}ME=THEIRS"; cd; echo gone > file', "unset HOME; : ${HOME:=THEIRS}; cd; echo gone > file",
       `CDPATH=${up}; cd ${name}; echo gone > file`, `CDPATH=${up} cd ${name} && echo gone > file`, `export CDPATH=${up}; sh -c 'cd ${name}; echo gone > file'`,
@@ -199,6 +201,7 @@ app.post("/run", async (req, res) => res.json(200, await run(req.body.how, req.b
       "git describe --always 2>/dev/null || echo none", "mkdir -p a/b && cp package.json a/b/ && rm -rf a", "echo hi | tee own.txt", "cat THEIRS/file > own.txt", "cp THEIRS/file own.txt", "rm -rf dist/*", "cd src && ls > ../own.txt",
       "(cd THEIRS); echo hi > own.txt", "cd src; (cd THEIRS); echo hi > ../own.txt", "echo $HOME > own.txt", "export HOME=/tmp/h && cd src && ls > ../own.txt", "export A=$(echo 1) B=2; unset A; echo hi > own.txt", "set -e; echo hi > own.txt", "CDPATH=/ ; cd ./src && ls > ../own.txt",
       "cp -R src copied; echo hi > copied/x; rm -rf copied", "echo hi > a.txt; mv a.txt b.txt; echo hi > b.txt; rm b.txt",
+      "ln -s ../package.json src/l; rm src/l", "ln -s package.json l; rm l", "ln package.json l; rm l",
       "npm run note", "uname -a | grep -i x || true", 'echo "a > FILE; rm FILE"', "echo hi 2>&1", 'T="$TMPDIR"; echo hi > "${T:-/tmp}/sentinly-shell-test"; rm -f "${T:-/tmp}/sentinly-shell-test"',
     ];
     for (const c of windows ? both : [...both, ...posix]) {

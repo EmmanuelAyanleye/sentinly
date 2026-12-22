@@ -437,7 +437,8 @@ if (!globalThis.__sentinlyGuard) {
       follow = true;
     }
     if (!folders && !path.isAbsolute(text)) return "unsure";
-    if (follow && sets.links && (folders || ["."]).some((f) => !there(path.resolve(f, text)))) return "unsure";
+    // Once a link that leads out was moved, a name that isn't there yet may be it, or be inside it.
+    if ((follow || /[\\/]/.test(text)) && sets.links && (folders || ["."]).some((f) => !there(path.resolve(f, text)))) return "out";
     return (folders || ["."]).every((f) => mayChange(path.resolve(f, text), follow || /[\\/]$/.test(text), false)) ? "in" : "out";
   };
 
@@ -473,6 +474,13 @@ if (!globalThis.__sentinlyGuard) {
     const stays = /^(rm|del|erase|rmdir|rd|unlink|mv|move|ren|rename)$/i.test(name);
     const last = given[given.length - 1];
     const found = (all ? given : given.slice(-1)).flatMap((w) => [[w, leads(w, folders, !stays)], ...(w === last && /^(mv|move)$/i.test(name) ? [[w, leads(w, folders, true)]] : [])]);
+    // What a new link leads to is read from the folder the link is in, not from the one the shell is in.
+    if (/^(ln|mklink)$/i.test(name) || links) {
+      const into = rest.flatMap((w, i) => (/^(-\w*t|--target-directory)$/.test(rest[i - 1]?.text || "") ? [w] : /^(-\w*?t|--target-directory=)[^=]/.test(w.text) ? [{ ...w, text: w.text.replace(/^(-\w*?t|--target-directory=)/, "") }] : []))[0];
+      const made = /^mklink$/i.test(name) ? given[0] : into || last;
+      const from = folders && made && made.known && made.glob === undefined ? folders.flatMap((f) => [path.resolve(f, made.text), path.dirname(path.resolve(f, made.text))]) : undefined;
+      for (const w of given) if (w !== made && w.text !== made?.text && !path.isAbsolute(w.text)) found.push([w, leads(w, from, true)]);
+    }
     const out = found.find(([, where]) => where === "out");
     if (out) throw refuse(out[0].text);
     if (found.some(([, where]) => where === "unsure")) unwatched(name);
