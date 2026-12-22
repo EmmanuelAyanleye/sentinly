@@ -183,7 +183,7 @@ function settlePublic(options: { first: boolean; ask?: AutoOptions["ask"]; log: 
     const guess = publicGuesser(dir, config.start?.folder ?? ".", new URL(config.app.url).pathname.replace(/\/+$/, ""));
     const decisions = open.map((action): Decision => {
       const tries = result.tries.filter((t) => t.action === action && t.role === "anonymous" && t.result === "allowed");
-      const g = guess(action, { privateFields: tries.some((t) => t.notes?.includes("private_field")) });
+      const g = guess(action, { privateFields: tries.some((t) => t.notes?.includes("private_field")), accountData: tries.some((t) => t.leaks.length > 0) });
       return { about: action, decided: g.public, confidence: g.confidence, reason: g.reason, by: "guess" };
     });
     if (!options.first) {

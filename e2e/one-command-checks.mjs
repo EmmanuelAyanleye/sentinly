@@ -9,6 +9,8 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+// Its own temp folder. A full one is slow to list, and then a signal comes too late to stop anything.
+process.env.TMPDIR = realpathSync(mkdtempSync(join(tmpdir(), "sentinly-one-")));
 const cli = join(root, "dist", "cli.js");
 const dir = join(realpathSync(mkdtempSync(join(tmpdir(), "sentinly-one-"))), "shop");
 cpSync(join(root, "demos", "express"), dir, { recursive: true, filter: (p) => !/^(demo\.db.*|sentinly.*|HOLES\.md)$/.test(basename(p)) });
@@ -116,7 +118,7 @@ for (const signal of signals.slice(1)) {
 }
 check("no copy is left behind", copies() <= already, `${copies()} folders`);
 
-rmSync(dirname(dir), { recursive: true, force: true });
+for (const made of [dirname(dir), process.env.TMPDIR]) rmSync(made, { recursive: true, force: true });
 for (const r of results) console.log(`${r.ok ? "PASS" : "FAIL"}  ${r.name}${r.detail && !r.ok ? `  (${r.detail.slice(0, 600)})` : ""}`);
 const failed = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - failed}/${results.length} one-command checks passed.`);

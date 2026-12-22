@@ -6,7 +6,7 @@
 // limits who, or says it isn't meant to stay. Anything weaker, like a page that calls it, leaves the
 // guess unsure, and so do signs that disagree. An unsure action counts as not public.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { basename, dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, posix, relative, sep } from "node:path";
 import { parse } from "yaml";
 import { shapeOf } from "../actions/types.js";
 import { splitAction } from "../auth/template.js";
@@ -21,6 +21,8 @@ export interface PublicGuess {
 export interface SeenOpen {
   /** The answer had fields that look private, like an email or a phone number. */
   privateFields?: boolean;
+  /** The answer had something of a test account's in it. */
+  accountData?: boolean;
 }
 
 /**
@@ -63,8 +65,18 @@ interface RouteCode {
   /** The sign-in check in front of it, on the route or put on everything after it: requireAuth. */
   guard?: string;
   handler: string;
-  /** Comments right above it, after it and inside it. */
-  comments: string[];
+  /** Comments right above it or after it, and right above the function that answers it. */
+  comments: Comment[];
+  /** Comments inside that function. One may be about a single field, so they never make a sure "public". */
+  inside: Comment[];
+  /** The same method and path is there more than once, like in two routers. Which of them this is can't be told. */
+  twice?: true;
+  /** One of the others has a sign-in check. */
+  guardedElsewhere?: true;
+}
+interface Comment {
+  file: string;
+  text: string;
 }
 
 /** Worked out the first time it's asked for. A big project has thousands of routes, and a run asks about a few. */
@@ -177,18 +189,167 @@ function commentAbove(code: string, at: number): string {
   return out.reverse().join(" ").trim();
 }
 
-function routesIn(sources: Map<string, string>): Map<string, () => RouteCode> {
-  const all = [...sources.values()].join("\n");
-  // Where each name is first given a function, for handlers written somewhere else.
-  const made = once(() => {
-    const out = new Map<string, number>();
-    for (const m of all.matchAll(/\bfunction\s+([\w$]+)\s*\(|(?<![\w$])([\w$]+)\s*[=:]\s*(?:async\s*)?(?:function\s*)?\(/g)) {
-      const name = m[1] ?? m[2]!;
-      if (!out.has(name)) out.set(name, m.index + m[0].length);
+// ---------- which function a route runs ----------
+
+const EXTENSIONS = ["", ".ts", ".tsx", ".js", ".jsx", ".mjs", ".cjs", ".mts", ".cts", "/index.ts", "/index.js", "/index.mjs", "/index.cjs"];
+/** Where a function starts, right after its name. */
+interface Place {
+  file: string;
+  at: number;
+}
+interface Imported {
+  /** The project's own file it comes from. Undefined for a package, or a path that can't be followed. */
+  from?: string;
+  /** What it's called there. "*" is everything in the file. */
+  name: string;
+}
+interface Module {
+  imports: Map<string, Imported>;
+  /** export { inner as list }, and export { list } from "./other.js". */
+  exports: Map<string, Imported | string>;
+  /** Files whose exports are all passed on: export * from "./other.js". */
+  passes: string[];
+  /** export default titles, module.exports = titles. */
+  main?: string;
+}
+
+/** { a, b as c } or { a, b: c }, as [there, here]. */
+const pairs = (list: string) => list.split(",").map((x) => x.trim().replace(/^type\s+/, "").split(/\s+as\s+|\s*:\s*/)).filter((x) => /^[\w$]+$/.test(x[0]!)).map(([there, here]) => [there!, here ?? there!] as const);
+
+/**
+ * Finds the function behind a name like titles.list, by its import and its object. Plenty of
+ * projects have a list() in every file, so when there's any doubt about which it is, it finds none.
+ */
+function handlers(sources: Map<string, string>): (file: string, handler: string) => Place | undefined {
+  const follow = (file: string, path: string): string | undefined => {
+    if (!/^\.\.?(\/|$)/.test(path)) return undefined;
+    const to = posix.join(posix.dirname(file), path);
+    return [to, to.replace(/\.[cm]?jsx?$/, "")].flatMap((x) => EXTENSIONS.map((e) => x + e)).find((x) => sources.has(x));
+  };
+  const modules = remembered((file): Module => {
+    const code = sources.get(file)!;
+    const out: Module = { imports: new Map(), exports: new Map(), passes: [] };
+    const from = (path: string) => {
+      const to = follow(file, path);
+      return to === undefined ? {} : { from: to };
+    };
+    for (const m of code.matchAll(/\bimport\s+(?!type\b)([^;"'`()]{1,1000}?)\s*\bfrom\s*["']([^"'\n]+)["']/g)) {
+      const all = /\*\s*as\s+([\w$]+)/.exec(m[1]!)?.[1];
+      const main = /^([\w$]+)/.exec(m[1]!)?.[1];
+      if (all) out.imports.set(all, { ...from(m[2]!), name: "*" });
+      if (main) out.imports.set(main, { ...from(m[2]!), name: "default" });
+      for (const [there, here] of pairs(/\{([^}]*)\}/.exec(m[1]!)?.[1] ?? "")) out.imports.set(here, { ...from(m[2]!), name: there });
     }
+    for (const m of code.matchAll(/\b(?:const|let|var)\s+(?:([\w$]+)|\{([^{}]{0,1000})\})\s*=\s*(?:require|await\s+import)\(\s*["']([^"'\n]+)["']\s*\)(?:\s*\.\s*([\w$]+))?/g)) {
+      if (m[1]) out.imports.set(m[1], { ...from(m[3]!), name: m[4] ?? "*" });
+      else for (const [there, here] of pairs(m[2]!)) out.imports.set(here, { ...(m[4] ? {} : from(m[3]!)), name: there });
+    }
+    for (const m of code.matchAll(/\bexport\s*(?:(\*)|\{([^{}]{0,1000})\})\s*(?:from\s*["']([^"'\n]+)["'])?/g)) {
+      const to = m[3] === undefined ? undefined : follow(file, m[3]);
+      if (m[1] && to) out.passes.push(to);
+      for (const [there, here] of pairs(m[2] ?? "")) out.exports.set(here, m[3] === undefined ? there : { ...(to ? { from: to } : {}), name: there });
+    }
+    const main = [...code.matchAll(/\bexport\s+default\s+(?:new\s+)?([\w$]+)\s*(?:\(\s*\))?\s*(?:;|\n|$)|\bmodule\.exports\s*=\s*(?:new\s+)?([\w$]+)\s*(?:\(\s*\))?\s*(?:;|\n|$)|\bexport\s+default\s+(?:async\s+)?(?:function|class)\s+([\w$]+)/g)];
+    if (main.length === 1) out.main = main[0]![1] ?? main[0]![2] ?? main[0]![3]!;
     return out;
   });
-  const out = new Map<string, () => RouteCode>();
+
+  /** Every place in a piece of code that gives this name something. Too many is fine: it only means it can't tell. */
+  const given = (code: string, name: string, [start, end]: [number, number]): number[] => {
+    const out: number[] = [];
+    for (const m of code.slice(start, end).matchAll(new RegExp(String.raw`(?<![\w$])${escape(name)}\s*(?:=(?![=>])|:|\()`, "g"))) {
+      const at = start + m.index;
+      const after = at + m[0].length;
+      if (m[0].endsWith("(") && !/\bfunction\s*\*?\s*$/.test(code.slice(Math.max(0, at - 30), at))) {
+        // list(req, res) { … } in a class or an object. Anything else is a call.
+        if (!/^\s*(?::[^{};]{0,200})?\{/.test(code.slice(closing(code, after - 1, 2_000) + 1, end).slice(0, 220))) continue;
+      }
+      if (m[0].endsWith("=") && /^\s*(?:require|await\s+import)\b/.test(code.slice(after, after + 30))) continue;
+      out.push(after);
+      if (out.length > 1) break;
+    }
+    return out;
+  };
+  const whole = (code: string): [number, number] => [0, code.length];
+  const only = (file: string, name: string, part?: [number, number]): Place | undefined => {
+    const code = sources.get(file)!;
+    const at = given(code, name, part ?? whole(code));
+    // One that's only written about, in a comment, isn't it.
+    if (at.length !== 1 || /^\s*(\/\/|\/?\*)/.test(code.slice(code.lastIndexOf("\n", at[0]! - 1) + 1, at[0]))) return undefined;
+    return { file, at: at[0]! };
+  };
+
+  /** What a file gives to others under this name. */
+  const exported = (file: string, name: string, hops: number): Place | undefined => {
+    if (hops > 5) return undefined;
+    const { exports, passes, main } = modules(file);
+    if (name === "default") return main === undefined ? undefined : local(file, main, hops + 1);
+    const as = exports.get(name);
+    if (typeof as === "string") return local(file, as, hops + 1);
+    if (as) return as.from ? exported(as.from, as.name, hops + 1) : undefined;
+    const here = local(file, name, hops + 1);
+    if (here || !passes.length || given(sources.get(file)!, name, whole(sources.get(file)!)).length) return here;
+    const found = passes.map((p) => exported(p, name, hops + 1)).filter((x) => x !== undefined);
+    return found.length === 1 ? found[0] : undefined;
+  };
+  /** What a name means inside a file. */
+  const local = (file: string, name: string, hops: number): Place | undefined => {
+    const imported = modules(file).imports.get(name);
+    if (!imported) return only(file, name);
+    if (!imported.from || given(sources.get(file)!, name, whole(sources.get(file)!)).length) return undefined;
+    return exported(imported.from, imported.name === "*" ? "default" : imported.name, hops + 1);
+  };
+  /** object.name inside a file: a module, an object, a class, or something made from one. */
+  const member = (file: string, object: string, name: string, hops: number): Place | undefined => {
+    if (hops > 5) return undefined;
+    const code = sources.get(file)!;
+    const { imports } = modules(file);
+    const set = given(code, object, whole(code));
+    const classes = [...code.matchAll(new RegExp(String.raw`\bclass\s+${escape(object)}\b[^{]{0,200}\{`, "g"))];
+    const imported = imports.get(object);
+    if (imported) {
+      const { from, name: there } = imported;
+      if (!from || set.length || classes.length) return undefined;
+      const main = modules(from).main;
+      if (there === "*") return exported(from, name, hops + 1) ?? (main === undefined ? undefined : member(from, main, name, hops + 1));
+      if (there === "default") return main === undefined ? only(from, name) : member(from, main, name, hops + 1);
+      const as = modules(from).exports.get(there);
+      if (typeof as === "object") return as.from ? member(as.from, as.name, name, hops + 1) : undefined;
+      return member(from, as ?? there, name, hops + 1);
+    }
+    if (set.length + classes.length !== 1) return undefined;
+    // titles.list = … is outside of what's in the brackets.
+    if (new RegExp(String.raw`(?<![\w$.])${escape(object)}\s*\.\s*${escape(name)}\s*=(?!=)`).test(code)) return only(file, name);
+    const start = classes[0] ? classes[0].index + classes[0][0].length - 1 : set[0]!;
+    const made = /^\s*new\s+([\w$]+)\s*\(/.exec(code.slice(start, start + 200))?.[1];
+    if (made) return member(file, made, name, hops + 1);
+    const open = start + /^\s*/.exec(code.slice(start, start + 200))![0].length;
+    if (code[open] !== "{") return undefined;
+    const part: [number, number] = [open, closing(code, open, 400_000)];
+    if (given(code, name, part).length) return only(file, name, part);
+    return new RegExp(String.raw`[{,]\s*${escape(name)}\s*[,}]`).test(code.slice(part[0], part[1] + 1)) ? local(file, name, hops + 1) : undefined;
+  };
+  return (file, handler) => {
+    const [, object, name] = /^(?:([A-Za-z_$][\w$]*)\s*\.\s*)?([A-Za-z_$][\w$]*)$/.exec(handler) ?? [];
+    if (!name) return undefined;
+    return object ? member(file, object, name, 0) : local(file, name, 0);
+  };
+}
+
+/** The function that starts right after its name. It ends with its brackets, or where the statement does when it has none. */
+function bodyAt(code: string, at: number): string {
+  const open = code.indexOf("{", at);
+  const stop = /;|\n\s*\n/.exec(code.slice(at, at + 5_000));
+  if (open === -1 || (stop && at + stop.index < open)) return code.slice(at, stop ? at + stop.index : Math.min(code.length, at + 5_000));
+  return code.slice(at, closing(code, open) + 1);
+}
+
+/** How many routes with the same method and path are read. */
+const SAME_ROUTES = 20;
+
+function routesIn(sources: Map<string, string>): Map<string, () => RouteCode> {
+  const find = handlers(sources);
+  const found = new Map<string, Array<() => RouteCode>>();
   for (const [file, code] of sources) {
     // A guard put on everything after it in this file: router.use(requireAuth).
     const forAll = once(() => {
@@ -200,25 +361,31 @@ function routesIn(sources: Map<string, string>): Map<string, () => RouteCode> {
     });
     for (const m of code.matchAll(ROUTE)) {
       const key = shape(m[1]!, m[3]!);
-      if (out.has(key)) continue;
-      out.set(key, once(() => {
+      const same = found.get(key) ?? [];
+      if (same.length >= SAME_ROUTES) continue;
+      found.set(key, same);
+      same.push(once(() => {
         const open = code.indexOf("(", m.index);
         const end = closing(code, open);
         const parts = args(code.slice(open + 1, end)).slice(1);
-        let handler = parts.at(-1) ?? "";
-        const named = /^(?:[\w$]+\.)*([A-Za-z_$][\w$]*)$/.exec(handler)?.[1];
-        const at = named === undefined ? undefined : made().get(named);
-        // From its name, so the comments in it count too.
-        if (at !== undefined) handler = all.slice(at, closing(all, all.indexOf("{", at)));
+        const written = parts.at(-1) ?? "";
+        const place = find(file, written);
+        const handler = place ? bodyAt(sources.get(place.file)!, place.at) : written;
         const before = forAll();
         const guard = before && before.at < m.index ? before.guard : parts.slice(0, -1).map(guardName).find(Boolean);
         const after = /^\)[;\s]*?\/\/([^\n]*)/.exec(code.slice(end, end + 500).split("\n")[0]!)?.[1]?.trim();
-        const comments = [commentAbove(code, m.index), after ?? "", ...(at === undefined ? [] : [commentAbove(all, at)]), ...commentsOf(handler)].filter(Boolean);
-        return { file, ...(guard ? { guard } : {}), handler, comments };
+        const comments = [{ file, text: commentAbove(code, m.index) }, { file, text: after ?? "" }, ...(place ? [{ file: place.file, text: commentAbove(sources.get(place.file)!, place.at) }] : [])].filter((c) => c.text);
+        return { file, ...(guard ? { guard } : {}), handler, comments, inside: commentsOf(handler).map((text) => ({ file: place?.file ?? file, text })) };
       }));
     }
   }
-  return out;
+  return new Map([...found].map(([key, same]) => [key, same.length === 1 ? same[0]! : once(() => together(same.map((r) => r())))]));
+}
+
+/** One path in several places: all that's said against any of them counts. */
+function together(same: RouteCode[]): RouteCode {
+  const { file, guard } = same[0]!;
+  return { file, ...(guard ? { guard } : {}), handler: same.map((r) => r.handler).join("\n"), comments: same.flatMap((r) => r.comments), inside: same.flatMap((r) => r.inside), twice: true, ...(same.some((r) => r.guard) ? { guardedElsewhere: true as const } : {}) };
 }
 
 const GUARD = /((signed|logged|authed)_?-?in|require\w*(auth|user|login|session|sign|role|admin|account|employer|member|customer|staff|owner)|is_?auth|auth(enticate|enticated|orize|orized|guard|required|only|middleware)|^\W*auth\b|ensure\w*(auth|login|user)|protect|verify_?(token|jwt|session|user)|check_?(auth|token|session|user)|passport\.authenticate|admin_?only|only_?admin|jwt|with_?(auth|user))/i;
@@ -232,7 +399,7 @@ const CHECKS_USER = /!\s*(req|request|ctx|c|res\.locals)\s*\??\.\s*(user|session
 
 // ---------- what words say ----------
 
-const SIGNING_IN = String.raw`(?:auth\w*|log-?in|sign-?in|account|signing in|logging in|registration)`;
+const SIGNING_IN = String.raw`(?:auth(?!or(?:s|ed)?\b)\w*|log-?in|sign-?in|account|signing in|logging in|registration)`;
 const ANYONE = String.raw`(?:anyone|everyone|anybody|everybody|the public|(?:any )?visitors?|guests?)`;
 const NEEDED = "(?:needed|required|necessary)";
 /** Words that say outright that nobody has to sign in. Whether they mean it is up to the words around them. */
@@ -274,19 +441,50 @@ const FILLER = /\b(it|this|that|these|they|the|a|an|is|are|be|routes?|endpoints?
 const clauses = (text: string) => text.split(/[,;:()!.]+|\s[-–—]+\s/).map((c) => c.trim()).filter(Boolean);
 /**
  * Does this clause say it, and nothing else? "Attackers can call it without an account" has the
- * words and means something else. What anyone can do may be anything: "anyone can browse jobs".
+ * words and means something else.
  */
-function plain(clause: string): boolean {
-  if (new RegExp(`^${ANYONE} (can|may)\\b`, "i").test(clause)) return true;
+function plain(clause: string, routes: About[]): boolean {
+  if (new RegExp(`^${ANYONE} (can|may)\\b`, "i").test(clause)) return usesIt(clause, routes);
   return clause !== bare(clause) && !/\w/.test(bare(clause).replace(FILLER, " "));
+}
+/** What somebody can do by calling the route itself. "Browse the open jobs" only says so on /jobs: "read the docs" is about something else. */
+const READS = /^(?:see|view|read|browse|get|fetch|list|search|download|look at|look up|load)\b/i;
+const SENDS = /^(?:add|post|create|submit|send|book|make|place)\b/i;
+const CALLS = /^(?:call|use|open|access|request|reach|hit|query)\b/i;
+/** The route a text is about. */
+interface About {
+  method: string;
+  path: string;
+}
+const singularOf = (word: string) => word.toLowerCase().replace(/ies$/, "y").replace(/s$/, "");
+/** Words that change nothing about who a thing is for. Any other, like "gated" or "vip", might. */
+const HARMLESS = /^(?:the|an?|all|every|each|any|our|of|and|open|new|newest|latest|recent|current|active|upcoming|published|available|list|page|details?|names?|titles?)$/i;
+/** Is this the thing the route is about, and nothing more? "The open jobs" is, on /jobs. */
+function isThing(text: string, { path }: About): boolean {
+  const things = words(path).flatMap((w) => w.split(/[-_.]/)).map(singularOf);
+  const all = text.match(/[\w'’-]+/g) ?? [];
+  return all.length <= 8 && all.some((w) => things.includes(singularOf(w))) && all.every((w) => HARMLESS.test(w) || things.includes(singularOf(w)));
+}
+/** "Anyone can" is only about this route when what comes next is done with it: asking the front desk to run it isn't. */
+function usesIt(clause: string, routes: About[]): boolean {
+  const does = bare(clause).trim();
+  const itself = (verb: RegExp) => verb.test(does) && /^(?:(?:it|this|them|these)|(?:the|this) (?:route|endpoint|action))?$/i.test(does.replace(verb, "").trim());
+  if (itself(READS) || itself(CALLS)) return true;
+  return routes.length > 0 && routes.every((r) => {
+    const verb = r.method === "GET" ? READS : SENDS;
+    return itself(verb) || (verb.test(does) && isThing(does.replace(verb, ""), r));
+  });
 }
 const bare = (text: string) => text.replace(OUTRIGHT, " ").replace(TOGETHER, " ");
 /** Does this limit who it's for, or say it isn't meant to stay? */
 const doubtful = (text: string) => RESTRICTS.test(text) || REGRET.test(bare(text));
 const limited = (text: string) => doubtful(text) || LIMIT.test(bare(text));
+/** Whoever calls it has to show something: "Requires a token", "Callers send a token", "Checks the session below". */
+const SHOWS = /\b(?:requires?|needs?|sends?|pass(?:es)?|with|checks?|validat\w*|verif\w*|includes?|expects?|takes?|reads?)\b(?! no\b)[^.]{0,30}\b(?:tokens?|bearer|sessions?|cookies?|api[- ]?keys?|credentials?|log-?in|sign-?in|account)\b/i;
+const keyed = (text: string) => SHOWS.test(bare(text));
 
 const ONE_STATEMENT = new RegExp(
-  String.raw`(?:${OUTRIGHT.source}|\bsigned[- ]in or (?:not|(?:signed )?out)\b|\b(?:is |are )?(?:public(?:ly)?|open)(?: (?:access|accessible|available|routes|endpoints|actions|pages))?\b|\b(?:for )?${ANYONE}\b|\banonymous\b|\bunauthenticated\b|\b(?:signed|logged)[- ]out\b|\bno ${SIGNING_IN}\b|\bnot ${NEEDED}\b|\bon purpose\b|\bby design\b)`,
+  String.raw`(?:${OUTRIGHT.source}|\bsigned[- ]in or (?:not|(?:signed )?out)\b|\b(?:is |are )?(?:public(?:ly)?|open)(?: (?:access|accessible|available|routes?|endpoints?|actions?|pages?))?\b|\b(?:for )?${ANYONE}\b|\banonymous\b|\bunauthenticated\b|\b(?:signed|logged)[- ]out\b|\bno ${SIGNING_IN}\b|\bnot ${NEEDED}\b|\bon purpose\b|\bby design\b)`,
   "iy",
 );
 /** Is this "Public, no login" and nothing more? Any other word in it could change what it means. */
@@ -307,29 +505,55 @@ function states(text: string): boolean {
 const ADMITS = /\b(HOLE|insecure|vulnerab\w+|security (bug|issue|problem))\b|\b(TODO|FIXME|XXX|BUG|HACK)\b.{0,80}\b(auth\w*|sign|signed|log ?in|permission|guard|protect|check)\b|\b(missing|forgot|needs?|should (have|need|require)|must (have|need|require))\b.{0,30}\b(auth\w*|sign-?in|log-?in|guard|permission)\b/i;
 const ON_PURPOSE = /\b(public|open|works signed out)\b[^.]{0,30}\b(on purpose|by design|intentional(ly)?|deliberate(ly)?)\b|\b(intentional|deliberate)ly (public|open)\b/i;
 const sentences = (text: string) => text.split(/(?<=[.!?])\s+/);
-/** "Public: the shop window", or "This is public on purpose". */
-function saysPublic(comment: string): boolean {
-  if (limited(comment)) return false;
-  return clauses(comment).some((c, i) => (i === 0 && /^public( (route|endpoint))?$/i.test(c)) || (ON_PURPOSE.test(c) && !/^(is|are) /i.test(c) && !/\w/.test(bare(c).replace(FILLER, " ").replace(/\b(public|open|works|signed out|not|mistake)\b/gi, " "))));
+/** "The open jobs", or "list the open jobs": what the route is, with no more to it. */
+const TASK = /^(?:gets?|lists?|returns?|shows?|sends?|gives?|reads?|browses?|fetch(?:es)?)\b/i;
+const describes = (text: string, about: About) => isThing(text.replace(TASK, ""), about);
+const PUBLIC_ON = String.raw`public(?: (?:route|endpoint|action|page))?`;
+/** "Public: no", "Public = false", "Public? tbc". */
+const PUBLIC_NO = /\bpublic\s*[:=?-]+\s*(?:no|nope|nah|not|never|false|off|0|none|n\/a|tbc|tbd|unclear|unknown|unsure|disabled|maybe|pending)\b/i;
+/**
+ * "Public: the open jobs", or "This is public on purpose". Every sentence has to say that, or just
+ * what the route is. A word this doesn't know could take it all back, wherever it stands.
+ */
+function saysPublic(comment: string, about: About): boolean {
+  if (limited(comment) || keyed(comment)) return false;
+  let said = false;
+  for (const sentence of comment.split(/[.!;]+(?:\s+|$)/).map((x) => x.trim()).filter(Boolean)) {
+    if (describes(sentence, about)) continue;
+    const text = sentence.replace(/,?\s*\bnot an? (?:hole|bug|mistake|oversight|accident)\b/gi, "").replace(/^(?:it|this)(?: (?:route|endpoint|action|page))?(?:['’]s| is)\b/i, "").trim();
+    // What comes after "Public:" is read too: the open jobs, or no.
+    const [, after] = new RegExp(String.raw`^${PUBLIC_ON}\s*(?::|\s[-–—]+\s)\s*(.+)$`, "i").exec(text) ?? [];
+    const [first, ...more] = (after ?? "").split(/\s*,\s*/);
+    if (after !== undefined && (describes(first!, about) || /^(?:yes|true)$/i.test(first!)) && more.every(states)) said = true;
+    else if (states(text) && (/\bpublic\b/i.test(text) || ON_PURPOSE.test(text))) said = true;
+    else return false;
+  }
+  return said;
 }
 
 /** What a route's own comments say about who it's for. */
-function commentSign(route: RouteCode): Sign | undefined {
-  const { file, comments } = route;
-  if (comments.some((c) => ADMITS.test(bare(c)))) return { side: "private", weight: "says", reason: `a comment in ${file} says a check is missing` };
-  if (comments.some((c) => RESTRICTS.test(c) || (LOOSELY.test(c) && REGRET.test(bare(c))))) return { side: "private", weight: "doubts", reason: `a comment in ${file} limits who it's for, or says it isn't meant to stay this way` };
-  const said = comments.flatMap(sentences);
-  if (said.some(saysPublic)) return { side: "public", weight: "says", reason: `a comment in ${file} says it's public on purpose` };
-  return said.some((c) => LOOSELY.test(c) && !limited(c)) ? { side: "public", weight: "suggests", reason: `a comment in ${file} says it's for anyone` } : undefined;
+function commentSign(route: RouteCode, about: About): Sign | undefined {
+  const all = [...route.comments, ...route.inside];
+  const wrong = all.find((c) => ADMITS.test(bare(c.text)));
+  if (wrong) return { side: "private", weight: "says", reason: `a comment in ${wrong.file} says a check is missing` };
+  const doubt = all.find(({ text }) => RESTRICTS.test(text) || PUBLIC_NO.test(text) || (LOOSELY.test(text) && (REGRET.test(bare(text)) || (keyed(text) && !signsIn([about.method, about.path])))));
+  if (doubt) return { side: "private", weight: "doubts", reason: `a comment in ${doubt.file} limits who it's for, or says it isn't meant to stay this way` };
+  const sure = route.twice ? undefined : route.comments.find((c) => saysPublic(c.text, about));
+  if (sure) return { side: "public", weight: "says", reason: `a comment in ${sure.file} says it's public on purpose` };
+  const loose = all.find((c) => sentences(c.text).some((t) => LOOSELY.test(t) && !limited(t)));
+  return loose && { side: "public", weight: "suggests", reason: `a comment in ${loose.file} says it's for anyone` };
 }
 
 // ---------- what the docs say ----------
 
 /** Starts like a yes for everyone. */
 const PUBLIC_CELL = new RegExp(String.raw`^(?:${ANYONE}|public|open|anonymous|(?:signed|logged)[- ]out|unauthenticated|no ${SIGNING_IN})\b`, "i");
-const WHO = /^(who|auth\w*|access|caller|roles?|requires?|permissions?|log-?in|sign-?in|allowed)\b/i;
-/** Under these, "None" and "No" mean no sign-in. Under "Who", they mean nobody. */
-const ABOUT_AUTH = /^(auth\w*|requires?|log-?in|sign-?in)\b/i;
+const WHO = /^(who|auth(?!or(s|ed)?\b)\w*|access|callers?|roles?|requires?|permissions?|log-?in|sign-?in|allowed)\b/i;
+/** Just about signing in. Under these, "None" and "No" mean no sign-in. Under "Who" they mean nobody, and under "Requires admin" nothing about the rest. */
+const ABOUT_AUTH = /^(?:(?:requires?|needs?) )?(?:auth(?:entication)?|log-?in|sign-?in|signing in|logging in)(?: (?:required|needed))?\W*$/i;
+/** Just about who it's for. Any other heading that starts like one is about something else too: "Auth scope", "Login throttle". */
+const ABOUT_WHO = /^(?:who(?:(?: can| may| is|['’]s)?(?: allowed(?: to)?)?(?: (?:do|call|use|see|read|access|open))?(?: (?:it|this))?(?: is)?(?: for)?)?|access(?: level)?|callers?|allowed(?: roles?)?|roles?(?: (?:required|needed|allowed))?|requires?|permissions?|authori[sz]ation)\W*$/i;
+const NO_CELL = new RegExp(String.raw`^(?:no|none|not ${NEEDED})$`, "i");
 const TEXT_PRIVATE = /\b(requires?|needs?|must|only)\b[^.]{0,30}\b(auth\w*|sign\w*|log\w*|session|token|account|admins?|staff|owner)\b|\b(signed|logged)[- ]in\b|\b(holes?|bugs?|vulnerab\w+|insecure|should)\b|\b401\b/i;
 /** A file about what's wrong, like HOLES.md. */
 const ABOUT_WRONGS = /holes?|todo|issues|problems|vulnerab|findings|pentest/i;
@@ -377,7 +601,7 @@ function docSigns(docs: Array<{ name: string; text: string }>, prefix: string): 
     const doubt: Sign = { side: "private", weight: "doubts", reason: `${name} limits who it's for, or says it isn't meant to stay this way` };
     const wrongs = ABOUT_WRONGS.test(basename(name));
     let who = -1;
-    let auth = false;
+    let head: "auth" | "who" | "other" = "other";
     let header = false;
     let heading = false;
     // "Public, no login." on a line of its own covers the list or the table right under it.
@@ -391,9 +615,10 @@ function docSigns(docs: Array<{ name: string; text: string }>, prefix: string): 
       if (!actions.length) {
         if (row) {
           if (cells.every((c) => /^:?-*:?$/.test(c))) continue;
-          who = cells.findIndex((c) => WHO.test(wordsIn(c)));
-          auth = who >= 0 && ABOUT_AUTH.test(wordsIn(cells[who]!));
-          header = doubtful(wordsIn(cells.join(". ")));
+          const heads = cells.map(wordsIn);
+          who = [ABOUT_AUTH, ABOUT_WHO, WHO].map((re) => heads.findIndex((c) => re.test(c))).find((i) => i >= 0) ?? -1;
+          head = who < 0 ? "other" : ABOUT_AUTH.test(heads[who]!) ? "auth" : ABOUT_WHO.test(heads[who]!) ? "who" : "other";
+          header = doubtful(heads.map((h) => h.replace(/\?$/, "")).join(". "));
           continue;
         }
         const words = wordsIn(part.text).replace(/^[#>\s+-]+/, "");
@@ -407,12 +632,14 @@ function docSigns(docs: Array<{ name: string; text: string }>, prefix: string): 
       if (row) {
         // A table row is about the action it names first. Others may come up in its text.
         const at = cells.findIndex((c) => named(c).length);
-        const cell = who >= 0 && who !== at ? wordsIn(cells[who] ?? "") : "";
+        // "Anyone, on purpose (trap TB1)": a number to look something up by adds nothing.
+        const cell = who >= 0 && who !== at ? wordsIn(cells[who] ?? "").replace(/ \((?:\w+ )?(?:#|[A-Z]+-?)\d+\)$/, (ref) => (limited(ref) ? ref : "")) : "";
         const rest = wordsIn(cells.filter((_, i) => i !== who || who === at).join(". "));
         let signs: Sign[];
-        if (!cell || /^(-|—|–|n\/a)$/i.test(cell)) signs = under ? [limited(rest) ? doubt : under] : prose(name, cells.join(". "));
+        const no = NO_CELL.test(cell);
+        if (!cell || /^(-|—|–|n\/a)$/i.test(cell) || (no && head === "other")) signs = under ? [limited(rest) ? doubt : under] : prose(name, cells.join(". "));
         else if (/~~|[^*]\*$|[†‡¹²³]$/.test(cells[who]!) && !/^\*/.test(cells[who]!)) signs = [doubt];
-        else if (states(cell) || (auth && /^(no|none)$/i.test(cell))) signs = [doubtful(rest) || limited(wordsIn(cells[at]!)) ? doubt : { side: "public", weight: "says", reason: `${name} says${quote(cell) || " it's for anyone"}` }];
+        else if (no ? head === "auth" : head !== "other" && states(cell)) signs = [doubtful(rest) || (keyed(rest) && !named(cells[at]!).every(signsIn)) || limited(wordsIn(cells[at]!)) ? doubt : { side: "public", weight: "says", reason: `${name} says${quote(cell) || " it's for anyone"}` }];
         else if (/^(no|none|not|\?+)(?!\w)/i.test(cell) || REGRET.test(cell)) signs = [doubt];
         else if (PUBLIC_CELL.test(cell) && (!limited(cell) || /^[\w -]+?\s*([,/&+]|and\b)/i.test(cell))) signs = [{ side: "public", weight: "suggests", reason: `${name} says${quote(cell) || " it's for anyone"}` }];
         else signs = [{ side: "private", weight: "says", reason: `${name} says who it's for:${quote(cell) || " not anyone"}` }];
@@ -420,11 +647,15 @@ function docSigns(docs: Array<{ name: string; text: string }>, prefix: string): 
         continue;
       }
       const whole = wordsIn(part.text);
+      const parts = part.text.split(/(?<=[.;!?])\s+(?!`?(?:GET|POST|PUT|PATCH|DELETE) \/)/);
+      const shows = keyed(wordsIn(parts.filter((x) => !named(x).length).join(" ")));
       const [unsaid, unmeant] = [limited(whole) || TEXT_PRIVATE.test(bare(whole)), doubtful(whole)];
-      for (const sentence of part.text.split(/(?<=[.;!?])\s+(?!`?(?:GET|POST|PUT|PATCH|DELETE) \/)/)) {
+      for (const sentence of parts) {
         const about = named(sentence);
         if (!about.length) continue;
         let signs = prose(name, sentence);
+        // "GET /a is public. Callers send a token.": what comes after it without a route of its own is about it too.
+        if (shows && !about.every(signsIn)) signs = signs.map((s) => (s.side === "public" ? doubt : s));
         // "GET /a needs no login, unlike GET /b": which of them it's about can't be told.
         const between = about.length > 1 ? sentence.slice(sentence.search(NAMED), sentence.lastIndexOf(about.at(-1)![1])).replace(NAMED, " ").replace(/\band\b|\bor\b|\b(GET|POST|PUT|PATCH|DELETE)\b/g, " ") : "";
         if (/\w/.test(between)) signs = signs.map((s) => (s.weight === "says" && s.side === "public" ? { ...s, weight: "suggests" } : s));
@@ -446,7 +677,8 @@ function prose(name: string, sentence: string): Sign[] {
   const loose = open ?? LOOSELY.exec(text)?.[0];
   if (!loose) return [];
   if (limited(text) || /^\W*(is|are|does|do|did|should|can|why|how) /i.test(sentence)) return [{ side: "private", weight: "doubts", reason: `${name} limits who it's for, or says it isn't meant to stay this way` }];
-  return [{ side: "public", weight: open && clauses(text).some((c) => c.match(OUTRIGHT) && plain(c)) ? "says" : "suggests", reason: `${name} says "${loose.toLowerCase()}"` }];
+  const routes = named(sentence).map(([method, path]) => ({ method, path: placeholders(path) }));
+  return [{ side: "public", weight: open && clauses(text).some((c) => c.match(OUTRIGHT) && plain(c, routes)) ? "says" : "suggests", reason: `${name} says "${loose.toLowerCase()}"` }];
 }
 
 const DOES: Record<string, RegExp> = {
@@ -498,7 +730,7 @@ function openApiSigns(specs: Array<{ name: string; text: string }>, prefix: stri
         const open = security.length === 0 || security.some((s: any) => s && Object.keys(s).length === 0);
         if (open && !own) continue;
         const words = [op.summary, op.description].filter((w) => typeof w === "string").join(". ");
-        const sign: Sign = open && doubtful(words)
+        const sign: Sign = open && (doubtful(words) || keyed(words))
           ? { side: "private", weight: "doubts", reason: `${name} says it needs no sign-in, and then limits who it's for or says it isn't meant to stay this way` }
           : open
           ? { side: "public", weight: "says", reason: `${name} says it needs no sign-in (security: [])` }
@@ -706,9 +938,35 @@ function readPages(files: Map<string, string>, prefix: string): Pages {
 
 // ---------- the guess ----------
 
-const PUBLIC_WORD = /^(public|health|healthz|ping|status|version|contact|newsletter|subscribe|unsubscribe|sitemap(\.xml)?|robots\.txt|rss|feed)$/i;
+/** Public when they're all there is to the path: /status is the app's, /patients/status is a patient's. */
+const PLAIN_PATH = /^(?:health|healthz|ping|status|version|sitemap(?:\.xml)?|robots\.txt|rss|feed)$/i;
+/** Something a visitor sends. Reading them gives what everybody else sent. */
+const SENT_WORD = /^(?:contact|newsletter|subscribe|unsubscribe)$/i;
 /** Said by the last word of a path: nobody can be signed in before they've done it. */
 const SIGN_WORD = /^(log-?in|sign-?in|sign-?up|register|csrf|forgot-?password|reset-?password|verify-?email)$/i;
+const SIGN_PLACE = /^(auth|session|public)$/i;
+/** Making an account is for anyone when it's an ordinary one. At /staff/register it had better not be. */
+const JOIN_WORD = /^(sign-?up|register)$/i;
+const JOIN_PLACE = /^(auth|session|public|users?|accounts?|members?|customers?)$/i;
+/** Any of them, somewhere in a path. By itself that settles nothing. */
+const HINTS_PUBLIC = [/^public$/i, PLAIN_PATH, SENT_WORD, SIGN_WORD];
+
+/** The word that makes this path public by itself, and how surely. */
+function publicPath(method: string, path: string): { word: string; weight: Weight } | undefined {
+  // Not with a record's id in it: /orders/{id}/status is that order's.
+  if (/\{/.test(path)) return undefined;
+  const parts = words(path).filter((p, i, all) => !(/^(api|v\d+)$/i.test(p) && all.slice(0, i).every((x) => /^(api|v\d+)$/i.test(x))));
+  const last = parts.at(-1) ?? "";
+  if (method === "POST" && SIGN_WORD.test(last) && (!JOIN_WORD.test(last) || parts.slice(0, -1).every((p) => JOIN_PLACE.test(p)))) return { word: last, weight: "says" };
+  if (method === "GET" && SIGN_WORD.test(last) && !/^register$/i.test(last) && parts.slice(0, -1).every((p) => SIGN_PLACE.test(p))) return { word: last, weight: "named" };
+  if (/^public$/i.test(parts[0] ?? "")) return { word: parts[0]!, weight: "named" };
+  if (parts.length === 1 && PLAIN_PATH.test(last)) return { word: last, weight: "named" };
+  if (method === "POST" && parts.length && parts.every((p) => SENT_WORD.test(p))) return { word: last, weight: "named" };
+  const hint = parts.find((p) => HINTS_PUBLIC.some((re) => re.test(p)));
+  return hint === undefined ? undefined : { word: hint, weight: "suggests" };
+}
+/** Is this what signs somebody in? Then "sends a session cookie" is what it does, not what it asks for. */
+const signsIn = ([method, path]: [string, string]) => method === "POST" && publicPath(method, placeholders(path))?.weight === "says";
 const CLOSED_WORD = /^(admin|internal|private|superuser)$/i;
 const OWN_WORD = /^(me|account|accounts|users?|members|customers|profiles?|settings|billing|invoices?|orders?|payments?|messages?|inbox|notifications?|keys|tokens?|sessions?|secrets?|export|receipts?|payouts?|documents?)$/i;
 
@@ -749,21 +1007,23 @@ export function publicGuesser(dir: string, folder: string, prefix = ""): (action
     const sign = (side: Sign["side"], weight: Weight, reason: string) => signs.push({ side, weight, reason });
 
     if (seen.privateFields && method === "GET") sign("private", "says", "its answer has fields that look private");
+    // A word in the path isn't enough for these: a feed can be everybody's.
+    if (seen.accountData && method === "GET") sign("private", "suggests", "its answer has an account's data in it");
     if (["PUT", "PATCH", "DELETE"].includes(method)) sign("private", "says", `it ${method === "DELETE" ? "deletes" : "changes"} a record that's already there`);
 
     const guard = route?.guard;
     if (guard) sign("private", "says", `the route has a sign-in check (${guard}), but it let someone signed out through`);
     if (route) {
-      const said = commentSign(route);
+      const said = commentSign(route, { method, path });
       if (said) signs.push(said);
+      if (!guard && route.guardedElsewhere) sign("private", "suggests", "another route with the same path has a sign-in check");
       if (!guard && CHECKS_USER.test(route.handler)) sign("private", "suggests", "its code checks who's signed in");
     }
 
     const closed = parts.find((p) => CLOSED_WORD.test(p));
-    // Not with a record's id in it: /orders/{id}/status is that order's.
-    const open = /\{/.test(path) ? undefined : (parts.find((p) => PUBLIC_WORD.test(p)) ?? (SIGN_WORD.test(parts.at(-1) ?? "") ? parts.at(-1) : undefined));
+    const open = publicPath(method, path);
     if (closed) sign("private", "says", `its path has "${closed}" in it`);
-    else if (open) sign("public", SIGN_WORD.test(open) ? "says" : "named", `its path has "${open}" in it`);
+    else if (open) sign("public", open.weight, `its path has "${open.word}" in it`);
     const own = parts.find((p) => OWN_WORD.test(p));
     if (own) sign("private", "suggests", `its path is about ${own.toLowerCase()}`);
 

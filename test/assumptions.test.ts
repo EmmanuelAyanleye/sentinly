@@ -144,12 +144,24 @@ describe("Sentinly's guesses", () => {
     const cases: Array<[string, Record<string, string>, string?]> = [
       [HOLE("// staff only, not public"), {}], [HOLE("// no auth yet"), {}], [HOLE("// Admin: list everyone's tasks"), {}], [HOLE(), table("Anyone with an account")],
       [HOLE(), { "README.md": "Anyone can sign up, add a task and view their all tasks later.\n" }], [HOLE("", contact), {}, "GET /tasks/{id}/contact"],
+      // Somebody else's comment, a "no" about something else, a "no" after "Public", a word that also names a list, and something else that anyone can do.
+      [
+        HOLE().replace("const users = [], tasks = [];", 'import { tasks } from "./store.js";\nimport * as titles from "./a-titles.js";\nimport * as everything from "./everything.js";\nconst users = [];').replace("(req, res) => res.json(200, tasks.filter(Boolean)));", 'everything.list);\napp.get("/titles", titles.list);'),
+        {
+          "src/store.js": "export const tasks = [];\n",
+          "src/a-titles.js": 'import { tasks } from "./store.js";\n// Public: the titles\nexport const list = (req, res) => res.json(200, tasks.length);\n',
+          "src/everything.js": 'import { tasks } from "./store.js";\nexport const list = (req, res) => res.json(200, tasks.filter(Boolean));\n',
+        },
+      ],
+      [HOLE(), { "README.md": table("No")["README.md"].replace("Who", "Requires admin") }], [HOLE("// Public: no"), {}], [HOLE("// Public endpoint. Callers send a token."), {}],
+      [HOLE().replace('"/all-tasks"', '"/feed"'), {}, "GET /feed"], [HOLE(), { "README.md": "`GET /all-tasks`: anyone can ask the front desk to run it.\n" }],
     ];
     // Three at a time: each one starts its own copy.
-    for (const some of [cases.slice(0, 3), cases.slice(3)]) {
+    for (let i = 0; i < cases.length; i += 3) {
+      const some = cases.slice(i, i + 3);
       await Promise.all(some.map(async ([main, files, action = "GET /all-tasks"]) => {
         const o = await run(smallApp(main, files));
-        expect([files, redActions(o).has(action)]).toEqual([files, true]);
+        expect([main, files, redActions(o).has(action)]).toEqual([main, files, true]);
         expect(formatAuto(o)).not.toContain("Nothing looks risky");
       }));
     }
