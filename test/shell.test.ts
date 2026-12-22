@@ -143,6 +143,8 @@ app.post("/run", async (req, res) => res.json(200, await run(req.body.how, req.b
       const got = await run(["cmd.exe", ...flags, '"echo hi& echo gone> FILE"']);
       expect([flags, got.failed, got.blocked, got.unwatched]).toEqual([flags, true, [join(theirs, "file")], []]);
       untouched();
+      // /k stays open after its command, so it's only given ones that never start.
+      if (flags.includes("/k")) continue;
       expect([flags, (await run(["cmd.exe", ...flags, '"node -v"'])).unwatched]).toEqual([flags, []]);
       expect([flags, (await run(["cmd.exe", ...flags, "python x.py"])).unwatched]).toEqual([flags, ["python"]]);
     }
