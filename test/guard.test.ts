@@ -7,6 +7,7 @@ import { createRequire } from "node:module";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AutoError, runAuto } from "../src/commands/auto.js";
+import { readyPrisma } from "../src/copy/prisma.js";
 import { makeCopy, NotStartedError, onlyStartsOthers, startCopy, UnguardedError, type Copy, type CopyFiles } from "../src/copy/copy.js";
 import { copyLimits } from "../src/copy/run.js";
 import { cantGuard } from "../src/copy/scripts.js";
@@ -382,6 +383,16 @@ describe("Prisma that Sentinly can't be sure of", () => {
     expect(err.message).toContain("Nothing was started or changed");
     expect(err.message).toContain("sentinly init");
     expect(existsSync(join(theirs, "ran"))).toBe(false);
+  });
+  // An earlier look at the project catches the usual case. This is the last one before anything starts.
+  it("refuses a server's database by itself too", () => {
+    const refused = (provider: string) => {
+      const dir = app({ "prisma/schema.prisma": schema(`  provider = "${provider}"\n  url = env("DATABASE_URL")`) });
+      return () => readyPrisma({ temp: dir, root: dir, api: dir }, {}, () => ({}));
+    };
+    expect(refused("postgresql")).toThrow(/keeps its data in Postgres, not in a file/);
+    expect(refused("mysql")).toThrow(/keeps its data in MySQL, not in a file/);
+    expect(refused("sqlite")).toThrow(/prisma package isn't installed/);
   });
   it("finds a server's database in a schema kept anywhere", async () => {
     await expect(runAuto({ cwd: app({ "db/main.prisma": schema('  provider = "postgresql"\n  url = env("DATABASE_URL")') }), yes: true })).rejects.toThrow(/keeps its data in Postgres/);
