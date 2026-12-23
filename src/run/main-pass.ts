@@ -9,7 +9,7 @@ import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
 import type { Journal } from "./journal.js";
 import { classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, retryAfterMs } from "./answers.js";
-import { secretsIn, theirFields, WRAPPER, type Holder, type Secret } from "./owned.js";
+import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
 import { comparedFields, compareRecord, fieldsOf, findLeaks, type Marked, type Try, type TryRequest } from "./results.js";
 
 export const ANONYMOUS = "anonymous";
@@ -100,9 +100,21 @@ const PERSONAL = /^(email|username|user_?name|first_?name|last_?name|full_?name|
 /** Whoever has it can act as somebody: next to a plain name, that's a person's. */
 const SIGNS_IN = /(api|access|auth|refresh|session|login|bearer|id)_?(token|key)/i;
 
+const set = (words: string) => new Set(words.split(" "));
+/** Somebody who has to do with a record, as the last word of a name: last_editor, assignedAgent, watchers. */
+const PEOPLE = set("assignee helper agent staff employee manager driver recipient seller rep reviewer courier rider participant editor watcher follower operator doctor nurse teacher tutor coach mentor worker contractor technician supervisor partner friend colleague teammate collaborator coworker uploader commenter moderator organizer speaker vendor supplier dispatcher viewer voter winner invitee inviter referrer approver maintainer contributor person people carer cleaner runner responder handler lead");
+/** Somebody a record may well belong to. customer_token on an order is the caller's, unless what's next to it names another. */
+const OWNERS = set("user owner author member customer client account creator sender buyer guest host admin contact profile patient student passenger attendee subscriber payer tenant by");
+const isPersonName = (name: string) => PERSON.test(name) || PEOPLE.has(single(wordsOf(name).at(-1) ?? ""));
+/** Who something belongs to, said inside it. */
+const BELONGS = /^(user|owner|account|member|customer|author|creator)_?id$|^(owner|user|created_?by)$/i;
+const lastWord = (path: string | undefined) => path?.split("?")[0]!.split("/").filter(Boolean).at(-1);
+const OWN_ID = /^(_?id|uuid)$/i;
+const idIn = (o: Record<string, unknown>, which: RegExp) => Object.entries(o).find(([k, v]) => which.test(k) && scalar(v))?.[1];
+
 /** Does this part of an answer describe a person, and not a thing like a receipt? */
 function isPerson({ under, object }: Holder, field: string): boolean {
-  return PERSON.test(under) || Object.keys(object).some((k) => PERSONAL.test(k)) || (typeof object.name === "string" && SIGNS_IN.test(field));
+  return isPersonName(under) || Object.keys(object).some((k) => PERSONAL.test(k)) || (typeof object.name === "string" && SIGNS_IN.test(field));
 }
 
 export class MainPass {
@@ -297,41 +309,116 @@ export class MainPass {
 
   /**
    * Is this key somebody else's, inside an answer about this account's own record? Like the token of
-   * a helper in { title, helper: { name, api_token } }. What the record itself says is about its owner.
+   * a helper in { title, helper: { name, api_token } }, or helper_api_token. What the record itself
+   * says is about its owner. Not so for anything in it with an id of its own.
    */
-  private isSomeoneElses(secret: Secret, who: TestAccount | undefined, resource: string | undefined): boolean {
-    const inside = [...secret.around];
-    if (inside.length && !inside.at(-1)!.listed) {
-      const answer = inside.pop()!.object;
-      const { under, listed } = inside.at(-1) ?? {};
+  private isSomeoneElses(secret: Secret, who: TestAccount | undefined, about: { resource?: string; path?: string }, made = false): boolean {
+    const around = [...secret.around];
+    const record = new Set<Holder>();
+    const root = around.at(-1);
+    if (root && !root.listed && this.isTheRecord(root, who, about)) {
+      record.add(root);
+      const next = around.at(-2);
       // { "task": { … } } is the record too.
-      if (under !== undefined && !listed && (WRAPPER.test(under) || (resource && [resource, singular(resource)].includes(under)) || (Object.keys(answer).length === 1 && !PERSON.test(under)))) inside.pop();
+      const named = next && (WRAPPER.test(next.under) || (about.resource && [about.resource, singular(about.resource)].includes(next.under)) || (Object.keys(root.object).length === 1 && !isPersonName(next.under)));
+      if (next && named && !next.listed && this.isTheRecord(next, who, about)) record.add(next);
+    } else if (root?.under === "") {
+      // What /tasks/{id}/courier answers with is a courier.
+      around[around.length - 1] = { ...root, under: lastWord(about.path) ?? "" };
     }
-    return this.personIn(inside, secret.field, who) === "other";
+    return this.personIn({ name: secret.name, around }, who, record, made) === "other";
   }
 
-  /** The nearest person described around a key: this account, somebody else, or undefined when it's nobody in particular. */
-  private personIn(around: Holder[], field: string, who: TestAccount | undefined): "same" | "other" | undefined {
+  /** Is this the record that was asked for, and not something else that belongs to it, like the answer of /tasks/{id}/runner? */
+  private isTheRecord({ object }: Holder, who: TestAccount | undefined, { path }: { path?: string }): boolean {
+    const last = lastWord(path);
+    if (last === undefined || last.startsWith("{") || !path!.includes("{")) return true;
+    if (isPersonName(last) && Object.keys(object).some((k) => PERSONAL.test(k) || k === "name")) return false;
+    const id = idIn(object, OWN_ID);
+    return id === undefined || !who || this.has(who, id);
+  }
+
+  /** Is this the id of a record that this account made, of one resource or of any? */
+  private has(who: TestAccount, id: unknown, resource?: string): boolean {
+    return (
+      this.records.some((r) => r.owner === who.label && (!resource || r.resource === resource) && String(r.id) === String(id)) ||
+      [...this.madeIds].some(([key, label]) => label === who.label && (resource ? key === `${resource}|${String(id)}` : key.endsWith(`|${String(id)}`)))
+    );
+  }
+
+  private userIdOf(who: TestAccount): unknown {
+    return who.userId ?? this.profiles.get(who.label)?.user_id;
+  }
+
+  /** Who a key is about, going outwards from it: this account, somebody else, or undefined when it's nobody in particular. */
+  private personIn({ name, around }: Pick<Secret, "name" | "around">, who: TestAccount | undefined, record: Set<Holder>, made = false): "same" | "other" | undefined {
+    let as = name;
     for (const holder of around) {
-      // Nearer to the record itself than to a person in it.
-      if (!isPerson(holder, field)) continue;
-      if (!who) return "other";
-      const o = holder.object;
-      if (typeof o.email === "string" && who.email) return o.email === who.email ? "same" : "other";
-      // What it signed up with, for an app that never answers with a whole profile.
-      const signup = this.config.accounts.method === "signup" ? this.config.accounts.signup_body : {};
-      const profile: Record<string, unknown> = { ...Object.fromEntries(Object.entries(signup ?? {}).filter(([, v]) => typeof v === "string" && !v.includes("{"))), ...this.profiles.get(who.label) };
-      const id = Object.entries(o).find(([k, v]) => (/^user_?id$/i.test(k) || (k === "id" && holder.under !== "profile")) && scalar(v))?.[1];
-      const userId = who.userId ?? profile.user_id;
-      const sameId = id !== undefined && userId !== undefined ? String(id) === String(userId) : undefined;
-      const marker = this.markerFor(who.label);
-      if (Object.values(o).some((v) => typeof v === "string" && v.includes(marker))) return "same";
-      // Test accounts can share a name, so another id settles it. So does another name, for a number that happens to be the same.
-      const names = Object.entries(o).filter(([k, v]) => /name$/i.test(k) && typeof v === "string" && typeof profile[k] === "string");
-      const is = sameId !== false && names.every(([k, v]) => v === profile[k]) && (sameId || names.length > 0);
-      return is ? "same" : "other";
+      const flat = this.flatPerson(holder.object, as, who);
+      if (flat) return flat;
+      as = holder.under;
+      if (record.has(holder)) continue;
+      if (isPerson(holder, name)) return who ? (this.samePerson(holder.object, who, holder.under === "profile") ?? "other") : "other";
+      const thing = this.thingOf(holder, name, who, record, made);
+      if (thing) return thing;
     }
     return undefined;
+  }
+
+  /** helper_api_token, next to helper_name and helper_id: a person without an object of their own. */
+  private flatPerson(object: Record<string, unknown>, name: string, who: TestAccount | undefined): "same" | "other" | undefined {
+    const all = wordsOf(name).map(single);
+    const at = Math.max(...all.slice(0, -1).map((w, i) => (PEOPLE.has(w) || OWNERS.has(w) ? i : -1)), -1);
+    if (at === -1) return undefined;
+    const person = all.slice(0, at + 1);
+    const about: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(object)) {
+      const words = wordsOf(k).map(single);
+      if (person.every((w, i) => words[i] === w)) about[words.slice(person.length).join("_") || "id"] = v;
+    }
+    return (who && this.samePerson(about, who)) ?? (PEOPLE.has(person.at(-1)!) ? "other" : undefined);
+  }
+
+  /** Is this account the one described here? Undefined when nothing in it can be compared. */
+  private samePerson(o: Record<string, unknown>, who: TestAccount, profileOnly = false): "same" | "other" | undefined {
+    if (typeof o.email === "string" && who.email) return o.email === who.email ? "same" : "other";
+    // What it signed up with, for an app that never answers with a whole profile.
+    const signup = this.config.accounts.method === "signup" ? this.config.accounts.signup_body : {};
+    const profile: Record<string, unknown> = { ...Object.fromEntries(Object.entries(signup ?? {}).filter(([, v]) => typeof v === "string" && !v.includes("{"))), ...this.profiles.get(who.label) };
+    const id = idIn(o, /^user_?id$/i) ?? (profileOnly ? undefined : idIn(o, OWN_ID));
+    const userId = this.userIdOf(who);
+    const sameId = id !== undefined && userId !== undefined ? String(id) === String(userId) : undefined;
+    const marker = this.markerFor(who.label);
+    if (Object.values(o).some((v) => typeof v === "string" && v.includes(marker))) return "same";
+    // Test accounts can share a name, so another id settles it. So does another name, for a number that happens to be the same.
+    const names = Object.entries(o).filter(([k, v]) => /name$/i.test(k) && typeof v === "string" && typeof profile[k] === "string");
+    if (sameId === undefined && !names.length) return undefined;
+    return sameId !== false && names.every(([k, v]) => v === profile[k]) ? "same" : "other";
+  }
+
+  /**
+   * Something in the record with an id of its own, that nothing says is a person. It's the caller's
+   * when it says so, or when the caller made it. What a create makes along with a record, like its
+   * payment, has a new id too: there only a key that signs somebody in counts.
+   */
+  private thingOf({ under, object: o }: Holder, name: string, who: TestAccount | undefined, record: Set<Holder>, made: boolean): "same" | "other" | undefined {
+    const signsIn = SIGNS_IN.test(name);
+    if (made && !signsIn) return undefined;
+    const userId = who && this.userIdOf(who);
+    const belongs = idIn(o, BELONGS);
+    if (belongs !== undefined && userId !== undefined) return String(belongs) === String(userId) ? "same" : "other";
+    const id = idIn(o, OWN_ID);
+    if (id === undefined) return undefined;
+    if (!who) return "other";
+    if (userId !== undefined && String(id) === String(userId)) return "same";
+    // Numbers run into each other: task 2, member 2 and tablet 2. So a number has to be the record's own, or be named after one.
+    const another = this.accounts.some((a) => a.label !== who.label && this.userIdOf(a) !== undefined && String(this.userIdOf(a)) === String(id));
+    const resources = Object.keys(this.config.resources);
+    const named = resources.find((r) => [r, singular(r)].includes(under));
+    if (named ? this.has(who, id, named) : !another && ([...record].some((h) => String(idIn(h.object, OWN_ID)) === String(id)) || (!/^\d+$/.test(String(id)) && this.has(who, id)))) return "same";
+    // A link of the caller's task: { id, task_id, share_token }.
+    if (!signsIn && resources.some((r) => scalar(o[`${singular(r)}_id`]) && this.has(who, o[`${singular(r)}_id`], r))) return "same";
+    return "other";
   }
   /** Ids in answers to creates, with who made them. */
   private readonly madeIds = new Map<string, string>();
@@ -345,7 +432,7 @@ export class MainPass {
   private noteMade(answer: HttpResponse, label: string, resource: string | undefined): void {
     const who = this.accounts.find((a) => a.label === label);
     for (const s of secretsIn(answer.json)) {
-      if (s.kind !== "owner" || this.foundIn.has(s.value) || this.isSomeoneElses(s, who, resource)) continue;
+      if (s.kind !== "owner" || this.foundIn.has(s.value) || this.isSomeoneElses(s, who, { ...(resource === undefined ? {} : { resource }) }, true)) continue;
       this.madeFor.set(s.value, this.madeFor.get(s.value) ?? label);
       this.noteWith(s.value, label);
     }
@@ -359,15 +446,24 @@ export class MainPass {
   /** Is what holds this key the caller's: a record it made in this run, or its own account? */
   private isOwn(secret: Secret, action: FoundAction, who: TestAccount): boolean {
     const resource = this.resourceOf(action);
+    let as = secret.name;
     for (const holder of secret.around) {
       const o = holder.object;
+      const flat = this.flatPerson(o, as, who);
+      if (flat) return flat === "same";
+      as = holder.under;
       // The id of a helper in a task is the helper's, even when it's the same number as the task's.
-      const person = isPerson(holder, secret.field) && holder.under !== "" && !WRAPPER.test(holder.under) && !(resource && [resource, singular(resource)].includes(holder.under));
+      const inside = holder.under !== "" && !WRAPPER.test(holder.under) && !(resource && [resource, singular(resource)].includes(holder.under));
+      const person = isPerson(holder, secret.name);
+      if (inside && !person) {
+        const thing = this.thingOf(holder, secret.name, who, new Set(), false);
+        if (thing) return thing === "same";
+      }
       for (const [name, res] of Object.entries(this.config.resources)) {
-        const id = person ? undefined : (o[`${singular(name)}_id`] ?? (name === resource ? o[res.id_field] : undefined));
+        const id = inside && person ? undefined : (o[`${singular(name)}_id`] ?? (name === resource && !inside ? o[res.id_field] : undefined));
         if (scalar(id)) return this.records.some((r) => r.resource === name && String(r.id) === String(id) && r.owner === who.label);
       }
-      if (isPerson(holder, secret.field)) return this.personIn([holder], secret.field, who) === "same";
+      if (person) return this.samePerson(o, who, holder.under === "profile") === "same";
     }
     return false;
   }
@@ -388,7 +484,7 @@ export class MainPass {
     for (const s of secretsIn(answer.json)) {
       const madeFor = this.madeFor.get(s.value);
       // Somebody described inside the caller's own record: { task, helper: { name, api_token } }.
-      const inOwn = target === "own" && !this.isSomeoneElses(s, who, action.resource);
+      const inOwn = target === "own" && !this.isSomeoneElses(s, who, action);
       const own = madeFor !== undefined ? madeFor === label && (makes || who !== undefined) : !makes && who !== undefined && (inOwn || this.isOwn(s, action, who));
       if (madeFor === undefined) this.foundIn.add(s.value);
       if (own && who) this.noteWith(s.value, label);
@@ -399,8 +495,8 @@ export class MainPass {
   }
 
   /** A key an owner got with its own record came with it, unless it's about another person in there. */
-  private noteOf(s: Secret, owner: string, resource: string | undefined): void {
-    if (s.kind === "owner" && !this.isSomeoneElses(s, this.accounts.find((a) => a.label === owner), resource)) this.noteWith(s.value, owner);
+  private noteOf(s: Secret, owner: string, action: FoundAction): void {
+    if (s.kind === "owner" && !this.isSomeoneElses(s, this.accounts.find((a) => a.label === owner), action)) this.noteWith(s.value, owner);
   }
 
   /** Remember ids and profile values that came back to an account. */
@@ -709,7 +805,7 @@ export class MainPass {
       const before = fresh ? await this.readRecord(target) : undefined;
       const answer = await this.send(this.sessions.get(owner.label), action.method, this.recordPath(action, target), body);
       status = answer?.status;
-      if (answer && status! >= 200 && status! <= 299) for (const s of secretsIn(answer.json)) this.noteOf(s, this.recordOwner(owner).label, action.resource);
+      if (answer && status! >= 200 && status! <= 299) for (const s of secretsIn(answer.json)) this.noteOf(s, this.recordOwner(owner).label, action);
       // A delete, or a new value for a field, that did nothing isn't "nothing to change": it didn't work.
       if (answer && classifyAnswer(answer, this.config.denied_when) === "allowed" && before && action.method !== "DELETE" && !comparedFields(before.json, body).asked) {
         if (compareRecord(before, await this.readRecord(target), body) === "unchanged") this.ownerNoEffect.add(key);

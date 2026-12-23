@@ -9,7 +9,7 @@ import { buildEntries, NO_EFFECT, recolour, type LockEntry } from "../src/lock/e
 import { contextFromLock } from "../src/lock/scope.js";
 import { groupFindings } from "../src/report/findings.js";
 import { checkedText, hint, sentence } from "../src/report/hints.js";
-import { safeKey, sameField } from "../src/run/owned.js";
+import { namesIn, safeKey, sameField } from "../src/run/owned.js";
 import type { Try } from "../src/run/results.js";
 import { leakyApp, mixedApp, nothingToDoApp, trackingApp } from "./alarm-apps.js";
 import { minimalConfig } from "./helpers.js";
@@ -112,6 +112,20 @@ describe("a leak that looks like something fine", () => {
     for (const own of ["GET /tasks/{id}", "GET /tasks/{id}/share", "GET /tasks/{id}/people"]) expect([own, entry(a.o, own, "member", "own").exposed]).toEqual([own, undefined]);
   });
 
+  it("flags somebody else's key inside the caller's own record, whatever it's called", () => {
+    const flagged: Record<string, string[]> = { swap: ["session_token"], watching: ["access_token"], flat: ["helper_api_token"], camel: ["courierTokens.access"], device: ["access_token"], runner: ["access_token"], customer: ["customer_token"], courier: ["door_token"], latest: ["access_token"], editor: ["door_token"], bare: ["editor_token"], kiosk: ["access_token"], badge: ["access_token"], tablet: ["access_token"] };
+    for (const [path, exposed] of Object.entries(flagged)) {
+      const e = entry(a.o, `GET /tasks/{id}/${path}`, "member", "own");
+      expect([path, e.exposed, e.colour, e.notes?.includes("private_field")]).toEqual([path, exposed, "yellow", true]);
+    }
+    // The same shapes, about the caller or something of the caller's.
+    expect(entry(a.o, "GET /tasks/{id}/mine", "member", "own").exposed).toBeUndefined();
+    // Making something can make more things with it. That doesn't make a runner's sign-in the caller's.
+    expect(entry(a.o, "POST /orders").exposed).toBeUndefined();
+    expect(entry(a.o, "POST /errands").exposed).toEqual(["access_token", "refresh_token"]);
+    expect(entry(a.o, "GET /notes/{id}/parent", "member", "own").exposed).toBeUndefined();
+  });
+
   it("flags the app's own key in an answer to a create, and a password hash even for its owner", () => {
     // The same one for both accounts, and one that was already there before anybody made a badge.
     expect(entry(a.o, "POST /tasks").exposed).toEqual(["mail_secret"]);
@@ -128,8 +142,12 @@ describe("a leak that looks like something fine", () => {
     expect(e.theirs).toEqual([{ of: "member 2", field: "{key}.email" }]);
     expect(e.fields).toEqual(["{key}"]);
     expect(sentence(e)).toBe("A member sent GET /online and got back member 2's email.");
+    // Names that look like words are data as well, when what's under each looks the same.
+    expect(entry(a.o, "GET /sessions").theirs).toEqual([{ of: "member 2", field: "{key}.email" }]);
+    expect(entry(a.o, "GET /sessions").fields).toEqual(["{key}"]);
+    expect(entry(a.o, "GET /session").fields).toEqual(["{key}"]);
     const written = readFileSync(join(a.dir, "sentinly/sentinly.lock"), "utf8");
-    expect(written).not.toMatch(/sess_|made-up-|acc-1/);
+    expect(written).not.toMatch(/sess_|made-up-|acc-1|fabtz|lantern|maple/);
     expect(a.html).not.toMatch(/sess_[a-z0-9]{6}/);
   });
 
@@ -145,9 +163,49 @@ describe("a leak that looks like something fine", () => {
 
   it("tells names from data", () => {
     const names = ["email", "address1", "addressLine2", "sha256", "oauth2Token", "last_30", "p95", "iPhone12Model", "internationalStandardBookNumber", "2faEnabled", "x-request-id", "created_at", "en-US", "html5", "S3BucketName", "24h", "base64", "md5Hash", "tracking_token", "isoAlpha3Code", "Full name"];
-    expect(names.map(safeKey)).toEqual(names);
+    names.push("csrfToken", "webhookUrl", "i18nKey", "weekday", "thumbnailUrl", "last7Days", "days_30", "xlsxFile", "wind_speed_mph");
+    expect(names.map((n) => safeKey(n))).toEqual(names);
     const data: Array<[string, string]> = [["ada@example.com", "{email}"], ["17", "{id}"], ["user_17", "{id}"], ["2026-12-22", "{id}"], ["3f2b8c1e-1111-4222-8333-444455556666", "{id}"], ["sess_iowb7e01", "{key}"], [["sk", "live", "51Hq8ZtR2v"].join("_"), "{key}"], ["9f86d081884c7d659a2f", "{key}"], [[{ alg: "none" }, { sub: "1" }, "signature"].map((x) => Buffer.from(JSON.stringify(x)).toString("base64url")).join("."), "{key}"], ["V1StGXR8_Z5jdHi6B-myT", "{key}"], ["sn-mark-ab12cd-member-1", "{key}"]];
+    for (const start of ["sess", "sk", "cus", "tok"]) data.push([`${start}_word`, "{key}"]);
+    // Random only in a part of it, and in parts too short to tell by themselves.
+    data.push(["information_kq7x2z9w_description", "{key}"], ["hVq-Osq_xK9z", "{key}"]);
     expect(data.map(([k]) => [k, safeKey(k)])).toEqual(data);
+  });
+
+  it("lets next to no random key through, whatever makes it", () => {
+    // The same ones every time, so this can't fail now and then.
+    let seed = 7;
+    const next = () => (seed = (seed * 48271) % 2147483647) / 2147483647;
+    const from = (letters: string, n: number) => Array.from({ length: n }, () => letters[Math.floor(next() * letters.length)]).join("");
+    const [small, all] = ["abcdefghijklmnopqrstuvwxyz0123456789", "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"];
+    const kinds: Record<string, () => string> = { base36: () => from(small, 11), session: () => `sess_${from(small, 11)}`, customer: () => `cus_${from(all, 14)}`, bare: () => from(all, 14), nanoid: () => from(`${all}_-`, 21), secret: () => ["sk", "live", from(all, 24)].join("_"), capitals: () => from("ABCDEFGHIJKLMNOPQRSTUVWXYZ234567", 16) };
+    for (const [kind, make] of Object.entries(kinds)) {
+      const keys = Array.from({ length: 4_000 }, make);
+      expect([kind, keys.filter((k) => safeKey(k) === k).length < 40]).toEqual([kind, true]);
+      expect([kind, keys.filter((k) => namesIn({ [k]: { email: "a" } })(k) === k).length < 16]).toEqual([kind, true]);
+      // In a list of them, none at all.
+      expect([kind, keys.filter((k, i) => namesIn({ [k]: { email: "a" }, [keys[(i + 1) % 4_000]!]: { email: "b" } })(k) === k)]).toEqual([kind, []]);
+    }
+  });
+
+  it("goes by what the names are next to", () => {
+    const names = (o: Record<string, unknown>) => Object.keys(o).map(namesIn(o));
+    const someone = { id: 1, email: "a" };
+    expect(names({ maple: someone, lantern: someone })).toEqual(["{key}", "{key}"]);
+    // One of them without its email.
+    expect(names({ maple: someone, lantern: { id: 2 } })).toEqual(["{key}", "{key}"]);
+    expect(names({ "17": someone, "18": someone })).toEqual(["{id}", "{id}"]);
+    expect(names({ "17": someone, maple: someone })).toEqual(["{key}", "{key}"]);
+    // Parts of one thing, things that look different, and plain values keep their names.
+    for (const o of [{ owner: someone, sender: someone }, { maple: { email: "a" }, owner: someone }, { billing_address: someone, shippingAddress: someone }, { maple: someone, lantern: { price: 2, colour: "red" } }, { maple: someone, lantern: 3 }, { maple: "a", lantern: "b" }, { member: someone }, { lantern: someone }, { maple: [someone], lantern: [someone] }]) expect(names(o)).toEqual(Object.keys(o));
+  });
+
+  it("doesn't take one list by key for another", () => {
+    const same = (here: string, there: string, field = "{key}.name") => sameField({ action: here, field }, { action: there, field: "{key}.name" });
+    expect(same("GET /jobs", "GET /jobs")).toBe(true);
+    expect(same("GET /candidates", "GET /jobs")).toBe(false);
+    expect(same("GET /jobs", "GET /jobs", "name")).toBe(false);
+    expect(same("GET /jobs", "GET /jobs", "{key}.email")).toBe(false);
   });
 });
 

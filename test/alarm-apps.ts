@@ -104,6 +104,8 @@ export const leakyApp = () =>
   smallApp(
     ROUTER_MAIN(`
 const tasks = [];
+// 2, 1, 4, 3, …: the first member's task has the second member's number, and the other way round.
+const nextId = () => (tasks.length ^ 1) + 1;
 const key = () => Math.random().toString(36).slice(2).padEnd(16, "k7");
 const APP_KEY = "made-up-app-key", SAMS_KEY = "made-up-sam-key";
 const mine = (req) => tasks.find((t) => t.id === Number(req.params.id) && t.owner === req.user?.id);
@@ -112,7 +114,7 @@ const own = (handler) => (req, res) => (mine(req) ? handler(mine(req), res, req)
 app.post("/tasks", member((req, res) => {
   const { title } = req.body;
   if (!title) return res.json(400, { error: "title is needed" });
-  const task = { id: tasks.length + 1, title, share_token: key(), owner: req.user.id };
+  const task = { id: nextId(), title, share_token: key(), owner: req.user.id };
   tasks.push(task);
   res.json(201, { ...task, mail_secret: "made-up-mail-key" });
 }));
@@ -124,8 +126,57 @@ app.get("/tasks/:id/receipt", own((task, res) => res.json(200, { total: 5, strip
 app.get("/tasks/:id/helper", own((task, res) => res.json(200, { title: task.title, assigned: { name: "Sam", api_token: SAMS_KEY } })));
 app.get("/tasks/:id/share", own((task, res) => res.json(200, { link: { share_token: task.share_token }, owner: { id: task.owner, share_token: task.share_token } })));
 app.get("/tasks/:id/people", own((task, res, req) => res.json(200, { title: task.title, owner: { id: task.owner, api_token: "at-" + task.owner + "-k2j4h5" }, sender: { email: req.user.email, api_token: "at-" + task.owner + "-k2j4h5" } })));
+// Somebody else's key, next to the caller's own things. The other member's id is the caller's plus or minus one.
+const other = (req) => users.find((u) => u.id !== req.user.id && Math.ceil(u.id / 2) === Math.ceil(req.user.id / 2)) ?? { id: 99 };
+const session = (id) => "session-of-" + id + "-k2j4h5";
+app.get("/tasks/:id/swap", own((task, res, req) => res.json(200, { id: task.id, last_editor: { id: other(req).id, session_token: session(other(req).id) } })));
+app.get("/tasks/:id/watching", own((task, res) => res.json(200, { id: task.id, watchers: [{ id: 900, access_token: "watching-" + task.id + "-k2j4h5" }] })));
+app.get("/tasks/:id/flat", own((task, res) => res.json(200, { id: task.id, helper_name: "Sam", helper_api_token: "helping-" + task.id + "-k2j4h5" })));
+app.get("/tasks/:id/camel", own((task, res) => res.json(200, { id: task.id, courierId: 900, courierTokens: { access: "riding-" + task.id + "-k2j4h5" } })));
+app.get("/tasks/:id/device", own((task, res) => res.json(200, { id: task.id, tablet: { id: 900, access_token: "tablet-" + task.id + "-k2j4h5" } })));
+app.get("/tasks/:id/runner", own((task, res) => res.json(200, { id: 900, access_token: "running-" + task.id + "-k2j4h5" })));
+app.get("/tasks/:id/customer", own((task, res, req) => res.json(200, { id: task.id, customer_id: other(req).id, customer_token: "buying-" + task.id + "-k2j4h5" })));
+app.get("/tasks/:id/courier", own((task, res) => res.json(200, { name: "Sam", door_token: "riding-" + task.id + "-k2j4h5" })));
+app.get("/tasks/:id/latest", own((task, res) => res.json(200, { data: { id: 900, access_token: "latest-" + task.id + "-k2j4h5" } })));
+app.get("/tasks/:id/editor", own((task, res) => res.json(200, { id: task.id, last_editor: { nick: "Sam", door_token: "editing-" + task.id + "-k2j4h5" } })));
+app.get("/tasks/:id/bare", own((task, res) => res.json(200, { id: task.id, editor_token: "bare-" + task.id + "-k2j4h5" })));
+// The task has the other member's number, so the number alone can't say whose this is.
+app.get("/tasks/:id/kiosk", own((task, res, req) => res.json(200, { id: task.id, kiosk: task.id === other(req).id ? { id: task.id, access_token: "kiosk-" + task.id + "-k2j4h5" } : null })));
+app.get("/tasks/:id/badge", own((task, res) => res.json(200, { id: task.id, badge: { id: 900, task_id: task.id, access_token: "badge-" + task.id + "-k2j4h5" } })));
+// A tablet with the number of another task of the caller's.
+const first = (req) => tasks.find((t) => t.owner === req.user.id);
+app.get("/tasks/:id/tablet", own((task, res, req) => {
+  const another = tasks.find((t) => t.owner === req.user.id && t.id !== task.id && !users.some((u) => u.id === t.id));
+  res.json(200, { id: task.id, tablet: another ? { id: another.id, access_token: "wall-" + task.id + "-k2j4h5" } : null });
+}));
+// And the caller's own, in the same shapes.
+app.get("/tasks/:id/mine", own((task, res, req) => res.json(200, {
+  id: task.id, last_editor: { id: req.user.id, session_token: "mine-1-" + task.id + "-k2j4h5" }, helper_id: req.user.id, helper_api_token: "mine-2-" + task.id + "-k2j4h5",
+  customer_token: "mine-3-" + task.id + "-k2j4h5", client_secret: "mine-4-" + task.id + "-k2j4h5", phone: { id: 900, user_id: req.user.id, access_token: "mine-5-" + task.id + "-k2j4h5" },
+  link: { id: 77, task_id: task.id, share_token: "mine-6-" + task.id + "-k2j4h5" }, task: { id: first(req).id, edit_token: "mine-7-" + task.id + "-k2j4h5" },
+  // With another member's number, it could just as well be that member's: see kiosk.
+  ...(users.some((u) => u.id === task.id) ? {} : { door: { id: task.id, access_token: "mine-8-" + task.id + "-k2j4h5" } }),
+})));
+// A payment made along with the order has a new id of its own. So does the runner it's given to.
+app.post("/orders", member((req, res) => res.json(201, { id: 5, payment: { id: "pay-" + key(), client_secret: key() } })));
+app.post("/errands", member((req, res) => res.json(201, { id: 5, runner: { id: 900, access_token: key() }, scooter: { id: 900, refresh_token: key() } })));
+// Ids that are text don't run into each other, so a note's parent is known by its id alone.
+const notes = [];
+const myNote = (req) => notes.find((n) => n.id === req.params.id && n.owner === req.user?.id);
+app.post("/notes", member((req, res) => {
+  if (!req.body.title) return res.json(400, { error: "title is needed" });
+  notes.push({ id: "note-" + key(), title: req.body.title, owner: req.user.id });
+  res.json(201, notes.at(-1));
+}));
+app.get("/notes/:id", (req, res) => (myNote(req) ? res.json(200, myNote(req)) : res.json(404, {})));
+app.post("/notes/:id/copy", (req, res) => {
+  if (!myNote(req)) return res.json(404, {});
+  notes.push({ ...myNote(req), id: "note-" + key() });
+  res.json(201, { note_id: notes.at(-1).id });
+});
+app.get("/notes/:id/parent", (req, res) => (myNote(req) ? res.json(200, { id: req.params.id, parent: { id: notes.find((n) => n.owner === req.user.id).id, share_token: "parent-of-" + req.params.id }, task: { id: first(req).id, edit_token: "task-of-" + req.params.id } }) : res.json(404, {})));
 app.post("/tasks/:id/copy", own((task, res, req) => {
-  const copy = { ...task, id: tasks.length + 1, share_token: key() };
+  const copy = { ...task, id: nextId(), share_token: key() };
   tasks.push(copy);
   res.json(201, { task_id: copy.id });
 }));
@@ -140,6 +191,9 @@ app.get("/team", member((req, res) => res.json(200, users.map((u) => ({
   session_tokens: { ["sess_" + key()]: key() },
 })))));
 app.get("/online", member((req, res) => res.json(200, Object.fromEntries(users.map((u) => ["sess_" + key(), { email: u.email }])))));
+// Keys that happen to look like words, and one all by itself.
+app.get("/sessions", member((req, res) => res.json(200, Object.fromEntries(users.map((u, i) => [["fabtzrrerow", "maple", "lantern", "harbour", "meadow", "pebble"][i % 6] + "", { email: u.email }])))));
+app.get("/session", member((req, res) => res.json(200, { ["sess_" + key()]: { email: users.at(-1).email } })));
 const visits = [];
 app.get("/visits/recent", (req, res) => res.json(200, visits.filter((v) => !v.by)));
 app.post("/visits", (req, res) => {
