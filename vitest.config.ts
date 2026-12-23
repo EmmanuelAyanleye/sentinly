@@ -3,5 +3,7 @@ import { defineConfig } from "vitest/config";
 export default defineConfig({
   test: {
     include: ["test/**/*.test.ts"],
+    // Many tests run a whole map against a small app: 2 to 3 seconds, and more on a busy machine.
+    testTimeout: 20_000,
   },
 });

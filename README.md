@@ -107,6 +107,7 @@ The [GitHub Action](action/README.md) runs `sentinly check` on each pull request
   - other accounts' values swapped into query strings and bodies;
   - file links opened by others;
   - answers that leak, like private fields, chatty errors, CORS or counts.
+- **Fewer false alarms.** What a request made is its caller's own, so the token or receipt in the answer to a new order isn't a leak. A key every account gets, or somebody else's inside your own record, still is. Data anyone can already see isn't another account's: only the fields that aren't public are named. An action that had nothing to change on a new record is listed as not checked, with what would show its effect.
 - **A lock file in your repo.** One entry per line, sorted, so a changed permission is one changed line in a diff.
 - **A report you can read.** One HTML page: a who-can-do-what grid, findings in plain sentences with a suggested fix in your framework's terms, and what it couldn't check.
 
