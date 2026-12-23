@@ -60,21 +60,6 @@ describe("sentinly, with nothing set up", () => {
     expect(fixed.check!.changes.map((c) => [c.entry.action, c.before?.colour, c.entry.colour])).toContainEqual(["DELETE /tasks/{id}", "red", "green"]);
   }, 30_000);
 
-  it("asks only what it can't know, and Enter is the careful answer", async () => {
-    // Tasks anyone can read, signed in or not.
-    const open = TASKS().replace('if (!req.user) return res.json(401, {});\n  return task && task.owner === req.user.id ?', "return task ?");
-    const run = async (answer: string) => {
-      const dir = smallApp(open);
-      const asked: string[] = [];
-      const o = await runAuto({ cwd: dir, env: {}, ask: async (q) => (asked.push(q), answer) });
-      return { asked, red: new Set(o.map!.written.lock.entries.filter((e) => e.colour === "red").map((e) => e.action)) };
-    };
-    const [careful, meant] = await Promise.all([run(""), run("y")]);
-    expect(careful.asked).toEqual(["  Anyone can see any task (GET /tasks/{id}). On purpose? (y/N) "]);
-    expect(careful.red).toContain("GET /tasks/{id}");
-    expect(meant.red).not.toContain("GET /tasks/{id}");
-  }, 30_000);
-
   it("keeps a sentinly.yml somebody started and never finished", async () => {
     const dir = smallApp(TASKS(), { "sentinly.yml": 'version: 1\napp: { url: "<FILL IN: x>" }\n' });
     await runAuto({ cwd: dir, env: {} });
@@ -312,8 +297,8 @@ describe("which kinds of user", () => {
     const dir = smallApp(WITH_ROLES(["owner", "sitter"]).replace("task && task.owner === req.user.id", 'task && (task.owner === req.user.id || req.user.role === "owner")'));
     const o = await runAuto({ cwd: dir, env: {}, yes: true });
     expect(o.map!.written.lock.entries.filter((e) => e.colour === "red" && e.action === "GET /tasks/{id}").map((e) => e.role)).toContain("owner");
-    expect(o.assumed).toEqual({ roles: ["owner", "sitter"], allowed: [] });
-    expect(formatAuto(o)).toContain("None of owner, sitter was counted as allowed");
+    expect(o.assumptions.map((a) => [a.about, a.decided, a.confidence])).toEqual([["owner", false, "low"], ["sitter", false, "high"]]);
+    expect(formatAuto(o)).toContain("Sentinly made 2 guesses about who's staff. 1 is unsure.");
     expect(formatAuto(o)).not.toContain("Nothing looks risky");
   }, 60_000);
 

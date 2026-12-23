@@ -159,6 +159,8 @@ const deniedRule = z
     message: "give a status, body_contains, or both",
   });
 
+const howSure = { confidence: z.enum(["high", "low"]).default("high"), reason: z.string().default(""), by: z.enum(["guess", "you"]).default("guess") };
+
 export const configSchema = z
   .object({
     version: z.literal(1),
@@ -211,6 +213,15 @@ export const configSchema = z
     // reports. Any other role, or signed out, that gets through is red.
     only: z.record(action, z.array(roleName).min(1)).default({}),
     public: z.array(action).default([]),
+    // Why Sentinly put an action in public or left it out, and a role in can_access_others or not.
+    // Written by `sentinly` and `sentinly --fix`. The lists above are what counts.
+    assumptions: z
+      .object({
+        public: z.record(action, z.object({ public: z.boolean(), ...howSure }).strict()).default({}),
+        roles: z.record(roleName, z.object({ allowed: z.boolean(), ...howSure }).strict()).default({}),
+      })
+      .strict()
+      .optional(),
     denied_when: z.array(deniedRule).default([]),
     extra_fields: z.array(z.string().min(1)).default([]),
     max_pages: z.number().int().min(1).max(100).default(5),

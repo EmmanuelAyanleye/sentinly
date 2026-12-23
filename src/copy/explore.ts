@@ -8,6 +8,7 @@ import { signIn } from "../auth/signin.js";
 import { fillPath, fillValue, readField, readId, splitAction } from "../auth/template.js";
 import { TEST_EMAIL_DOMAIN } from "../auth/test-email.js";
 import { guessResources, readRoles, type Route } from "../commands/init.js";
+import type { Decision } from "../config/assumptions.js";
 import type { AuthConfig, Config } from "../config/schema.js";
 import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
 import { rememberSecret, snippet } from "../secrets.js";
@@ -37,8 +38,6 @@ export interface Found {
   extra: string[];
   bodies: Record<string, Record<string, unknown>>;
   unsure: string[];
-  /** What signed-out visitors can do with other people's records: see them, or make one. On purpose, or a hole. */
-  open: string[];
   ready?: string;
 }
 
@@ -203,7 +202,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   const otherRoles = [...new Set([...rolesInBody, ...(users?.roles ?? []), ...inCode])].filter((r) => !tested.has(r.toLowerCase()));
 
   // 6. Records each user makes, and a body that makes one.
-  const found: Found = { prefix, auth, signup: { route: signupRoute, body: signupBody }, roles, otherRoles, resources: {}, extra: [], bodies: {}, unsure: [], open: [], ...(roleColumn ? { roleColumn } : {}), ...(ready ? { ready } : {}) };
+  const found: Found = { prefix, auth, signup: { route: signupRoute, body: signupBody }, roles, otherRoles, resources: {}, extra: [], bodies: {}, unsure: [], ...(roleColumn ? { roleColumn } : {}), ...(ready ? { ready } : {}) };
   const own = new Map<string, Array<string | number>>();
   const used = new Set<string>([loginRoute, signupRoute, ...(csrf ? [csrf.from] : [])]);
   const marker = `sn-mark-explore-${randomBytes(3).toString("hex")}`;
@@ -246,9 +245,6 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
     }
     if (id === undefined) continue;
     own.set(type.name, [...parentIds, id]);
-    // Can anyone make one, signed in or not? With a fresh body, as an app may refuse the same one twice.
-    const out = await http.request("POST", joinUrl(base, at), { headers: await guard(), body: fillValue(made.body, { marker }) }).catch(() => undefined);
-    if (out && out.status >= 200 && out.status <= 299) found.open.push(route);
     used.add(route);
     found.resources[type.name] = {
       ...(type.parent ? { parent: type.parent } : {}),
@@ -262,17 +258,6 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   log(`Records it can make: ${Object.keys(found.resources).join(", ") || "none"}`);
 
   const ownerHeaders = me;
-
-  // What signed-out visitors can already see of those records. Only the developer knows if they should.
-  for (const r of routes.filter((x) => x.method === "GET")) {
-    const type = types.find((t) => found.resources[t.name] && t.routes.includes(r));
-    if (r.path.includes("{") && !type) continue;
-    const ids = type ? own.get(type.name)! : [];
-    const params = [...r.path.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]!);
-    const path = fillPath(r.path, Object.fromEntries(params.map((p, i) => [p, ids[ids.length - params.length + i]])));
-    const seen = await http.request("GET", joinUrl(base, path)).catch(() => undefined);
-    if (seen && seen.status >= 200 && seen.status <= 299 && seen.text.includes(marker)) found.open.push(key(r));
-  }
 
   // 7. What every other write expects. Each on an account of its own, since one may change or close it.
   for (const r of routes) {
@@ -314,7 +299,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
 }
 
 /** The whole config, with nothing left to fill in. */
-export function configFrom(project: ApiProject, start: { command: string; standIn: boolean }, found: Found, answers: { mayCross: string[]; public: string[] }): Record<string, unknown> {
+export function configFrom(project: ApiProject, start: { command: string; standIn: boolean }, found: Found, roles: Decision[]): Record<string, unknown> {
   return {
     version: 1,
     app: { url: `${new URL(project.detected.url).origin}${found.prefix}`, ...(found.ready ? { ready: found.ready } : {}) },
@@ -331,7 +316,8 @@ export function configFrom(project: ApiProject, start: { command: string; standI
     accounts: { method: "signup", signup: found.signup.route, signup_body: found.signup.body, ...(found.roleColumn ? { role_column: found.roleColumn } : {}) },
     roles: found.roles,
     ...(found.otherRoles.length ? { roles_not_tried: found.otherRoles } : {}),
-    can_access_others: answers.mayCross,
-    ...(answers.public.length ? { public: answers.public } : {}),
+    can_access_others: roles.filter((r) => r.decided).map((r) => r.about),
+    // Filled in once the run shows what works without signing in.
+    assumptions: { ...(roles.length ? { roles: Object.fromEntries(roles.map((r) => [r.about, { allowed: r.decided, confidence: r.confidence, reason: r.reason, by: r.by }])) } : {}) },
   } satisfies Record<string, unknown> as Record<string, unknown> & Partial<Config>;
 }

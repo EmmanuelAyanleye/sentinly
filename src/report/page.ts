@@ -1,5 +1,6 @@
 // report.html: one self-contained page with the results built in. No server,
 // no outside scripts or fonts, readable on a phone (build spec, "Report page").
+import type { Assumption } from "../config/assumptions.js";
 import type { LockEntry } from "../lock/entries.js";
 import type { Lock } from "../lock/file.js";
 import type { RunResult } from "../run/engine.js";
@@ -50,6 +51,8 @@ export interface ReportInput {
   review?: { token: string };
   /** The app's framework, for fix hints in its own terms. */
   framework?: string;
+  /** What Sentinly worked out by itself about who may do what. */
+  assumptions?: Assumption[];
 }
 
 /** A try's request as sent: the line, a variant's own headers, then the body. */
@@ -59,7 +62,7 @@ export function requestText(t: Try): string {
   return [`${t.request.method} ${t.request.path}`, ...headers, ...(body.length && headers.length ? [""] : []), ...body].join("\n");
 }
 
-export function renderReport({ run, lock, command = "npx sentinly", review, framework }: ReportInput): string {
+export function renderReport({ run, lock, command = "npx sentinly", review, framework, assumptions = [] }: ReportInput): string {
   const entries = lock.entries;
   // One request per entry, for the details: the try the entry was made from.
   const requestOf = new Map<string, Try>();
@@ -119,9 +122,26 @@ export function renderReport({ run, lock, command = "npx sentinly", review, fram
   for (const e of entries) if (e.colour === "expected" || e.colour === "green" || e.colour === "grey") counts[e.colour]++;
   const total = entries.length || 1;
   const roleName = (r: string) => (r === "anonymous" ? "Signed out" : r === "broken_token" ? "Tampered sign-in" : r.replace(/_/g, " "));
+  const guesses = assumptions.filter((a) => a.by === "guess");
+  const unsure = guesses.filter((a) => a.confidence === "low").length;
+  // Clean only because of a guess isn't clean yet.
+  const leaning = guesses.some((a) => a.hides > 0);
   const verdictLine = groups.size
     ? `${groups.size} finding${groups.size === 1 ? "" : "s"} to fix`
-    : "Nothing looks risky";
+    : leaning
+      ? "Nothing looks risky, if Sentinly's guesses are right"
+      : "Nothing looks risky";
+  const assumptionRows = assumptions.map((a) => {
+    const results = (n: number) => `${n} result${n === 1 ? "" : "s"}`;
+    const decided = a.kind === "public" ? (a.decided ? "Public on purpose" : "Not public") : a.decided ? "May see and change other people's things" : "Only their own things";
+    const stake = a.hides ? `If this is wrong, ${results(a.hides)} ${a.hides === 1 ? "is" : "are"} risky.` : !a.decided && a.risky && a.kind === "public" ? `If it's meant to be public, ${results(a.risky)} in the findings ${a.risky === 1 ? "is" : "are"} fine.` : "";
+    const sure = a.by === "you" ? ["you", "You said so"] : a.confidence === "low" ? ["low", "Unsure"] : ["high", "High confidence"];
+    return `<li class="assume ${sure[0]}" data-id="${esc(a.id)}">
+  <div class="awhat"><code class="act">${esc(a.kind === "public" ? a.about : roleName(a.about))}</code><b class="${a.decided ? "open" : "shut"}">${esc(decided)}</b><span class="sure ${sure[0]}">${sure[1]}</span></div>
+  <p>${a.by === "you" ? "" : esc(`${a.reason[0]?.toUpperCase() ?? ""}${a.reason.slice(1)}. `)}${stake ? `<span class="stake">${esc(stake)}</span>` : ""}</p>
+  <div class="judge" role="group" aria-label="${esc(`Is this right? ${a.about}`)}"><button class="markbtn right" data-say="right" aria-pressed="false">Right</button><button class="markbtn wrong" data-say="fix" aria-pressed="false">Wrong</button></div>
+</li>`;
+  });
   const mapped = new Date(run.finishedAt);
 
   const cell = (action: string, role: string, side: "own" | "other") => {
@@ -296,6 +316,28 @@ table.grid { border-collapse: separate; border-spacing: 0; font-size: 13px; min-
 .cell.none span { display: inline-block; width: 28px; height: 24px; border-radius: 6px; background: repeating-linear-gradient(45deg, var(--grey-bg), var(--grey-bg) 4px, transparent 4px, transparent 8px); }
 tr.calm.hidden { display: none; }
 
+/* assumptions */
+ul.assumptions { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+.assume { display: grid; grid-template-columns: 1fr auto; gap: 2px 16px; padding: 12px 16px; border-top: 1px solid var(--line); }
+.assume:first-child { border-top: 0; }
+.assume.low { background: color-mix(in srgb, var(--yellow-bg) 55%, var(--card)); }
+.awhat { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; font-size: 14px; min-width: 0; }
+.awhat code { overflow-wrap: anywhere; }
+.assume p { grid-column: 1; margin: 0; color: var(--soft); font-size: 13.5px; overflow-wrap: anywhere; }
+.assume .stake { color: var(--ink); font-weight: 500; }
+.sure { font-size: 12px; border-radius: 99px; padding: 1px 9px; background: var(--grey-bg); color: var(--soft); }
+.sure.low { background: var(--yellow); color: #3a2a00; font-weight: 600; }
+.judge { grid-column: 2; grid-row: 1 / span 2; align-self: center; display: flex; gap: 6px; }
+.judge .markbtn { padding: 5px 14px; font-size: 13px; }
+.markbtn.right[aria-pressed="true"] { background: var(--green); border-color: var(--green); color: #fff; }
+.markbtn.wrong[aria-pressed="true"] { background: #a855f7; border-color: #a855f7; color: #fff; }
+.fixbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 12px; background: var(--card); border: 1px solid var(--accent); border-radius: var(--radius); padding: 12px 16px; box-shadow: var(--shadow); }
+.fixbar[hidden] { display: none; }
+.fixbar code { flex: 1 1 260px; background: var(--code); border-radius: 8px; padding: 8px 10px; overflow-wrap: anywhere; }
+.fixbar .copybtn { padding: 6px 14px; font-size: 13px; }
+a.verdict { color: #ffd38a; background: rgba(245,165,36,.18); text-decoration: none; margin-left: 8px; }
+nav.tabs .count.ask { background: var(--yellow-bg); color: var(--ink); }
+
 /* not checked */
 .cols { display: grid; grid-template-columns: 1fr 1fr; gap: 14px; }
 .panel { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px 18px; box-shadow: var(--shadow); }
@@ -335,11 +377,12 @@ footer { color: var(--faint); font-size: 13px; padding: 30px 0 40px; text-align:
   .wrap { padding: 0 14px; } .grid tbody th { min-width: 150px; max-width: 190px; font-size: 12px; }
   dialog { margin: auto 0 0 0; width: 100vw; height: auto; max-height: 85vh; border-radius: 18px 18px 0 0; }
   .kv { grid-template-columns: 1fr; } .copy { margin-left: 0; }
+  .assume { grid-template-columns: 1fr; } .judge { grid-column: 1; grid-row: auto; margin-top: 6px; } a.verdict { margin-left: 0; }
 }
 </style>
 </head>
 <body>
-${review ? '<div class="reviewbar">Review mode: mark each entry Expected or Wrong. Every mark is saved straight into sentinly/sentinly.lock.</div>' : ""}
+${review ? '<div class="reviewbar">Review mode: mark each entry Expected or Wrong. Every mark is saved straight into sentinly/sentinly.lock.' + (assumptions.length ? " Assumptions are corrected with the command shown under them." : "") + '</div>' : ""}
 <header class="hero">
   <div class="wrap">
     <div class="brand">
@@ -349,7 +392,7 @@ ${review ? '<div class="reviewbar">Review mode: mark each entry Expected or Wron
     </div>
     <div class="headline">
       <div>
-        <div class="verdict ${groups.size ? "bad" : "ok"}"><i></i>${esc(verdictLine)}</div>
+        <div class="verdict ${groups.size ? "bad" : "ok"}"><i></i>${esc(verdictLine)}</div>${guesses.length ? `<a class="verdict" href="#assumptions"><i></i>${guesses.length} guess${guesses.length === 1 ? "" : "es"} to check${unsure ? `, ${unsure} unsure` : ""}</a>` : ""}
         <h1>Who can do what in your app</h1>
         <p>Sentinly signed in as every kind of user, tried every action on their own and others' records, and wrote down what got through.</p>
       </div>
@@ -369,9 +412,22 @@ ${review ? '<div class="reviewbar">Review mode: mark each entry Expected or Wron
   </div>
 </header>
 
-<nav class="tabs"><div class="wrap"><a href="#findings">Findings<span class="count">${groups.size}</span></a><a href="#map">Access map</a><a href="#unchecked">Not checked</a></div></nav>
+<nav class="tabs"><div class="wrap">${assumptions.length ? `<a href="#assumptions">Assumptions${guesses.length ? `<span class="count ask">${guesses.length}</span>` : ""}</a>` : ""}<a href="#findings">Findings<span class="count">${groups.size}</span></a><a href="#map">Access map</a><a href="#unchecked">Not checked</a></div></nav>
 
-<section id="findings"><div class="wrap">
+${
+  assumptions.length
+    ? `<section id="assumptions"><div class="wrap">
+<h2>Assumptions</h2>
+<p class="lead">What Sentinly worked out by itself. The findings below depend on it, so mark anything that's wrong. An unsure one counts as not allowed, so it can't hide a hole.</p>
+<ul class="assumptions">
+${assumptionRows.join("\n")}
+</ul>
+<div class="fixbar" id="fixbar" hidden><span>Save this and run again:</span><code id="fixcmd" data-command="${esc(command)}"></code><button class="copybtn" id="fixcopy">Copy</button></div>
+</div></section>
+
+`
+    : ""
+}<section id="findings"><div class="wrap">
 <h2>Findings</h2>
 <p class="lead">What looks like a hole, grouped by action. Each one says what happened, why it's risky and how to fix it. Replay any of them with the command shown.</p>
 ${
@@ -503,6 +559,26 @@ ${review ? `<script type="application/json" id="review">${scriptJson({ token: re
   dialog.querySelector(".close").addEventListener("click", function () { dialog.close ? dialog.close() : dialog.removeAttribute("open"); });
   dialog.addEventListener("click", function (e) { if (e.target === dialog) dialog.close(); });
   document.querySelectorAll(".copybtn[data-copy]").forEach(function (b) { b.addEventListener("click", function () { copy(b.getAttribute("data-copy")); }); });
+
+  // Assumptions: one command for everything marked.
+  var fixbar = document.getElementById("fixbar");
+  if (fixbar) {
+    var fixcmd = document.getElementById("fixcmd");
+    var said = { fix: [], right: [] };
+    document.querySelectorAll(".judge button").forEach(function (b) {
+      b.addEventListener("click", function () {
+        var id = b.closest(".assume").getAttribute("data-id");
+        var on = b.getAttribute("aria-pressed") !== "true";
+        b.parentNode.querySelectorAll("button").forEach(function (x) { x.setAttribute("aria-pressed", String(x === b && on)); });
+        ["fix", "right"].forEach(function (k) { said[k] = said[k].filter(function (x) { return x !== id; }); });
+        if (on) said[b.getAttribute("data-say")].push(id);
+        var text = ["fix", "right"].filter(function (k) { return said[k].length; }).map(function (k) { return " --" + k + " " + said[k].join(" "); }).join("");
+        fixcmd.textContent = fixcmd.getAttribute("data-command") + text;
+        fixbar.hidden = !text;
+      });
+    });
+    document.getElementById("fixcopy").addEventListener("click", function () { copy(fixcmd.textContent); });
+  }
 
   // Findings: search and role filters.
   var q = document.getElementById("q");

@@ -6,6 +6,7 @@ import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { createServer, type Server } from "node:http";
 import { join } from "node:path";
 import { STATE_DIR } from "../config/confirm.js";
+import { assumptionsOf } from "../config/assumptions.js";
 import { loadConfig } from "../config/load.js";
 import { lockPath, readLock, writeLock } from "../lock/file.js";
 import type { Verdict } from "../lock/entries.js";
@@ -50,7 +51,7 @@ export async function startReview(options: { configPath?: string; cwd?: string; 
       if (!tokenOk(url.searchParams.get("token"))) return send(403, "Open the address sentinly review printed.", "text/plain");
       const lock = readLock(path)!;
       const run = latestRun(loaded.dir) ?? { version: 1, runId: "", startedAt: "", finishedAt: new Date().toISOString(), app: lock.app, roles: lock.roles, accounts: [], actions: [], records: [], tries: [], skipped: [], leftovers: [], reset: { before: false, after: false } };
-      return send(200, renderReport({ run, lock, review: { token }, framework: frameworkOf(loaded.dir, loaded.config.framework) }), "text/html; charset=utf-8");
+      return send(200, renderReport({ run, lock, review: { token }, assumptions: assumptionsOf(loaded.config, lock.entries), framework: frameworkOf(loaded.dir, loaded.config.framework) }), "text/html; charset=utf-8");
     }
     if (req.method === "POST" && url.pathname === "/api/verdict") {
       if (!tokenOk(req.headers["x-sentinly-token"] as string | undefined)) return send(403, '{"error":"wrong token"}');
