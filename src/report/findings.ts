@@ -1,0 +1,36 @@
+// One finding per action and cause, however many tries showed it.
+import { NO_EFFECT, type LockEntry } from "../lock/entries.js";
+import { hint } from "./hints.js";
+
+/** What's wrong, without which spelling, record or field showed it. */
+function causeOf(e: LockEntry): string {
+  // A broken token or open CORS touches every action: one finding for the whole app.
+  if (e.colour === "red" || e.verdict === "wrong") {
+    if (e.pass.startsWith("broken_token")) return `app|${e.pass}`;
+    if (e.why.startsWith("any website")) return "app|cors";
+  }
+  const about = `${e.verdict === "wrong" ? "wrong" : e.colour}|${e.action}`;
+  // Different spellings that need the same fix are the same hole.
+  if (e.pass.startsWith("variant:")) return `${about}|variant|${hint(e)}`;
+  if (e.pass.startsWith("broken_token")) return `${about}|token`;
+  return `${about}|${e.why.split("; ")[0]!.replace(/:.*$/, "")}`;
+}
+
+/** Entries that show the same thing, in the order they came. */
+export function groupFindings(entries: LockEntry[]): LockEntry[][] {
+  const groups = new Map<string, LockEntry[]>();
+  for (const e of entries) groups.set(causeOf(e), [...(groups.get(causeOf(e)) ?? []), e]);
+  return [...groups.values()];
+}
+
+/** The first entry of a finding, with the fields of all of them: what its sentence and its fix are about. */
+export function together(list: LockEntry[]): LockEntry {
+  const all = (key: "stuck" | "exposed") => [...new Set(list.flatMap((e) => e[key] ?? []))].sort();
+  const [stuck, exposed] = [all("stuck"), all("exposed")];
+  return { ...list[0]!, ...(stuck.length ? { stuck } : {}), ...(exposed.length ? { exposed } : {}) };
+}
+
+/** Writes nobody could judge, since a fresh record had nothing for them to change: one entry per action. */
+export function withoutEffect(entries: LockEntry[]): LockEntry[] {
+  return [...new Map(entries.filter((e) => e.why === NO_EFFECT).map((e) => [e.action, e])).values()];
+}

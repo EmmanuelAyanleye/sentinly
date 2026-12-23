@@ -18,7 +18,7 @@ export function commentBody(result, exit) {
   if (!changes.length && !open.length && !untried.length) {
     return `${MARK}\n### Sentinly: no changes in who can do what\n\nEvery role and action gives the same result as \`sentinly.lock\`.${fixed.length ? ` ${fixed.length} entr${fixed.length === 1 ? "y" : "ies"} marked wrong now behave differently: approve them once they're right.` : ""}\n`;
   }
-  const colour = { red: "🔴 red", yellow: "🟡 yellow", green: "🟢 green", expected: "🟢 expected", grey: "⚪ not tried" };
+  const colour = { red: "🔴 red", yellow: "🟡 yellow", green: "🟢 green", expected: "🟢 expected", grey: "⚪ not checked" };
   const what = { added: "New", changed: "Changed", removed: "Gone" };
   const row = (c) => {
     const was = c.before ? `${colour[c.before.colour] ?? c.before.colour} → ` : "";

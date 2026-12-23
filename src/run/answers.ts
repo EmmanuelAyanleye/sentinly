@@ -4,8 +4,6 @@ import type { DeniedRule } from "../config/schema.js";
 import type { HttpResponse } from "../http.js";
 import { classify, type ResultClass } from "./results.js";
 
-/** Field names that hold something private, in any answer. */
-const PRIVATE_FIELD = /password|passwd|hash|secret|token|api_?key|private_?key/i;
 /** Signs that an error answer says more than it should. */
 const CHATTY = [
   /Traceback \(most recent call last\)/,
@@ -29,18 +27,6 @@ export function headersText(headers: Headers): string {
     }
   });
   return out.join("\n");
-}
-
-/** Names of private-looking fields anywhere in a JSON answer. */
-export function privateFields(json: unknown, depth = 0): string[] {
-  if (depth > 6 || json === null || typeof json !== "object") return [];
-  if (Array.isArray(json)) return [...new Set(json.flatMap((x) => privateFields(x, depth + 1)))];
-  const found = new Set<string>();
-  for (const [k, v] of Object.entries(json)) {
-    if (PRIVATE_FIELD.test(k)) found.add(k);
-    for (const f of privateFields(v, depth + 1)) found.add(f);
-  }
-  return [...found].sort();
 }
 
 /** An error answer with a stack trace, SQL or file paths in it. */

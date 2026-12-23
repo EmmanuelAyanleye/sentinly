@@ -45,9 +45,25 @@ function whose(e: LockEntry): [string, string] {
   return [`${article(r)} ${r}'s`, m[1] ? " in another organisation" : ""];
 }
 
-/** "customer 2", or "8 other accounts" when there are many. */
-function dataOf(leaks: string[]): string {
-  return leaks.length > 3 ? `${leaks.length} other accounts` : leaks.join(", ");
+/** "a", "a and b", "a, b and c". */
+export const listed = (all: string[]): string => (all.length < 2 ? (all[0] ?? "") : `${all.slice(0, -1).join(", ")} and ${all.at(-1)}`);
+
+/** The fields of other accounts' data that not everyone may see, by their own names. */
+function closedFields(e: LockEntry, of?: string): string[] {
+  const fields = (e.theirs ?? []).filter((f) => !f.public && (of === undefined || f.of === of)).map((f) => f.field);
+  // Somewhere in a page or a text: there's no field to name.
+  const names = fields.map((f) => f.split(".").filter((p) => !/^\{\w+\}$/.test(p)).at(-1) ?? "");
+  return names.includes("") ? [] : [...new Set(names)];
+}
+
+/** "customer 2's email and phone", "data of customer 2", or "data of 8 other accounts" when there are many. */
+function dataOf(e: LockEntry): string {
+  if (e.leaks.length > 3) return `data of ${e.leaks.length} other accounts`;
+  const fields = e.leaks.map((of) => closedFields(e, of));
+  if (!fields.length || fields.some((f) => !f.length || f.length > 4)) return `data of ${e.leaks.join(", ")}`;
+  // Some of what came back is public, so say why the rest matters.
+  const mixed = e.theirs!.some((f) => f.public) ? `, which ${fields.flat().length > 1 ? "aren't" : "isn't"} public` : "";
+  return `${listed(e.leaks.map((of, i) => `${of}'s ${listed(fields[i]!)}`))}${mixed}`;
 }
 
 /** One plain sentence about what an entry shows. */
@@ -68,10 +84,10 @@ export function sentence(e: LockEntry): string {
               : "";
   // An action with no record in it: name the request itself.
   if (e.target === "none" || !/\{[^}]+\}/.test(e.action)) {
-    const data = e.leaks.length ? ` and got back data of ${dataOf(e.leaks)}` : "";
+    const data = e.leaks.length ? ` and got back ${dataOf(e)}` : "";
     return `${who} sent ${e.action}${how}${data}.`;
   }
-  const leak = e.leaks.length ? `, and got back data of ${dataOf(e.leaks)}` : "";
+  const leak = e.leaks.length ? `, and got back ${dataOf(e)}` : "";
   const { noun, tail } = partsOf(e.action);
   const [owner, where] = whose(e);
   // A read names what it read ("booking invoice"); a write after the record says what it did ("cancel").
@@ -88,6 +104,35 @@ export function hint(e: LockEntry, framework?: string): string {
   return "";
 }
 
+/** Names each private field that came back, and why this caller shouldn't have it. */
+function privateHint(e: LockEntry): string {
+  const passwords = (e.exposed ?? []).filter(isPassword);
+  const keys = (e.exposed ?? []).filter((f) => !isPassword(f));
+  const out: string[] = [];
+  if (passwords.length) out.push(`Leave ${listed(passwords)} out of what ${e.action} answers. Nobody needs it, not even the account's owner, and whoever gets hold of it can try to work out the password.`);
+  if (keys.length) out.push(`Leave ${listed(keys)} out of what ${e.action} answers here. ${keys.length > 1 ? "They aren't" : "It isn't"} for a record this caller made, and whoever has ${keys.length > 1 ? "them" : "it"} may be able to act as the one ${keys.length > 1 ? "they were" : "it was"} made for.`);
+  return out.join(" ") || `Open what ${e.action} answers, find the private field, and leave it out.`;
+}
+/** hash alone is what apps call a stored password's. */
+const isPassword = (field: string) => /passw(or)?d|passphrase|pwd|^hash$/i.test(field);
+
+/** What was read around a write that changed nothing, in a sentence. */
+export function checkedText(e: LockEntry): string {
+  if (!e.checked) return "";
+  const { read, fields } = e.checked;
+  const shown = fields.length > 8 ? `${fields.slice(0, 8).join(", ")} and ${fields.length - 8} more` : listed(fields);
+  return `Sentinly read ${read} as the record's owner before and after, and compared ${shown || "the whole answer"}. Nothing was different${e.noEffect ? ", for the owner's own request either" : ""}.`;
+}
+
+/** What it takes to see a write do something. */
+function setupFor(e: LockEntry): string {
+  const { noun } = partsOf(e.action);
+  const { read = "the read", unseen = [], children = [] } = e.checked ?? {};
+  if (unseen.length) return `To check it, ${read} has to show ${listed(unseen)}, which this action sets. Then Sentinly can see whether it changed.`;
+  const start = `a ${noun} this would change: ${children.length ? `one with ${listed(children.map((c) => `${article(single(c))} ${single(c)}`))} under it, or ` : "one "}in another state than a new one`;
+  return `To check it, it needs ${start}. Set the body for new ones under resources in sentinly.yml so they start that way, or try this one by hand.`;
+}
+
 /** The fix for one reason. A variant, broken token or stuck field decides it whatever the reason. */
 function hintFor(e: LockEntry, why: string): string {
   if (e.pass.startsWith("variant:")) {
@@ -98,22 +143,28 @@ function hintFor(e: LockEntry, why: string): string {
     if (v === "head") return "Give HEAD the same permission check as GET.";
   }
   if (e.pass.startsWith("broken_token")) return "Accept only tokens signed with your own algorithm and key; check the signature and expiry on every request, and read the role from the database, not the token.";
-  if ((e.stuck ?? []).length) return "List the fields each create and edit may set, and ignore the rest. Never take role, owner, organisation or plan from the request body.";
+  if ((e.stuck ?? []).length) return `Never take ${listed(e.stuck!)} from the request body in ${e.action}: whoever sends it decides its value. List the fields this action may set, and ignore the rest.`;
   if (/changed the record/.test(why)) return "Check who may change the record before you write it, not after.";
   if (/credentials/.test(why)) return "List your own origins in the CORS settings. Never echo back any Origin with credentials allowed.";
   if (/only .* may use it/.test(why)) return "Check the caller's role or plan inside this action before doing anything.";
   if (/another organisation/.test(why)) return "Scope every lookup to the signed-in user's organisation (for example WHERE org_id = ?), for staff and admins too.";
   if (/signed out can write/.test(why)) return "Require sign-in on this action.";
   if (/another account's record/.test(why)) return "Load the record, then compare its owner with the signed-in user, and answer 404 when they differ, unless the role may act on others' records.";
-  if (/data back/.test(why)) return "Return only the caller's own records here, and never put another account's data in headers, errors or totals.";
+  if (/data back/.test(why)) {
+    const fields = closedFields(e);
+    if (!fields.length) return "Return only the caller's own records here.";
+    return `Leave ${listed(fields)} out of what ${e.action} answers, unless it's the caller's own: here ${fields.length > 1 ? "they were" : "it was"} ${e.leaks.length > 3 ? "other accounts'" : `${listed(e.leaks)}'s`}.`;
+  }
   if (/flaky/.test(why)) return "This happened once and not again: look for checks that depend on timing or on earlier requests.";
-  if (/private field/.test(why)) return "Leave fields like password hashes, tokens and secrets out of every answer, even the owner's own.";
+  if (/private field/.test(why)) return privateHint(e);
   if (/chatty error/.test(why)) return "Log the details and answer with a short, generic error.";
   if (/exists differs/.test(why)) return "Answer the same way (usually 404) for someone else's record and for one that doesn't exist.";
   if (/cacheable/.test(why)) return "Send Cache-Control: no-store (or private) on answers with private data.";
   if (/counts others/.test(why)) return "Count only the records the caller may see.";
   if (/guessable ids/.test(why)) return "Use random ids (like UUIDs) so one hole doesn't expose every record.";
+  if (/nothing changed/.test(why)) return "Answer with a refusal (403 or 404) when the caller may not do this. If they may, check why it said yes and did nothing.";
   if (/unclear/.test(why)) return "Look at this by hand: the answer and what actually happened don't agree.";
+  if (/no effect to check/.test(why)) return setupFor(e);
   if (/needs review/.test(why)) return "Set can_access_others in sentinly.yml so Sentinly knows which roles may act on others' records.";
   if (/server error/.test(why)) return "Find out what fails here; a crash can hide or cause a permission problem.";
   return "";

@@ -9,6 +9,8 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+// Its own temp folder. A full one is slow to list, and then a signal comes too late to stop anything.
+process.env.TMPDIR = realpathSync(mkdtempSync(join(tmpdir(), "sentinly-one-")));
 const cli = join(root, "dist", "cli.js");
 const dir = join(realpathSync(mkdtempSync(join(tmpdir(), "sentinly-one-"))), "shop");
 cpSync(join(root, "demos", "express"), dir, { recursive: true, filter: (p) => !/^(demo\.db.*|sentinly.*|HOLES\.md)$/.test(basename(p)) });
@@ -96,10 +98,14 @@ for (const [hole, action, pass] of [
   ["B14", "GET /api/bookings/{id}/summary"],
   ["B16", "GET /files/{name}", "file_link"],
 ]) check(`with nothing set up, ${hole} is red`, red(action, pass));
-// The public booking page is open on purpose. Nobody was there to say so, so it's red too: nothing else is.
-const expected = new Set(["DELETE /api/bookings/{id}", "POST /api/bookings", "GET /api/bookings/{id}/invoice", "PUT /api/bookings/{id}", "GET /api/search", "GET /api/bookings/{bookingId}/comments/{id}", "GET /api/bookings", "PATCH /api/me", "PATCH /api/bookings/{id}", "DELETE /api/bookings/{bookingId}/comments/{id}", "GET /api/admin/stats", "GET /api/bookings/{id}/summary", "GET /files/{name}", "GET /api/bookings/{id}/public"]);
+// The public booking page is open on purpose, and the docs say so: Sentinly works that out, and shows that it did.
+const expected = new Set(["DELETE /api/bookings/{id}", "POST /api/bookings", "GET /api/bookings/{id}/invoice", "PUT /api/bookings/{id}", "GET /api/search", "GET /api/bookings/{bookingId}/comments/{id}", "GET /api/bookings", "PATCH /api/me", "PATCH /api/bookings/{id}", "DELETE /api/bookings/{bookingId}/comments/{id}", "GET /api/admin/stats", "GET /api/bookings/{id}/summary", "GET /files/{name}"]);
 const others = [...new Set(map.entries.filter((e) => e.colour === "red" && !expected.has(e.action)).map((e) => e.action))];
-check("nothing else is red, but the public page nobody was asked about", others.length === 0, others.join(", "));
+check("nothing else is red, the public page included", others.length === 0, others.join(", "));
+
+const guessed = map.assumptions.find((a) => a.about === "GET /api/bookings/{id}/public");
+check("the public page is a guess the report shows, with its reason", guessed?.decided === true && guessed.by === "guess" && guessed.hides > 0 && readFileSync(join(dir, "sentinly/report.html"), "utf8").includes(`data-id="${guessed.id}"`), JSON.stringify(guessed));
+check("the open create isn't taken for public", map.assumptions.find((a) => a.about === "POST /api/bookings")?.decided === false, JSON.stringify(map.assumptions));
 
 const again = run();
 check("the same command again finds nothing changed", again.status === 0 && /No changes/.test(again.stdout), again.stdout + again.stderr);
@@ -112,7 +118,7 @@ for (const signal of signals.slice(1)) {
 }
 check("no copy is left behind", copies() <= already, `${copies()} folders`);
 
-rmSync(dirname(dir), { recursive: true, force: true });
+for (const made of [dirname(dir), process.env.TMPDIR]) rmSync(made, { recursive: true, force: true });
 for (const r of results) console.log(`${r.ok ? "PASS" : "FAIL"}  ${r.name}${r.detail && !r.ok ? `  (${r.detail.slice(0, 600)})` : ""}`);
 const failed = results.filter((r) => !r.ok).length;
 console.log(`\n${results.length - failed}/${results.length} one-command checks passed.`);

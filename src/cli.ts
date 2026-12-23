@@ -28,16 +28,20 @@ const program = new Command()
 program
   .command("run", { isDefault: true })
   .description("The one command: map this app on a throwaway copy of it, or, from the second time, show what changed. Same as plain: sentinly")
-  .option("--yes", "don't ask anything: take the careful answers. If your sentinly.yml has no start, this also says your running app uses a test database")
+  .option("--yes", "don't ask anything: what Sentinly isn't sure is public counts as not public. If your sentinly.yml has no start, this also says your running app uses a test database")
+  .option("--fix <ids...>", "say these guesses of Sentinly's are wrong, save that in sentinly.yml, and run again. The report has their ids")
+  .option("--right <ids...>", "say these guesses are right, so they're no longer guesses")
   .option("--start <command>", 'how the app starts, when Sentinly can\'t tell, like "node server.js"')
   .option("--folder <path>", "the folder to start it in")
   .option("--no-open", "don't open the report in the browser")
   .option("--verbose", "say everything it's doing")
   .option("--json", "print JSON for CI or an AI coding tool")
-  .action(async (opts: { yes?: boolean; start?: string; folder?: string; open?: boolean; verbose?: boolean; json?: boolean }) => {
+  .action(async (opts: { yes?: boolean; fix?: string[]; right?: string[]; start?: string; folder?: string; open?: boolean; verbose?: boolean; json?: boolean }) => {
     const say = (line: string) => console.error(redact(line));
     const outcome = await runAuto({
       yes: opts.yes,
+      ...(opts.fix ? { fix: opts.fix.flatMap((i) => i.split(",")).filter(Boolean) } : {}),
+      ...(opts.right ? { right: opts.right.flatMap((i) => i.split(",")).filter(Boolean) } : {}),
       ...(opts.start ? { start: opts.start } : {}),
       ...(opts.folder ? { folder: opts.folder } : {}),
       ...(opts.json ? {} : { log: say }),
@@ -50,8 +54,8 @@ program
         opts.json
           ? JSON.stringify(
               check
-                ? { copy: outcome.copy, changes: check.changes, open: check.open, fixed: check.fixed, untried: check.untried, exit: check.exit, report: check.report, leftovers: check.result.leftovers }
-                : { copy: outcome.copy, ...(outcome.assumed ? { can_access_others: { guessed: outcome.assumed.allowed, not_allowed: outcome.assumed.roles.filter((r) => !outcome.assumed!.allowed.includes(r)) } } : {}), lock: map!.written.path, report: map!.report, entries: map!.written.lock.entries, ...map!.result },
+                ? { copy: outcome.copy, assumptions: outcome.assumptions, ...(outcome.saved ? { saved: outcome.saved } : {}), changes: check.changes, open: check.open, fixed: check.fixed, untried: check.untried, exit: check.exit, report: check.report, leftovers: check.result.leftovers }
+                : { copy: outcome.copy, assumptions: outcome.assumptions, lock: map!.written.path, report: map!.report, entries: map!.written.lock.entries, ...map!.result },
               null,
               2,
             )
@@ -167,7 +171,7 @@ program
       confirm: { yes: opts.yes, interactive: opts.json ? false : undefined },
       log: opts.json ? undefined : (line) => console.error(redact(line)),
     });
-    const { result: _run, ...rest } = outcome;
+    const { result: _run, now: _now, ...rest } = outcome;
     // Each change and open entry with its plain sentence, for a pull request comment or an AI tool.
     const json = {
       ...rest,

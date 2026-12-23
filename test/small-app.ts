@@ -30,6 +30,29 @@ export const server = createServer((req, res) => {
 });
 `;
 
+/** Sign-up and sign-in, and whatever routes come after. */
+export const ROUTER_MAIN = (routes: string) => `
+import { app, server, signIn } from "./router.js";
+const users = [];
+app.get("/health", (req, res) => res.json(200, { ok: true }));
+app.post("/signup", (req, res) => {
+  const { email, password, name } = req.body;
+  if (!email || !name || String(password).length < 8) return res.json(400, { error: "name, email and password are needed" });
+  const user = { id: users.length + 1, email, password, name };
+  users.push(user);
+  res.json(201, { member: { id: user.id, email } });
+});
+app.post("/login", (req, res) => {
+  const { email, password } = req.body;
+  const user = users.find((u) => u.email === email && u.password === password);
+  if (!user) return res.json(401, { error: "wrong" });
+  signIn(res, user);
+  res.json(200, { ok: true });
+});
+${routes}
+server.listen(process.env.PORT ?? 3000);
+`;
+
 /** Users who sign up, and tasks. HOLE: anyone signed in can delete anyone's task. */
 export const TASKS = (extra = "", listen = "server.listen(process.env.PORT ?? 3000)") => `
 import { app, server, signIn } from "./router.js";

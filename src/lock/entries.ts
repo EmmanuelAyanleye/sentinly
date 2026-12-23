@@ -4,7 +4,8 @@ import { createHash } from "node:crypto";
 import { compareActions, shapeOf } from "../actions/types.js";
 import { splitAction } from "../auth/template.js";
 import type { Config } from "../config/schema.js";
-import type { ReadBack, ResultClass, Try } from "../run/results.js";
+import { sameField } from "../run/owned.js";
+import type { Checked, ReadBack, ResultClass, Try } from "../run/results.js";
 
 export type Colour = "red" | "yellow" | "expected" | "green" | "grey";
 export type Verdict = "unreviewed" | "expected" | "wrong";
@@ -20,8 +21,16 @@ export interface LockEntry {
   status?: number;
   fields: string[];
   leaks: string[];
+  /** Which fields had them, where anyone can see the same field, and whether that place is public on purpose. */
+  theirs?: Array<{ of: string; field: string; at?: string[]; public?: true }>;
+  /** For a private field: which ones. */
+  exposed?: string[];
   notes?: string[];
   stuck?: string[];
+  /** For a write that changed nothing: what was read before and after. */
+  checked?: Checked;
+  /** It changed nothing for the owner either. */
+  noEffect?: boolean;
   readBack?: ReadBack;
   flaky?: boolean;
   colour: Colour;
@@ -72,6 +81,8 @@ function onlyRolesFor(config: Config, action: string): string[] | undefined {
   return undefined;
 }
 
+const guessedPublic = (config: Config, action: string): boolean => Object.entries(config.assumptions?.public ?? {}).some(([text, a]) => a.by === "guess" && a.public && matches(config, [text], action));
+
 interface Context {
   config: Config;
   /** Actions signed out gets through on in the main pass: a broken token getting through there proves nothing. */
@@ -96,7 +107,7 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
     if (through && OTHER_TENANT.test(e.target) && !mayTenants.has(e.role)) reds.push("reaches another organisation");
     if (through && CROSS.test(e.target)) {
       if (mayCross === undefined) yellows.push("needs review: can_access_others isn't set");
-      else if (mayCross.includes(e.role)) expected = "allowed by can_access_others";
+      else if (mayCross.includes(e.role)) expected = `allowed by can_access_others${config.assumptions?.roles[e.role]?.by === "guess" ? ", by Sentinly's guess" : ""}`;
       else reds.push("allowed on another account's record");
     }
     const otherOrgLeaks = e.leaks.filter((l) => l.includes("(org 2)"));
@@ -118,15 +129,50 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
     if (e.flaky) return { colour: "yellow", why: `flaky: ${reds[0]}, but not on the second try` };
     return { colour: "red", why: reds.join("; ") };
   }
-  if (e.result === "unclear") yellows.push("unclear: answered 2xx but nothing changed");
+  // Someone who may use it, on a record with nothing to change. For anyone else a 2xx still needs a look.
+  const mayUse = isPublic || ((!only || only.includes(e.role)) && (e.target === "own" ? e.role !== "broken_token" : OTHER_TENANT.test(e.target) ? mayTenants.has(e.role) : CROSS.test(e.target) && Boolean(mayCross?.includes(e.role))));
+  const nothingToSee = e.result === "unclear" && Boolean(e.noEffect) && mayUse;
+  if (e.result === "unclear" && !nothingToSee) yellows.push("unclear: answered 2xx but nothing changed");
   if (e.result === "rejected" && CROSS.test(e.target)) yellows.push("unclear: rejected the owner's own valid body");
   if (e.result === "error") yellows.push("server error");
-  for (const n of e.notes ?? []) if (YELLOW_NOTES.has(n)) yellows.push(n.replace(/_/g, " "));
+  for (const n of e.notes ?? []) if (YELLOW_NOTES.has(n)) yellows.push(n === "private_field" && e.exposed?.length ? `private field: ${e.exposed.join(", ")}` : n.replace(/_/g, " "));
   if (yellows.length) return { colour: "yellow", why: [...new Set(yellows)].join("; ") };
-  if (isPublic && through) return { colour: "expected", why: "public on purpose" };
+  if (nothingToSee) return { colour: "grey", why: NO_EFFECT };
+  if (isPublic && through) return { colour: "expected", why: guessedPublic(config, e.action) ? "public on purpose, by Sentinly's guess" : "public on purpose" };
   if (expected) return { colour: "expected", why: expected };
   if (e.result === "skipped" || e.result === "other") return { colour: "grey", why: e.result === "skipped" ? "not tried" : `answered ${e.status ?? "nothing"}` };
   return { colour: "green", why: e.result === "denied" ? "refused" : "allowed on its own record" };
+}
+
+/** Why a write that had nothing to change isn't judged. */
+export const NO_EFFECT = "no effect to check";
+
+type Uncoloured = Omit<LockEntry, "colour" | "why" | "id" | "verdict" | "approved">;
+
+/**
+ * Leave out what a run with this config wouldn't have looked for: whether caches may keep a public
+ * answer, a second try of what isn't a hole, and counts that a role may see. So a decision made
+ * after the run gives the same entries as the next run, which knows it from the start.
+ */
+function asThisConfigSees<T extends Uncoloured>(e: T, config: Config): T {
+  const isPublic = matches(config, config.public, e.action);
+  const seesAll = (config.can_access_others ?? []).includes(e.role);
+  const notes = e.notes?.filter((n) => !(isPublic && (n === "cacheable" || n === "not_repeated")) && !(seesAll && n === "counts_others"));
+  // Data of another account that anyone may see isn't a leak. On a public action all of it is, and nothing's judged.
+  const theirs = e.theirs?.map(({ public: _was, ...f }) => ({ ...f, ...(f.at?.some((a) => matches(config, config.public, a)) ? { public: true as const } : {}) }));
+  const leaks = theirs?.length ? union([theirs.filter((f) => isPublic || !f.public).map((f) => f.of)]) : e.leaks;
+  const { notes: _notes, flaky, ...rest } = e;
+  return { ...rest, leaks, ...(theirs ? { theirs } : {}), ...(notes?.length ? { notes } : {}), ...(flaky && !isPublic ? { flaky } : {}) } as T;
+}
+
+/** The same results under another config: who's allowed changed, not what happened. One with a new colour needs a new look. */
+export function recolour(entries: LockEntry[], config: Config): LockEntry[] {
+  const openSignedOut = new Set(entries.filter((e) => e.role === "anonymous" && e.pass === "main" && e.result === "allowed").map((e) => e.action));
+  return entries.map((was) => {
+    const e = asThisConfigSees(was, config);
+    const { colour, why } = colourOf(e, { config, openSignedOut });
+    return { ...e, colour, why, ...(colour === was.colour ? {} : { verdict: "unreviewed" as const, approved: false }) };
+  });
 }
 
 /** Turn a run's tries into sorted lock entries, all unreviewed. */
@@ -136,6 +182,40 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
  */
 export interface EntryContext {
   openSignedOut?: Iterable<string>;
+  /** Where the lock's entries say others' data can be seen by anyone, for actions this run didn't try. */
+  theirs?: LockEntry[];
+}
+
+/** Where anyone signed out sees the same fields of the same accounts, by action. */
+function shownToAll(tries: Try[], open: Set<string>, old: LockEntry[]) {
+  // Only what signed out really got. An open action may say more to somebody who's signed in.
+  const signedOut = tries.filter((t) => t.role === "anonymous");
+  const shown = signedOut.filter((t) => t.result === "allowed" && open.has(t.action) && t.theirs?.length);
+  const tried = new Set(signedOut.map((t) => t.action));
+  const before = new Map(old.map((e) => [`${e.action}\n${e.role}\n${e.target}\n${e.pass}`, e.theirs ?? []]));
+  return (list: Try[]): LockEntry["theirs"] => {
+    const fields = new Map<string, { of: string; field: string; at: string[] | undefined }>();
+    for (const t of list) {
+      for (const f of t.theirs ?? []) {
+        const at = new Set<string>();
+        for (const s of shown) {
+          if (s.action === t.action) continue;
+          if (s.theirs!.some((x) => x.of === f.of && x.value === f.value && (f.unique || sameField({ action: t.action, field: f.field }, { action: s.action, field: x.field })))) at.add(s.action);
+        }
+        const key = `${f.of}\n${f.field}`;
+        const had = fields.get(key);
+        // Several values: public only where all of them are.
+        fields.set(key, { of: f.of, field: f.field, at: had ? had.at!.filter((a) => at.has(a)) : [...at] });
+      }
+    }
+    if (!fields.size) return undefined;
+    const was = before.get(`${list[0]!.action}\n${list[0]!.role}\n${list[0]!.target}\n${passOf(list[0]!)}`) ?? [];
+    return [...fields.values()].map(({ of, field, at }) => {
+      const kept = was.find((x) => x.of === of && x.field === field)?.at?.filter((a) => !tried.has(a)) ?? [];
+      const all = [...new Set([...at!, ...kept])].sort();
+      return { of, field, ...(all.length ? { at: all } : {}) };
+    });
+  };
 }
 
 export function buildEntries(tries: Try[], config: Config, context: EntryContext = {}): LockEntry[] {
@@ -150,11 +230,13 @@ export function buildEntries(tries: Try[], config: Config, context: EntryContext
     ...tries.filter((t) => t.pass === "main" && t.role === "anonymous" && t.result === "allowed").map((t) => t.action),
     ...(context.openSignedOut ?? []),
   ]);
+  const theirsOf = shownToAll(tries, openSignedOut, context.theirs ?? []);
   const entries: LockEntry[] = [];
   for (const list of groups.values()) {
+    const theirs = theirsOf(list);
     const worst = SEVERITY.find((r) => list.some((t) => t.result === r)) ?? list[0]!.result;
     const rep = list.find((t) => t.result === worst)!;
-    const base = {
+    const base = asThisConfigSees({
       action: rep.action,
       role: rep.role,
       target: rep.target,
@@ -163,12 +245,16 @@ export function buildEntries(tries: Try[], config: Config, context: EntryContext
       ...(rep.status !== undefined ? { status: rep.status } : {}),
       fields: union(list.map((t) => t.fields)),
       leaks: union(list.map((t) => t.leaks)),
+      ...(theirs ? { theirs } : {}),
+      ...(list.some((t) => t.exposed?.length) ? { exposed: union(list.map((t) => t.exposed)) } : {}),
+      ...(rep.checked ? { checked: rep.checked } : {}),
+      ...(rep.noEffect ? { noEffect: true } : {}),
       ...(list.some((t) => t.notes?.length) ? { notes: union(list.map((t) => t.notes)) } : {}),
       ...(list.some((t) => t.stuck?.length) ? { stuck: union(list.map((t) => t.stuck)) } : {}),
       ...(rep.readBack ? { readBack: rep.readBack } : {}),
       // Flaky only when every try that got through was flaky.
       ...(list.some((t) => t.flaky) && list.filter((t) => t.result === "allowed").every((t) => t.flaky) ? { flaky: true } : {}),
-    };
+    }, config);
     const { colour, why } = colourOf(base, { config, openSignedOut });
     entries.push({ id: entryId(base.action, base.role, base.target, base.pass), ...base, colour, why, verdict: "unreviewed", approved: false });
   }

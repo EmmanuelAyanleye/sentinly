@@ -8,10 +8,10 @@ import {
   isCacheable,
   isChatty,
   isLoginAnswer,
-  privateFields,
   retryAfterMs,
 } from "../src/run/answers.js";
 import { runMainPass } from "../src/run/engine.js";
+import { secretsIn } from "../src/run/owned.js";
 import type { Try } from "../src/run/results.js";
 import { looksLikeHole } from "../src/run/suspect.js";
 import { startFakeBookings, type FakeBookings } from "./fake-bookings.js";
@@ -36,8 +36,12 @@ describe("reading answers", () => {
   });
 
   it("finds private-looking fields at any depth", () => {
-    expect(privateFields({ id: 1, password_hash: "x", owner: { api_key: "k", name: "n" } })).toEqual(["api_key", "password_hash"]);
-    expect(privateFields([{ token: "t" }])).toEqual(["token"]);
+    const fields = (json: unknown) => secretsIn(json).map((s) => `${s.field} ${s.kind}`).sort();
+    expect(fields({ id: 1, password_hash: "x", owner: { api_key: "k-12345678", name: "n" } })).toEqual(["api_key owner", "password_hash nobody"]);
+    expect(fields([{ token: "t-12345678" }])).toEqual(["token owner"]);
+    expect(fields({ tokens: ["t-12345678"], pin: { value: "$2b$10$abcdefgh" } })).toEqual(["tokens owner", "value nobody"]);
+    // About a key, not one.
+    expect(fields({ token_type: "bearer-token", tokens_used: 12345678, has_password: true, token: null, token_expires_at: "2026-12-22T00:00:00Z", secret: "no" })).toEqual([]);
   });
 
   it("spots stack traces, SQL and file paths in errors only", () => {

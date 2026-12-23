@@ -20,7 +20,7 @@ That's all, for a Node.js API whose database is a file, like SQLite. It's tested
 
 1. It starts **its own copy** of your app, on a new and empty database.
 2. It works out how people sign up and in, which kinds of user there are, and what each form sends.
-3. It asks you only what it can't know, like whether a page is meant to be public. Enter is always the careful answer.
+3. It works out what's meant to be public from your docs, your code and the pages that call each action, and lists every guess with its reason under Assumptions in the report. It asks you only about the ones it isn't sure of.
 4. It tries everything as everyone, opens the report, and deletes the copy.
 
 **Your own app isn't touched.** Not its database, its files, its running server or its `.env`. While it's a copy, your app's code can't connect to anything but itself, so no email is sent and no payment is made, and it can't change a file outside the copy and the temp folder. The only things added to your project are `sentinly.yml` and the `sentinly/` folder.
@@ -34,7 +34,9 @@ Sentinly can promise that only for code it can watch, which is what runs in Node
 
 Run the same command again any time. From the second time on, it shows only what changed. A route you've added since is tried too, or named when Sentinly can't tell how to try it.
 
-With `--yes` or `--json` nobody is asked, so Sentinly takes the careful answers. Only clear staff names (`admin`, `staff`, `support`, `moderator`, `superuser`) count as allowed to see other people's things, and it says which ones did.
+If a guess is wrong, mark it Wrong in the report and run the command it gives you, like `npx sentinly --fix a3832f27c`. Sentinly saves the correction in `sentinly.yml`, runs again, and never asks about it again. `--right` settles a guess that's right.
+
+With `--yes` or `--json` nobody is asked. What Sentinly isn't sure about is marked unsure and counts as not public, so a hole is never hidden. Only clear staff names (`admin`, `staff`, `support`, `moderator`, `superuser`) count as allowed to see other people's things. A route with no sign-in check isn't taken for public because of that: it's also what a hole looks like. Sentinly is only sure when your docs, your OpenAPI file or a comment says outright that this very route is for anyone, or its whole path is a plain one like `/health` or `/login` and nobody's data came back. Weaker signs, like a page anyone can open that calls it, or a comment inside the function, leave it unsure.
 
 If your app has several kinds of user and keeps them in SQLite, Sentinly needs Node 22.13 or newer to make one of each. On an older Node it stops and says so. If it can't make one of the kinds your code names for another reason, it says that at the end and in the report.
 
@@ -105,6 +107,7 @@ The [GitHub Action](action/README.md) runs `sentinly check` on each pull request
   - other accounts' values swapped into query strings and bodies;
   - file links opened by others;
   - answers that leak, like private fields, chatty errors, CORS or counts.
+- **Fewer false alarms.** What a request made is its caller's own, so the token or receipt in the answer to a new order isn't a leak. A key every account gets, or somebody else's inside your own record, still is. Data anyone can already see isn't another account's: only the fields that aren't public are named. An action that had nothing to change on a new record is listed as not checked, with what would show its effect.
 - **A lock file in your repo.** One entry per line, sorted, so a changed permission is one changed line in a diff.
 - **A report you can read.** One HTML page: a who-can-do-what grid, findings in plain sentences with a suggested fix in your framework's terms, and what it couldn't check.
 
