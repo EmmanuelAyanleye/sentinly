@@ -1,5 +1,6 @@
 // One finding per action and cause, however many tries showed it.
 import { NO_EFFECT, type LockEntry } from "../lock/entries.js";
+import { oneFix } from "../firebase/instead.js";
 import { hint } from "./hints.js";
 
 /** What's wrong, without which spelling, record or field showed it. */
@@ -29,7 +30,8 @@ export function groupFindings(entries: LockEntry[]): LockEntry[][] {
 export function together(list: LockEntry[]): LockEntry {
   const all = (key: "stuck" | "exposed") => [...new Set(list.flatMap((e) => e[key] ?? []))].sort();
   const [stuck, exposed] = [all("stuck"), all("exposed")];
-  return { ...list[0]!, ...(stuck.length ? { stuck } : {}), ...(exposed.length ? { exposed } : {}) };
+  const rule = list[0]!.rule && { ...list[0]!.rule, fix: oneFix(list[0]!.rule.allow, list.flatMap((e) => e.rule?.fix ?? [])) };
+  return { ...list[0]!, ...(rule ? { rule } : {}), ...(stuck.length ? { stuck } : {}), ...(exposed.length ? { exposed } : {}) };
 }
 
 /** Writes nobody could judge, since a fresh record had nothing for them to change: one entry per action. */

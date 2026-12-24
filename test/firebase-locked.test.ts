@@ -8,6 +8,7 @@ import { formatAuto, runAuto } from "../src/commands/auto.js";
 import { loadConfig } from "../src/config/load.js";
 import { readProject } from "../src/firebase/check.js";
 import { isSecretName, withoutSecrets } from "../src/firebase/hidden.js";
+import { oneFix } from "../src/firebase/instead.js";
 import { groupFindings, together } from "../src/report/findings.js";
 import { ruleSentence } from "../src/report/hints.js";
 import { partsAbout } from "../src/firebase/guess.js";
@@ -340,5 +341,120 @@ describe("a comment about reading and about changing", () => {
     "Users can manage their own posts",
   ])("%s: isn't settled as public", async (comment) => {
     expect((await decided(comment)).public).toBe(false);
+  });
+});
+
+describe("a comment with a not in it", () => {
+  const notes = (comment: string, name = "notes", read = "request.auth != null") => `// ${comment}\nmatch /${name}/{a} {\nallow read: if ${read};\nallow create: if request.resource.data.userId == request.auth.uid;\n}`;
+  const settled = async (body: string, action = "GET /notes") => {
+    const asked: string[] = [];
+    const { found, config } = await run(body, {}, async (q) => (asked.push(q), ""));
+    const a = config.assumptions!;
+    const s = a.shared?.[action];
+    return { found, asked, yes: s ? s.shared : a.public[action]!.public, confidence: (s ?? a.public[action]!).confidence };
+  };
+  const NO = [
+    "Never shared with everyone",
+    "Signed-in users only. Not visible to everyone.",
+    "Not every signed-in user can read these",
+    "Not everyone signed in should see these",
+    "Any signed-in user can create notes but not read other people's",
+    "Any signed-in user can add notes but can't see other people's",
+    "Any signed-in user may submit a claim, never read somebody else's",
+    "Any signed-in user can add notes, but not read other people's",
+    "Any signed-in user can add notes but can’t see other people's",
+    "Any signed-in user can add notes but cannot view the rest",
+    "Any signed-in user can add notes. These aren't shared with everyone.",
+    "We don't let every signed-in user read these",
+    "Nobody but the owner should see these, not every signed-in user",
+    "No reason for every signed-in user to see these",
+    "Visible to everyone except new members",
+    "Should every signed-in user see these?",
+    "Stop every signed-in user from reading these",
+    "Every signed-in user should not edit or read these",
+    "Not just any signed-in user can read these",
+    "Any signed-in user can create notes and read only the ones assigned",
+    "Any signed-in user can see the shared ones, the rest stay private",
+  ];
+  it.each(NO)("%s: stays red and gets asked", async (comment) => {
+    expect(await settled(notes(comment))).toEqual({ found: ["A user can read other people's notes."], asked: [expect.stringContaining("Anyone signed in can see any note")], yes: false, confidence: "low" });
+    // A name for things put up to be seen doesn't outweigh it, nor does a rule that's open to anyone.
+    for (const read of ["request.auth != null", "true"]) expect([read, (await settled(notes(comment, "posts", read), "GET /posts")).yes]).toEqual([read, false]);
+  });
+  it.each([
+    "Any signed-in user can read notes and create new ones",
+    "Shared with all users. Only the owner can change it.",
+    "Every signed-in user can read these but not change them",
+    "Every signed-in user can read these, but can't edit or delete them",
+    "Any signed-in user can see these. Nobody can change them.",
+    "These never expire. Any signed-in user can read them.",
+    "Any signed-in user can read these, no special role needed",
+    "Any signed-in user can read these, that's not a mistake",
+  ])("%s: is still shared", async (comment) => {
+    expect(await settled(notes(comment))).toEqual({ found: [], asked: [], yes: true, confidence: "high" });
+  });
+  it.each(["Anyone can read these. No account needed.", "Anyone can read these without signing in", "Anyone can read these but not change them"])("%s: is still public", async (comment) => {
+    expect(await settled(notes(comment, "posts", "true"), "GET /posts")).toMatchObject({ found: [], yes: true });
+  });
+});
+
+describe("a fix can be pasted over the line", () => {
+  /** What the rules would let each operation do, once the fix is in place of the line. */
+  const lines = (fix: string) => fix.split("Instead of this line, write: ")[1] ?? "";
+  const STRICT = "match /counters/total { allow write: if false; }";
+  it("keeps reading and writing for the rest, and names the stricter rule", async () => {
+    for (const strict of [STRICT, `${ADM}match /counters/total { allow write: if adm(); }`]) {
+      const { found, fixes } = await run(`match /counters/{d} { allow read, write: if request.auth != null; }\n${strict}`);
+      expect(found).toHaveLength(1);
+      expect(fixes[0]).toMatch(/^Line \d+ is stricter about \/counters\/total, but /);
+      expect(lines(fixes[0]!)).toMatch(/^allow read: if request\.auth != null; allow write: if request\.auth != null && d != 'total'; Everybody this lets in can still read and change the others\. If that isn't meant either, write: allow /);
+      expect(fixes[0]!.match(/is stricter about/g)).toHaveLength(1);
+      expect(fixes[0]).not.toContain("Nobody can list");
+    }
+  });
+  it("only takes the stricter rule's part out when both are about the same path", async () => {
+    const { fixes } = await run(`match /counters/{d} { allow read, write: if request.auth != null; }\nmatch /counters/{d} { allow write: if false; }`);
+    expect(fixes[0]).toMatch(/is stricter about \/counters\/\{d\}, .*Instead of this line, write: allow read: if request\.auth != null; Everybody this lets in can still read them\. If that isn't meant either, write: allow read: if false;$/);
+  });
+  it("makes one of several fixes", () => {
+    const now = "allow read, write: if a";
+    const [read, write] = ["R. Instead of this line, write: allow read: if r; allow write: if a;", "W. Instead of this line, write: allow read: if a; allow write: if w;"];
+    expect(oneFix(now, [read, read])).toBe(read);
+    expect(oneFix(now, [read, write])).toBe("R. W. Instead of this line, write: allow read: if r; allow write: if w;");
+    const lock = "Line 2 is stricter about /b/x, but. Leave that document out of it. Instead of this line, write: allow read: if a; allow write: if a && d != 'x'; Tail.";
+    expect(oneFix(now, [read, lock])).toBe(`${lock} Everybody this lets in can still read the others. If that isn't meant either, write: allow read: if r; allow write: if a && d != 'x';`);
+    expect(oneFix(now, [read, write, lock])).toMatch(/ either, write: allow read: if r; allow write: if w;$/);
+    // Two stricter rules: the first says it for what both are about. What's taken out stays out.
+    const second = "Line 3 is stricter about /b/y. Leave that document out of it. Instead of this line, write: allow read: if a && d != 'y'; allow write: if a && d != 'y';";
+    expect(oneFix(now, [lock, second])).toMatch(/Instead of this line, write: allow read: if a && d != 'y'; allow write: if a && d != 'x'; Tail\.$/);
+    expect(oneFix(now, ["Line 2 is stricter about /b/{d}. Instead of this line, write: allow read: if a;", write])).toBe("Line 2 is stricter about /b/{d}. Instead of this line, write: allow read: if a;");
+    expect(oneFix(now, [write, "Line 2 is stricter about /b/x. Take it out."])).toBe("Line 2 is stricter about /b/x. Take it out.");
+    // One that has nothing to paste, and a condition that can't be told apart from what follows it.
+    expect(oneFix(now, ["Take it out.", write])).toBe("W. Instead of this line, write: allow read: if a; allow write: if w;");
+    expect(oneFix(now, ["Take it out.", "Line 2 is stricter about /b/x. Take it out."])).toBe("Line 2 is stricter about /b/x. Take it out.");
+    expect(oneFix("allow read, write: if a == ';'", [read, write])).toBe(read);
+    expect(oneFix("allow read, write", ["R. Instead of this line, write: allow read: if r; allow write: if true;", "W. Instead of this line, write: allow read: if true; allow write: if w;"])).toBe("R. W. Instead of this line, write: allow read: if r; allow write: if w;");
+  });
+  it("covers everything the finding says, without a stricter rule too", async () => {
+    const one = await run("match /ledgers/{t} { allow read, write: if true; }");
+    expect(one.found).toHaveLength(1);
+    expect(lines(one.fixes[0]!)).toBe("allow read: if request.auth != null; allow write: if false;");
+    const both = await run("match /ledgers/{t} { allow read, write: if request.auth != null; }");
+    expect(both.fixes[0]).toMatch(/^Nothing in a ledger says whose it is, so everybody this lets in can read and write in all of them\. [^:]*Instead of this line, write: allow read, write: if false;$/);
+  });
+  it("takes a document out of the list too when only opening it is stricter", async () => {
+    const { fixes } = await run("match /settings/{doc} { allow read: if true; allow write: if false; }\nmatch /settings/stripe { allow get: if false; }");
+    expect(lines(fixes[0]!)).toMatch(/^allow read: if doc != 'stripe'; Nobody can list/);
+  });
+  it("writes a rule without a condition out in full", async () => {
+    const { fixes } = await run("match /ledgers/{d} { allow read, write; }\nmatch /ledgers/x { allow write: if false; }");
+    expect(lines(fixes[0]!)).toMatch(/^allow read: if true; allow write: if d != 'x'; /);
+  });
+  it("leaves what isn't a hole as it was", async () => {
+    // Reading is meant, by the comment. Only writing is a hole.
+    const { fixes } = await run("// Every signed-in user can read these.\nmatch /ledgers/{t} { allow read, write: if request.auth != null; }");
+    expect(lines(fixes[0]!)).toBe("allow read: if request.auth != null; allow write: if false;");
+    const staff = await run("match /admins/{uid} { allow read, write: if request.auth != null; }\nmatch /orders/{o} { allow read: if exists(/databases/$(database)/documents/admins/$(request.auth.uid)); }");
+    expect(staff.fixes.find((f) => f.includes("nobody may put themselves there"))).toContain("Instead of this line, write: allow read: if request.auth != null; allow write: if ");
   });
 });

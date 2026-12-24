@@ -367,7 +367,7 @@ describe("the fix for each kind of hole", () => {
       "The rule looks at who the order will belong to, and not at who it belongs to now. Instead of this line, write: allow create: if request.resource.data.userId == request.auth.uid; allow update: if request.resource.data.userId == request.auth.uid && resource.data.userId == request.auth.uid;",
     );
     expect(await of("joins", `match /teams/{t} { allow read: if ${IN_TEAM}; match /members/{uid} { allow write: if request.auth.uid == uid; } }`)).toBe(
-      "Being in /teams/{t}/members is what lets somebody into a team, so nobody may put themselves there. Let whoever runs the team add people, or do it from your own server: allow create: if false;",
+      "Being in /teams/{t}/members is what lets somebody into a team, so nobody may put themselves there. Let whoever runs the team add people, or do it from your own server. Instead of this line, write: allow create: if false; allow update, delete: if request.auth.uid == uid;",
     );
     expect(await of("new_owner", "match /orders/{o} { allow update: if resource.data.userId == request.auth.uid; }")).toBe(
       "An order should stay with whoever it belongs to. Instead of this line, write: allow update: if resource.data.userId == request.auth.uid && request.resource.data.userId == resource.data.userId;",

@@ -94,6 +94,16 @@ const SHAPES = {
     match /posts/{p} { allow read: if true; allow create: if request.auth.uid == request.resource.data.uid; allow update: if request.auth.uid == resource.data.uid && request.resource.data.uid == resource.data.uid; }`,
     [],
   ],
+  "a comment that says it isn't for everyone": [
+    `// Any signed-in user can add notes but can't see other people's
+    match /notes/{a} { allow read: if request.auth != null; allow create: if request.resource.data.userId == request.auth.uid; }`,
+    ["A user can read other people's notes."],
+  ],
+  "a stricter rule for writing alone": [
+    `match /counters/{d} { allow read, write: if request.auth != null; }
+    match /counters/total { allow write: if false; }`,
+    ["A user can read, change and delete any counter and the counters/total document."],
+  ],
   // Under {document=**}, in a document of their own, and added while they have none.
   "ways to make oneself an admin": [
     `function role(path) { return get(path).data.role == 'admin'; }
