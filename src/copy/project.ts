@@ -152,7 +152,11 @@ export function withoutServer(dir: string): "firebase" | "functions" | "pages" |
   // Its functions are a kind of server, and there's no doubt what they are.
   if (uses("functions")) return "functions";
   if (files.some((f) => OTHER_SERVERS.test(basename(f)))) return undefined;
-  const deps = packageFolders(dir).flatMap((at) => Object.keys(readPackage(at)?.dependencies ?? {}));
+  // SvelteKit and Nuxt are often listed under devDependencies: the built app doesn't need them.
+  const deps = packageFolders(dir).flatMap((at) => {
+    const pkg = readPackage(at);
+    return Object.keys({ ...pkg?.dependencies, ...pkg?.devDependencies });
+  });
   if (deps.some((d) => SERVER.includes(d) || ALSO_SERVES.test(d))) return undefined;
   if (sourceFiles(dir).some((f) => /\bcreateServer\s*\(|\b(Bun|Deno)\s*\.\s*serve\s*\(/.test(readFileSync(f, "utf8")))) return undefined;
   if (uses("firestore") || uses("database") || uses("storage") || existsSync(join(dir, "firestore.rules"))) return "firebase";
