@@ -52,6 +52,8 @@ sentinly doctor    # check the config: the app answers, every test account signs
 sentinly map       # try everything, write sentinly/sentinly.lock and open the report
 ```
 
+**Not yet:** Firebase projects, where security rules decide who may do what. A website without a server of its own has nothing for Sentinly to test.
+
 ## After the first map
 
 Read the report, then commit `sentinly.yml` and `sentinly/sentinly.lock`. From then on:

@@ -2,7 +2,7 @@
 // command that starts it, the kind of database it uses, and the settings that would slow a
 // run down. Read from the project's files; nothing is run.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { basename, dirname, join, relative, sep } from "node:path";
 import { detect, sourceFiles, type Detected } from "../commands/init.js";
 import { prismaFiles, schemasIn } from "./prisma.js";
 
@@ -124,6 +124,43 @@ export function findApi(dir: string): ApiProject | undefined {
     if (!best || score > best.score) best = { at, pkg, detected, score };
   }
   return best && projectAt(dir, best.at, best.pkg, best.detected);
+}
+
+/** Frameworks that answer requests themselves, though their routes aren't written as app.get("/x"). */
+const ALSO_SERVES = /^(next|nuxt|astro|@nestjs\/core|@sveltejs\/kit|@remix-run\/.+|@react-router\/(node|serve|dev)|@solidjs\/start|@tanstack\/(react-)?start|@angular\/ssr|@hapi\/hapi|@trpc\/server|@apollo\/server|graphql-yoga|nitropack|elysia|firebase-functions)$/;
+/** What a server in another language has in its folder. */
+const OTHER_SERVERS = /^(go\.mod|pom\.xml|build\.gradle(\.kts)?|Cargo\.toml|composer\.json|Gemfile|requirements.*\.txt|pyproject\.toml|Pipfile|manage\.py|mix\.exs|deno\.jsonc?|Dockerfile|.+\.(csproj|fsproj|php|rb|go|java|kt|cs|rs|ex))$/;
+
+function filesNear(dir: string, depth = 0, out: string[] = []): string[] {
+  for (const name of readdirSync(dir)) {
+    if (name.startsWith(".") || name === "node_modules") continue;
+    const path = join(dir, name);
+    if (!statSync(path, { throwIfNoEntry: false })?.isDirectory()) out.push(path);
+    else if (depth < 3) filesNear(path, depth + 1, out);
+  }
+  return out;
+}
+
+/**
+ * A project with no server of its own, so nothing here can answer a request: one on Firebase, where
+ * the browser talks to the database and rules decide, or just pages. Undefined with any sign of a server.
+ */
+export function withoutServer(dir: string): "firebase" | "functions" | "pages" | undefined {
+  const files = filesNear(dir);
+  const firebase = existsSync(join(dir, "firebase.json")) ? readFileSync(join(dir, "firebase.json"), "utf8") : "";
+  const uses = (what: string) => new RegExp(`"${what}"\\s*:`).test(firebase);
+  // Its functions are a kind of server, and there's no doubt what they are.
+  if (uses("functions")) return "functions";
+  if (files.some((f) => OTHER_SERVERS.test(basename(f)))) return undefined;
+  // SvelteKit and Nuxt are often listed under devDependencies: the built app doesn't need them.
+  const deps = packageFolders(dir).flatMap((at) => {
+    const pkg = readPackage(at);
+    return Object.keys({ ...pkg?.dependencies, ...pkg?.devDependencies });
+  });
+  if (deps.some((d) => SERVER.includes(d) || ALSO_SERVES.test(d))) return undefined;
+  if (sourceFiles(dir).some((f) => /\bcreateServer\s*\(|\b(Bun|Deno)\s*\.\s*serve\s*\(/.test(readFileSync(f, "utf8")))) return undefined;
+  if (uses("firestore") || uses("database") || uses("storage") || existsSync(join(dir, "firestore.rules"))) return "firebase";
+  return files.some((f) => /\.html?$/i.test(f)) ? "pages" : undefined;
 }
 
 /** The project when the developer says which folder it's in. Undefined when no routes are there. */

@@ -12,7 +12,7 @@ import { DEFAULT_CONFIG, loadConfig, type LoadedConfig } from "../config/load.js
 import { routeBodies } from "../copy/bodies.js";
 import { checkStart, CopyError, makeCopy, NotStartedError, startCopy, UnguardedError, unwatchedIn } from "../copy/copy.js";
 import { configFrom, explore, ExploreError, StopError } from "../copy/explore.js";
-import { apiIn, findApi, type ApiProject } from "../copy/project.js";
+import { apiIn, findApi, withoutServer, type ApiProject } from "../copy/project.js";
 import { startFolder } from "../copy/folder.js";
 import { copyLimits } from "../copy/run.js";
 import { publicGuesser } from "../copy/public.js";
@@ -97,6 +97,12 @@ function projectOf(dir: string, given?: string): ApiProject {
     const name = { fastapi: "FastAPI", django: "Django", supabase: "Supabase" }[framework as "fastapi"];
     throw new AutoError(`This is a ${name} project, and the one-command way only knows Node.js servers so far. Sentinly has a ${name} helper that fills everything in: run sentinly init, then sentinly map.`);
   }
+  // sentinly init has nothing to work with in these either.
+  const none = framework === "unknown" ? withoutServer(dir) : undefined;
+  const elsewhere = "If its API is in another folder or project, run sentinly there.";
+  if (none === "firebase") throw new AutoError(`This is a Firebase project without a server of its own: the browser talks to the database, and its security rules decide who may do what. Sentinly tests servers, and can't test Firebase rules yet, so there's nothing here for it to run. ${elsewhere}`);
+  if (none === "functions") throw new AutoError(`This is a Firebase project: its server code is Cloud Functions, and security rules decide who may use its data. Sentinly can't test either of those yet. ${elsewhere}`);
+  if (none === "pages") throw new AutoError(`These are web pages without a server of their own. Sentinly tests what each kind of user may do in an API, so there's nothing here for it to run. ${elsewhere}`);
   throw new AutoError(`Sentinly couldn't find an API here: a Node.js server with routes like app.get("/things"). Run it in the project's folder. ${GUIDED}`);
 }
 
