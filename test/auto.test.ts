@@ -113,6 +113,9 @@ describe("when it can't do it by itself", () => {
       { "readme.md": "hi" }, { ...page, "go.mod": "module x" }, { ...rules, "api/main.go": "package main" }, { ...page, "index.php": "<?php" },
       { ...page, "package.json": '{"dependencies":{"@hapi/hapi":"21"}}' }, { ...page, "server/package.json": '{"dependencies":{"express":"5"}}' },
       { ...page, "server.js": "http.createServer(answer).listen(3000)" }, { ...rules, "package.json": '{"dependencies":{"next":"16"}}' },
+      // SvelteKit's starter, and many Nuxt apps, list the framework under devDependencies.
+      { "package.json": '{"devDependencies":{"@sveltejs/kit":"^2.0.0","vite":"7"}}', "src/app.html": "<div>%sveltekit.body%</div>", "src/routes/api/+server.ts": "export const GET = () => new Response('hi');" },
+      { ...page, "package.json": '{"devDependencies":{"nuxt":"^4.0.0"}}', "server/api/hello.ts": "export default defineEventHandler(() => 'hi');" },
     ] as Array<Record<string, string>>) expect([files, await said(files)]).toEqual([files, expect.stringContaining("couldn't find an API here")]);
   });
 
