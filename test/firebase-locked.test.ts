@@ -141,12 +141,12 @@ describe("rules on one line", () => {
 });
 
 it("knows more names for a secret", async () => {
-  for (const n of ["adminPass", "userPass", "accessCode", "inviteCode", "admin_pass", "db-pass", "access-code", "invite code", "USER_PASS", "adminpass", "userPwd", "doorPin", "pass1", "invitationCode", "invite_codes", "accesscode", "passkey", "resetCode", "verificationCode", "gateCode"]) expect([n, isSecretName(n)]).toEqual([n, true]);
-  for (const n of ["passenger", "compass", "bypass", "passed", "passport", "postCode", "zipCode", "countryCode", "code", "access", "invite", "pinned", "spin", "passes", "colorCode", "invitedBy"]) expect([n, isSecretName(n)]).toEqual([n, false]);
+  for (const n of `adminPass | userPass | accessCode | inviteCode | admin_pass | db-pass | access-code | invite code | USER_PASS | adminpass | userPwd | doorPin | pass1 | invitationCode | invite_codes | accesscode | passkey | resetCode | verificationCode | gateCode`.split(" | ")) expect([n, isSecretName(n)]).toEqual([n, true]);
+  for (const n of `passenger | compass | bypass | passed | passport | postCode | zipCode | countryCode | code | access | invite | pinned | spin | passes | colorCode | invitedBy`.split(" | ")) expect([n, isSecretName(n)]).toEqual([n, false]);
   // They're private to read too, and so are the names known before.
-  for (const f of ["adminPass", "accessCode", "apiKey", "Email"]) expect([f, (await run("match /posts/{d} { allow read: if true; }", { "a.js": `addDoc(collection(db, "posts"), { ${f}: "x" })` })).found]).toEqual([f, ["Anyone, even signed out, can read any post."]]);
+  for (const f of `adminPass accessCode apiKey Email`.split(" ")) expect([f, (await run("match /posts/{d} { allow read: if true; }", { "a.js": `addDoc(collection(db, "posts"), { ${f}: "x" })` })).found]).toEqual([f, ["Anyone, even signed out, can read any post."]]);
   const made = ["AdminP-1", "UserP-22", "Access-333", "Invite-4444"];
-  const names = ["adminPass", "userPass", "accessCode", "inviteCode"];
+  const names = `adminPass userPass accessCode inviteCode`.split(" ");
   for (const place of ["code", "rules"]) {
     const { dir } = place === "code"
       ? await run("match /doors/{d} { allow read, write: if true; }", { "a.js": `addDoc(collection(db, "doors"), { ${names.map((n, i) => `${n}: "${made[i]}"`).join(", ")} })` })
