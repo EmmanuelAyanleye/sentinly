@@ -91,6 +91,31 @@ describe("when it can't do it by itself", () => {
     expect(await said({ "requirements.txt": "fastapi\n", "main.py": "app = FastAPI()" })).toContain("Sentinly has a FastAPI helper");
   });
 
+  it("doesn't send a project without a server of its own to sentinly init", async () => {
+    const page = { "index.html": "<h1>Hi</h1>" };
+    const rules = { ...page, "firebase.json": '{ "firestore": { "rules": "firestore.rules" }, "hosting": {} }', "firestore.rules": "" };
+    for (const [files, about] of [
+      [rules, "can't test Firebase rules yet"],
+      [{ ...page, "firebase.json": '{ "database": { "rules": "database.rules.json" } }' }, "can't test Firebase rules yet"],
+      // A script to build the site with isn't a server.
+      [{ ...rules, "scripts/build.py": "print(1)" }, "can't test Firebase rules yet"],
+      [{ ...rules, "firebase.json": '{ "functions": { "source": "functions" }, "firestore": {} }', "functions/package.json": '{"dependencies":{"firebase-functions":"6"}}' }, "Cloud Functions"],
+      [page, "web pages without a server"],
+      [{ ...page, "firebase.json": '{ "hosting": { "public": "." } }' }, "web pages without a server"],
+      [{ ...page, "package.json": '{"dependencies":{"react":"19"},"devDependencies":{"vite":"7"}}', "src/main.jsx": "fetch('/api')" }, "web pages without a server"],
+    ] as Array<[Record<string, string>, string]>) {
+      const message = await said(files);
+      expect(message).toContain(about);
+      expect(message).not.toContain("sentinly init");
+    }
+    // Any sign of a server, and init may well help.
+    for (const files of [
+      { "readme.md": "hi" }, { ...page, "go.mod": "module x" }, { ...rules, "api/main.go": "package main" }, { ...page, "index.php": "<?php" },
+      { ...page, "package.json": '{"dependencies":{"@hapi/hapi":"21"}}' }, { ...page, "server/package.json": '{"dependencies":{"express":"5"}}' },
+      { ...page, "server.js": "http.createServer(answer).listen(3000)" }, { ...rules, "package.json": '{"dependencies":{"next":"16"}}' },
+    ] as Array<Record<string, string>>) expect([files, await said(files)]).toEqual([files, expect.stringContaining("couldn't find an API here")]);
+  });
+
   it("passes on what the app said, in words, when it won't start", async () => {
     const dir = smallApp(`${TASKS("", "")}\nconsole.error("PAYMENT_KEY is missing"); process.exit(1);`);
     const err = (await runAuto({ cwd: dir, env: {} }).catch((e: unknown) => e)) as Error;
