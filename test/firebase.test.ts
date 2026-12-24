@@ -402,11 +402,11 @@ describe("finding the project", () => {
 });
 
 describe("Firebase's emulator", () => {
-  it("says what to install, all at once, and what it is for", () => {
+  it("says what to install, all at once, and what it is for", async () => {
     const empty = tempDir();
-    const message = (() => {
+    const message = await (async () => {
       try {
-        real.findTools(empty, { PATH: empty });
+        await real.findTools(empty, { PATH: empty });
       } catch (err) {
         return (err as Error).message;
       }

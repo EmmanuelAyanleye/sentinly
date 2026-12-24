@@ -2,6 +2,7 @@
 import { HIDDEN } from "./hidden.js";
 import { sayPath, type Allow, type Op } from "./rules.js";
 import { waysOf } from "./solve.js";
+import type { Locked } from "./stricter.js";
 import { aboutCaller, envOf, singular, type Collection, type Kind, type Model, type OwnerField, type Part } from "./model.js";
 
 export type Hole = { op: Op } | { op: Op; owner: string } | { op: Op; raise: string; doc: string; field?: string } | { op: Op; take: string } | { op: Op; join: string } | { op: Op; move: string };
@@ -79,8 +80,24 @@ function plainly(field: string, doc: string, raise: string, kinds: Kind[]): stri
   return plain === undefined || field.includes(".") ? unsaid(field) : `request.resource.data.get('${field}', ${plain}) == ${plain}`;
 }
 
-export function fixFor(hole: Hole, allow: Allow, c: Collection, model: Model, staff: string[]): string {
-  const fix = fixOf(hole, allow, c, model, staff);
+/** "line 8 is stricter about /settings/stripe" */
+export const sayStricter = ({ by }: Locked): string => `line ${by.line} is stricter about ${sayPath(by.path)}`;
+
+/** What to do about a rule that opens what another one closes. */
+function unlocking({ by, ids, name }: Locked, allow: Allow, rest: () => string): string {
+  const said = sayStricter({ by, ids });
+  const why = `${said.replace(/^l/, "L")}, but Firestore lets people in when any rule does, so this one opens it all the same.`;
+  if (ids.length && name) {
+    const kept = both(conditionOf(allow), ids.length === 1 ? `${name} != '${ids[0]}'` : `!(${name} in [${ids.map((id) => `'${id}'`).join(", ")}])`);
+    return `${why} Leave ${ids.length === 1 ? "that document" : "those documents"} out of it. Instead of this line, write: allow ${saidOps(allow.ops)}: if ${kept};${allow.ops.includes("list") ? " Nobody can list the whole collection by this rule then, as a list would have them in it." : ""}`;
+  }
+  if (sayPath(by.path) === sayPath(allow.path)) return `${why} Take this one out if the stricter one is what you meant.`;
+  return `${why} ${rest()}`;
+}
+
+export function fixFor(hole: Hole, allow: Allow, c: Collection, model: Model, staff: string[], locked?: Locked): string {
+  const plain = () => fixOf(hole, allow, c, model, staff);
+  const fix = locked ? unlocking(locked, allow, plain) : plain();
   return fix.includes(HIDDEN) ? `${fix} Your own value goes where this says ${HIDDEN}.` : fix;
 }
 

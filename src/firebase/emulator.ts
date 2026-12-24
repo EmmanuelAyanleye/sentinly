@@ -49,8 +49,52 @@ function firebaseIn(dir: string, path: string): string | undefined {
 }
 
 const quoted = (s: string) => `"${s}"`;
-const runTool = (command: string, args: string[], env: NodeJS.ProcessEnv, cwd?: string) =>
-  WINDOWS ? spawnSync([quoted(command), ...args].join(" "), { encoding: "utf8", shell: true, env, cwd, timeout: 60_000 }) : spawnSync(command, args, { encoding: "utf8", env, cwd, timeout: 60_000 });
+
+/**
+ * What a program says, like its version. Never with spawnSync: nothing of Sentinly's runs while that
+ * waits, so Ctrl+C would leave the folder. Like the emulator, it has something beside it that stops it
+ * and removes the folder when Sentinly is gone, however it went. $0 is the folder, or nothing.
+ */
+const ASIDE = `exec 3<&0
+(cat <&3; [ -n "$0" ] && rm -rf "$0"; kill -KILL 0) >/dev/null 2>&1 &
+"$@" 3<&- </dev/null`;
+
+async function runTool(command: string, args: string[], env: NodeJS.ProcessEnv, dir?: string): Promise<{ status: number | null; stdout: string; stderr: string }> {
+  const child: ChildProcess = WINDOWS
+    ? spawn([quoted(command), ...args].join(" "), { cwd: dir, env, shell: true, stdio: ["ignore", "pipe", "pipe"] })
+    : spawn("/bin/sh", ["-c", ASIDE, dir ?? "", command, ...args], { cwd: dir, env, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  const out = { status: null as number | null, stdout: "", stderr: "" };
+  const kill = () => {
+    if (child.pid === undefined) return;
+    try {
+      if (WINDOWS) spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+      else process.kill(-child.pid, "SIGKILL");
+    } catch {
+      // already gone
+    }
+  };
+  const remove = () => {
+    if (dir) rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  };
+  let over = false;
+  const settled = stopWithUs(() => {
+    if (!over) kill();
+    remove();
+  });
+  child.stdin?.on("error", () => {});
+  child.stdout?.on("data", (d: Buffer) => (out.stdout += d.toString()));
+  child.stderr?.on("data", (d: Buffer) => (out.stderr += d.toString()));
+  const timer = setTimeout(kill, 60_000);
+  out.status = await new Promise<number | null>((ok) => child.on("error", () => ok(null)).on("close", ok));
+  over = true;
+  clearTimeout(timer);
+  // Only now: what waits beside it goes too, once nothing of it is left to hear.
+  child.stdin?.end();
+  if (!WINDOWS) kill();
+  remove();
+  settled();
+  return out;
+}
 
 /**
  * What the Firebase CLI gets to see: none of the developer's keys or tokens, and an empty settings folder
@@ -66,27 +110,23 @@ function cliEnv(env: NodeJS.ProcessEnv, dir: string, javaFolder?: string): NodeJ
   return { ...kept, XDG_CONFIG_HOME: settings, TMPDIR: temp, TEMP: temp, TMP: temp, CI: "1", NO_UPDATE_NOTIFIER: "1" };
 }
 
-function versionOf(firebase: string, env: NodeJS.ProcessEnv): string {
+async function versionOf(firebase: string, env: NodeJS.ProcessEnv): Promise<string> {
   const dir = mkdtempSync(join(tmpdir(), "sentinly-firebase-"));
-  try {
-    return /\d+\.\d+\.\d+/.exec(runTool(firebase, ["--version"], cliEnv(env, dir), dir).stdout ?? "")?.[0] ?? "";
-  } finally {
-    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
-  }
+  return /\d+\.\d+\.\d+/.exec((await runTool(firebase, ["--version"], cliEnv(env, dir), dir)).stdout)?.[0] ?? "";
 }
 
 /** Both programs the emulator needs, or what to install, in one message. */
-export function findTools(dir: string, env: NodeJS.ProcessEnv = process.env): Tools {
+export async function findTools(dir: string, env: NodeJS.ProcessEnv = process.env): Promise<Tools> {
   const path = env.PATH ?? env.Path ?? "";
   const firebase = firebaseIn(dir, path);
-  const version = firebase ? versionOf(firebase, env) : "";
+  const version = firebase ? await versionOf(firebase, env) : "";
   // Newer versions of the CLI want a newer Java.
   const least = !version || Number(version.split(".")[0]) >= 15 ? 21 : 11;
   let java: number | undefined;
   let javaFolder: string | undefined;
   for (const folder of [undefined, ...(env.JAVA_HOME ? [join(env.JAVA_HOME, "bin")] : []), ...(WINDOWS ? [] : JAVA_PLACES)]) {
     if (folder && !existsSync(join(folder, WINDOWS ? "java.exe" : "java"))) continue;
-    const found = javaVersion(runTool(folder ? join(folder, "java") : "java", ["-version"], env));
+    const found = javaVersion(await runTool(folder ? join(folder, "java") : "java", ["-version"], env));
     if (found === undefined || found <= (java ?? 0)) continue;
     [java, javaFolder] = [found, folder];
     if (found >= least) break;
@@ -273,9 +313,10 @@ export async function startEmulator(rules: string, tools: Tools, log: (line: str
 }
 
 async function startOnce(rules: string, tools: Tools, log: (line: string) => void, env: NodeJS.ProcessEnv): Promise<Emulator> {
-  const dir = mkdtempSync(join(tmpdir(), "sentinly-firebase-"));
   const project = `demo-sentinly-${randomBytes(4).toString("hex")}`;
   const [port, websocketPort, hub, logging] = [await freePort(), await freePort(), await freePort(), await freePort()];
+  // Nothing to wait for between making the folder and stopWithUs: a Ctrl+C in between would leave it.
+  const dir = mkdtempSync(join(tmpdir(), "sentinly-firebase-"));
   const on = (p: number) => ({ host: "127.0.0.1", port: p });
   writeFileSync(join(dir, "firestore.rules"), rules);
   writeFileSync(join(dir, "firebase.json"), JSON.stringify({ firestore: { rules: "firestore.rules" }, emulators: { singleProjectMode: true, firestore: { ...on(port), websocketPort }, hub: on(hub), logging: on(logging), ui: { enabled: false } } }));

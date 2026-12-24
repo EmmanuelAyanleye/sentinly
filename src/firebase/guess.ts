@@ -6,12 +6,14 @@ import { readFileSync } from "node:fs";
 import { relative, sep } from "node:path";
 import { ABOUT_WRONGS, CLOSED_WORD, commentSign, decide, filesIn, OWN_WORD, SENT_WORD, wordsAbout, type PublicGuess, type Sign } from "../copy/public.js";
 import type { RuleRef } from "../run/results.js";
-import type { Tries } from "./run.js";
+import { ruleKey, type Tries } from "./run.js";
 import type { Decision } from "../config/assumptions.js";
 import type { Model } from "./model.js";
 
 /** Fields that hold something about a person, or a secret. */
 const PRIVATE_FIELD = /(e-?mail|phone|mobile|address|street|post_?code|zip_?code|birth|dob|age$|gender|ssn|passport|national_?id|salary|income|iban|bank|card|cvv|account_?number|passw|secret|token|api_?key|private|diagnos|medical|health|^ip$|ip_?address|latitude|longitude|geo_?point|location|fcm|stripe)/i;
+/** adminPass, access_code. */
+const PRIVATE_CODE = /(^|_)pass$|[a-z]Pass$|([aA]ccess|[iI]nvite)_?[cC]ode/;
 /** What people put up for others to see. */
 const SEEN_WORD = /^(posts?|articles?|blogs?|blog_?posts?|stories|comments?|replies|reviews?|ratings?|likes|reactions?|products?|items|listings?|categories|tags|topics|threads|questions|answers|recipes|events|announcements?|news|faqs?|pages|projects|portfolio|testimonials|services|menus?|jobs|courses|lessons|leaderboards?|scores)$/i;
 /** Belonging to nobody, these are what visitors leave. */
@@ -37,7 +39,7 @@ export function partsAbout(comment: string, reading: boolean): string {
     .trim();
 }
 
-export function firestoreGuesser(dir: string, { about, wild }: Pick<Tries, "about" | "wild">): FirestoreGuesser {
+export function firestoreGuesser(dir: string, { about, wild, locked }: Pick<Tries, "about" | "wild" | "locked">): FirestoreGuesser {
   const docs = filesIn(dir, /\.(md|mdx|markdown)$/i, 80)
     .map((p) => ({ name: relative(dir, p).split(sep).join("/"), text: readFileSync(p, "utf8") }))
     .filter((f) => !ABOUT_WRONGS.test(f.name) && !/change-?log|history/i.test(f.name));
@@ -55,7 +57,7 @@ export function firestoreGuesser(dir: string, { about, wild }: Pick<Tries, "abou
     if (["PUT", "PATCH", "DELETE"].includes(method)) sign("private", "says", `it ${method === "DELETE" ? "deletes" : "changes"} a record that's already there`);
     const condition = rule?.allow.replace(/^allow[^:;]*:?\s*(if\s+)?/, "").replace(/;$/, "").trim() ?? "";
     if (/request\.time\s*</.test(condition)) sign("private", "says", "the rule is open until a date, which is how Firebase's test mode starts");
-    if (!names.length || path.startsWith("/{collection}") || (rule && wild.includes(rule.line))) sign("private", "says", "the rule is for every collection at once, not about this one");
+    if (!names.length || path.startsWith("/{collection}") || (rule && wild.includes(ruleKey(rule)))) sign("private", "says", "the rule is for every collection at once, not about this one");
 
     const parts = (collection?.comments.get(reading ? "get" : "create") ?? []).map((c) => partsAbout(c, reading)).filter(Boolean);
     if (parts.some((c) => THEIRS.test(c))) sign("private", "doubts", "a comment in your rules is about what's their own, and this lets them reach other people's too");
@@ -67,7 +69,7 @@ export function firestoreGuesser(dir: string, { about, wild }: Pick<Tries, "abou
     }
 
     const saidOpen = signs.some((x) => x.side === "public");
-    const privates = (collection?.fields ?? []).filter((f) => PRIVATE_FIELD.test(f));
+    const privates = (collection?.fields ?? []).filter((f) => PRIVATE_FIELD.test(f) || PRIVATE_CODE.test(f));
     if (reading && privates.length) sign("private", "says", `its records have ${privates.slice(0, 2).join(" and ")} in them`);
     const closed = names.find((n) => CLOSED_WORD.test(n));
     if (closed) sign("private", "says", `it's about "${closed}"`);
@@ -91,7 +93,10 @@ export function firestoreGuesser(dir: string, { about, wild }: Pick<Tries, "abou
     }
     const said = inDocs(method, name);
     if (said) signs.push(said);
-    return decide(signs);
+    const guess = decide(signs);
+    // Somebody wrote a stricter rule for this too. Whatever else says it's meant to be open, only a person can tell.
+    const lock = locked.get(action);
+    return lock ? { public: false, confidence: guess.public ? "low" : guess.confidence, reason: `${lock}, though ${rule ? `line ${rule.line}` : "another rule"} is open to ${signedIn ? "everyone signed in" : "anyone"}` } : guess;
   };
 }
 

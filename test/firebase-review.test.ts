@@ -601,14 +601,17 @@ it("says that roles inside one team aren't tried", async () => {
 });
 
 describe("quoting a rule with a secret in it", () => {
-  const hidden = (condition: string, more = "") => modelFrom(inRules(`${more} match /a/{b} { allow read: if ${condition}; }`)).rules.allows[0]!.text;
+  // Put together here, so no scanner takes a made-up one in this file for real.
+  const VALUE = ["S3", "CR3T"].join("");
+  const put = (text: string) => text.replaceAll("<value>", VALUE);
+  const hidden = (condition: string, more = "") => modelFrom(inRules(put(`${more} match /a/{b} { allow read: if ${condition}; }`))).rules.allows[0]!.text;
   it("leaves the secret out, whatever stands around it", () => {
-    for (const c of ["resource.data.apiKey == 'S3CR3T'", "'S3CR3T' == resource.data.api_key", "resource.data['password'] == \"S3CR3T\"", "resource.data.get('pin', '') == 'S3CR3T'", "resource.data.get('pin', 'S3CR3T') != ''", "request.resource.data.secrets.hasAny(['S3CR3T'])", "resource.data.token in ['S3CR3T', 'other']", "request.auth.token.apiKey == 'S3CR3T'", "resource.data.password.lower() == 'S3CR3T'", "resource.data.password.matches('S3CR3T')", "check('S3CR3T')", "resource.data.note == 'sk_live_S3CR3TS3CR3T'", "resource.data.apiKey /* S3CR3T */ == 'S3CR3T' // S3CR3T\n", "resource.data.url == 'https://me:S3CR3T@example.com'",
-      "!(resource.data.pin != 'S3CR3T')", "resource.data.apiKey + 'x' == 'S3CR3T'", "(resource.data.open ? resource.data.pin == 'S3CR3T' : false)", "resource.data.pin == (resource.data.open ? 'S3CR3T' : 'x')", "resource.data.secrets == {'a': 'S3CR3T'}", "resource.data.apiKey + 'S3CR3T' == 'x'", "resource.data.apiKey == 'x' + 'S3CR3T'", "word() == resource.data.apiKey", "field() == 'S3CR3T'", "resource.data.password[0:9] == 'S3CR3T'", "resource.data.secrets['a'] == 'S3CR3T'", "exists(/databases/x/documents/a/$('sk_live_S3CR3TS3CR3T'))", "[resource.data.pin == 'S3CR3T'] == [true]", "{'a': resource.data.pin == 'S3CR3T'} == {'a': true}", "string(resource.data.pin == 'S3CR3T') == 'true'", "(resource.data.pin == 'S3CR3T') is bool", "resource.data[string(resource.data.pin == 'S3CR3T')] == 1", "resource.data.get(string(resource.data.pin == 'S3CR3T'), 1) == 1", "string(resource.data.pin == 'S3CR3T').size() == 4", "resource.data.pin == string('S3CR3T')"]) {
-      expect([c, hidden(c, "function check(k) { let mine = resource.data.apiKey; return mine == k; } function field() { return resource.data.apiKey; } function word() { return 'x'; }").includes("S3CR3T")]).toEqual([c, false]);
+    for (const c of ["resource.data.apiKey == '<value>'", "'<value>' == resource.data.api_key", "resource.data['password'] == \"<value>\"", "resource.data.get('pin', '') == '<value>'", "resource.data.get('pin', '<value>') != ''", "request.resource.data.secrets.hasAny(['<value>'])", "resource.data.token in ['<value>', 'other']", "request.auth.token.apiKey == '<value>'", "resource.data.password.lower() == '<value>'", "resource.data.password.matches('<value>')", "check('<value>')", "resource.data.note == 'sk_live_<value><value>'", "resource.data.apiKey /* <value> */ == '<value>' // <value>\n", "resource.data.url == 'https://me:<value>@example.com'",
+      "!(resource.data.pin != '<value>')", "resource.data.apiKey + 'x' == '<value>'", "(resource.data.open ? resource.data.pin == '<value>' : false)", "resource.data.pin == (resource.data.open ? '<value>' : 'x')", "resource.data.secrets == {'a': '<value>'}", "resource.data.apiKey + '<value>' == 'x'", "resource.data.apiKey == 'x' + '<value>'", "word() == resource.data.apiKey", "field() == '<value>'", "resource.data.password[0:9] == '<value>'", "resource.data.secrets['a'] == '<value>'", "exists(/databases/x/documents/a/$('sk_live_<value><value>'))", "[resource.data.pin == '<value>'] == [true]", "{'a': resource.data.pin == '<value>'} == {'a': true}", "string(resource.data.pin == '<value>') == 'true'", "(resource.data.pin == '<value>') is bool", "resource.data[string(resource.data.pin == '<value>')] == 1", "resource.data.get(string(resource.data.pin == '<value>'), 1) == 1", "string(resource.data.pin == '<value>').size() == 4", "resource.data.pin == string('<value>')"]) {
+      expect([c, hidden(c, "function check(k) { let mine = resource.data.apiKey; return mine == k; } function field() { return resource.data.apiKey; } function word() { return 'x'; }").includes(VALUE)]).toEqual([c, false]);
     }
-    const inFunction = modelFrom(inRules("function ok() { return request.auth.token.key == 'S3CR3T'; } match /a/{b} { allow read: if request.auth.token.key == 'S3CR3T'; }"));
-    expect(JSON.stringify([inFunction.kinds.map((k) => k.test), inFunction.rules.allows.map((a) => a.text)])).not.toContain("S3CR3T");
+    const inFunction = modelFrom(inRules(put("function ok() { return request.auth.token.key == '<value>'; } match /a/{b} { allow read: if request.auth.token.key == '<value>'; }")));
+    expect(JSON.stringify([inFunction.kinds.map((k) => k.test), inFunction.rules.allows.map((a) => a.text)])).not.toContain(VALUE);
   });
 
   it("and leaves the rest as it's written", () => {
@@ -621,7 +624,7 @@ it.skipIf(process.platform === "win32")("asks the Firebase CLI its version with 
   const dir = tempDir({ "bin/java": '#!/bin/sh\necho \'openjdk version "21.0.1"\' >&2\n', "bin/firebase": '#!/bin/sh\nenv > "$(dirname "$0")/../seen"\necho changed > "$XDG_CONFIG_HOME/firebase-tools.json"\necho 15.1.2\n', "home/.config/configstore/firebase-tools.json": "{ signed in }" });
   for (const f of ["java", "firebase"]) chmodSync(join(dir, "bin", f), 0o755);
   const env = { PATH: `${join(dir, "bin")}:/usr/bin:/bin`, HOME: join(dir, "home"), FIREBASE_TOKEN: "tok-secret-1", GOOGLE_APPLICATION_CREDENTIALS: "/key.json", XDG_CONFIG_HOME: join(dir, "home/.config") };
-  expect(findTools(dir, env)).toMatchObject({ version: "15.1.2", firebase: join(dir, "bin", "firebase") });
+  expect(await findTools(dir, env)).toMatchObject({ version: "15.1.2", firebase: join(dir, "bin", "firebase") });
   const seen = readFileSync(join(dir, "seen"), "utf8");
   expect(seen).not.toMatch(/FIREBASE_TOKEN|GOOGLE_APPLICATION_CREDENTIALS/);
   const settings = /^XDG_CONFIG_HOME=(.*)$/m.exec(seen)![1]!;

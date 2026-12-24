@@ -487,6 +487,14 @@ export function covers(path: Segment[], doc: string[]): Map<string, string> | un
   return walk(0, 0, new Map());
 }
 
+/** Is every document the first path is for also one the second is for, and not the other way round? */
+export function narrower(a: Segment[], b: Segment[]): boolean {
+  // Names no real document has, so only a name in the other path can stand for them.
+  const inside = (x: Segment[], y: Segment[]) =>
+    (y.some((s) => "rest" in s && s.rest) || !x.some((s) => "rest" in s && s.rest)) && covers(y, x.map((s, i) => ("lit" in s ? s.lit : `\u0003${i}`))) !== undefined;
+  return inside(a, b) && !inside(b, a);
+}
+
 export function functionNamed(scope: Scope | undefined, name: string): { fn: RulesFunction; scope: Scope } | undefined {
   for (let s = scope; s; s = s.parent) {
     const fn = s.functions.get(name);

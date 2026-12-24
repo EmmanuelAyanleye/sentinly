@@ -78,6 +78,16 @@ const SHAPES = {
     match /settings/global { allow read: if request.auth.token.admin == true; allow write: if request.auth != null; }`,
     ["A user can read other people's projects.", "A user can change other people's listings when status is active.", "A user can change and delete the settings/global document."],
   ],
+  // Firestore goes by whichever rule lets somebody in, so the stricter ones here do nothing.
+  "locked documents beside a looser rule": [
+    `function adm() { return request.auth.token.admin == true; }
+    match /settings/{doc} { allow read: if true; allow write: if adm(); }
+    match /settings/stripe { allow read: if adm(); }
+    match /config/{doc} { allow read: if request.auth != null; }
+    match /config/billing { allow read, write: if false; }`,
+    ["Anyone, even signed out, can read any setting and the settings/stripe document.", "A user can read any config and the config/billing document."],
+  ],
+  "two rules on one line": ["match /drafts/{d} { allow read: if true; allow write: if request.auth != null; }", ["Anyone, even signed out, can read any draft.", "A user can change and delete any draft."]],
   // Under {document=**}, in a document of their own, and added while they have none.
   "ways to make oneself an admin": [
     `function role(path) { return get(path).data.role == 'admin'; }
@@ -142,6 +152,21 @@ const jobs = [
     if (process.platform === "win32") return;
     const r = await run(demo("firebase", "stopped"), ["--yes", "--no-open", "--verbose"], { until: /Starting Firebase's/ });
     check("Ctrl+C stops it", r.code !== 0, r.out);
+  },
+  async () => {
+    if (process.platform === "win32") return;
+    // Before the emulator: while the real CLI is asked for its version.
+    for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"]) {
+      const own = join(work, `early-temp-${signal}`);
+      mkdirSync(own);
+      const child = spawn(process.execPath, [cli, "--yes", "--no-open"], { cwd: demo("firebase", `early-${signal}`), env: { ...process.env, TMPDIR: own }, stdio: "ignore" });
+      const over = new Promise((ok) => child.on("close", ok));
+      for (let i = 0; i < 400 && !readdirSync(own).some((n) => n.startsWith("sentinly-firebase-")); i++) await new Promise((ok) => setTimeout(ok, 25));
+      const made = readdirSync(own).length;
+      child.kill(signal);
+      await over;
+      check(`${signal} in the first seconds leaves no folder`, made > 0 && readdirSync(own).length === 0, readdirSync(own).join());
+    }
   },
   async () => {
     if (process.platform === "win32") return;

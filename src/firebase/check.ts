@@ -59,15 +59,15 @@ export async function runFirebase(loaded: LoadedConfig, options: { scope?: Scope
   const log = options.log ?? (() => {});
   const file = config.firebase!.rules;
   const { rules, model } = readProject(dir, file);
-  const tools = findTools(dir);
+  const tools = await findTools(dir);
   const startedAt = new Date().toISOString();
   log("Starting Firebase's Firestore emulator on this computer, with a copy of your rules");
   const emulator = await startEmulator(rules.text, tools, log);
   try {
     const warnings = await emulator.useRules(rules.text);
     const run = new RulesRun({ rulesText: rules.text, file, model, roles: config.roles, staff: config.can_access_others ?? [], emulator, scope: options.scope ?? {}, log, keepAnswers: Boolean(options.keepAnswers) });
-    const { tries, people, partly, about, wild } = await run.run();
-    loaded.firestore = { about, wild };
+    const { tries, people, partly, about, wild, locked } = await run.run();
+    loaded.firestore = { about, wild, locked };
     const actions = model.collections.flatMap((c) => actionsOf(c).map((a) => a.action));
     return {
       version: 1,

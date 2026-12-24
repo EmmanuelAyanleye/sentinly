@@ -243,7 +243,7 @@ async function checkFirebase(loaded: LoadedConfig, env: NodeJS.ProcessEnv, check
   }
   let tools: Tools;
   try {
-    tools = findTools(loaded.dir, env);
+    tools = await findTools(loaded.dir, env);
     checks.push({ name: "Java and the Firebase CLI are installed", ok: true, detail: `Firebase CLI ${tools.version || "found"}` });
   } catch (err) {
     return failed("Java and the Firebase CLI are installed", err);

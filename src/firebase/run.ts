@@ -8,10 +8,11 @@ import type { RuleRef, Try } from "../run/results.js";
 import { SHARED_WORD } from "../lock/entries.js";
 import { actionInScope, type Scope } from "../lock/scope.js";
 import type { Emulator, Answer, Filter, Write } from "./emulator.js";
-import { fixFor, sayRule, type Hole } from "./fixes.js";
+import { fixFor, sayRule, sayStricter, type Hole } from "./fixes.js";
 import { withoutSecrets } from "./hidden.js";
 import { aboutCaller, envOf, fieldsIn, fillIn, rulesFor, singular, type Collection, type Fact, type Kind, type Model, type Part } from "./model.js";
 import { neverTrue, type Allow, type Op } from "./rules.js";
+import { stricterThan, type Locked } from "./stricter.js";
 import { copyData, holds, isData, other, refOf, sameValue, solve, Time, valueAt, waysOf, type Data, type Leaf, type Me, type Ref, type State, type V, type Wishes } from "./solve.js";
 
 export interface Person {
@@ -24,11 +25,16 @@ export interface Tries {
   tries: Try[];
   people: Person[];
   partly: Array<{ action: string; reason: string }>;
-  /** Lines of rules that let somebody into any collection at all. */
-  wild: number[];
+  /** Rules that let somebody into any collection at all, by ruleKey. */
+  wild: string[];
+  /** What a stricter rule is about too, by action: "line 8 is stricter about /settings/stripe". */
+  locked: Map<string, string>;
   /** Which fields each collection's records have, and whether they belong to anybody, by its shown path. */
   about: Map<string, { fields: string[]; owned: boolean; checksWhatsSent: boolean; /** Nobody but staff got to write, or to read. */ staffWrites: boolean; staffReads: boolean; comments: Map<Op, string[]> }>;
 }
+
+/** One rule, where two may be on the same line. */
+export const ruleKey = (r: Pick<RuleRef, "line" | "match" | "allow">): string => `${r.line} ${r.match} ${r.allow}`;
 
 const slug = (label: string) => label.replace(/[^a-z0-9]+/gi, "-");
 const setIn = (d: Data, path: string[], v: V) => {
@@ -119,6 +125,7 @@ export class RulesRun {
   private readonly db: Record<string, Data | null> = {};
   private readonly records = new Map<string, Found>();
   private readonly factPlaces = new Set<string>();
+  private readonly locked = new Map<string, string>();
   /** The documents that say who everybody is, as they were made. */
   private readonly made: Record<string, Data> = {};
 
@@ -319,7 +326,7 @@ export class RulesRun {
 
   // ---------- which rule it was ----------
 
-  private async rule(op: Op, path: string, state: State, again: () => Promise<unknown>, c: Collection, hole: Hole): Promise<{ ref: RuleRef; allow: Allow } | undefined> {
+  private async rule(op: Op, path: string, state: State, again: () => Promise<unknown>, c: Collection, hole: Hole): Promise<{ ref: RuleRef; allow: Allow; locked?: Locked } | undefined> {
     const all = rulesFor(this.go.model.rules, op, segments(path)).filter(({ allow }) => !neverTrue(allow));
     const judged = all.map(({ allow, vars }) => ({ allow, yes: holds(allow.condition, envOf(allow), { ...state, vars }) }));
     let found = judged.length === 1 ? judged[0]!.allow : judged.every((j) => j.yes !== undefined) ? judged.find((j) => j.yes)?.allow : undefined;
@@ -330,7 +337,10 @@ export class RulesRun {
       const seen = await this.go.emulator.madeTrue();
       found = all.map((x) => x.allow).find((a) => a.condition && seen.some((s) => s.at >= a.condition!.at - 3 && s.at <= a.condition!.at + 1 && s.end >= a.condition!.end - 1)) ?? all.find(({ allow }) => !allow.condition || allow.condition.k === "lit")?.allow;
     }
-    return found && { ref: { file: this.go.file, line: found.line, match: sayRule(found), allow: found.text, fix: fixFor(hole, found, c, this.go.model, this.go.staff) }, allow: found };
+    if (!found) return undefined;
+    // Raising oneself, or taking a record over, is another thing to put right.
+    const locked = Object.keys(hole).length > 1 ? undefined : stricterThan(this.go.model.rules, found, op, segments(path), (allow, vars, doc) => holds(allow.condition, envOf(allow), { ...state, vars, path: doc.join("/"), old: doc.join("/") === path ? state.old : (this.db[doc.join("/")] ?? null) }));
+    return { ref: { file: this.go.file, line: found.line, match: sayRule(found), allow: found.text, fix: fixFor(hole, found, c, this.go.model, this.go.staff, locked) }, allow: found, ...(locked ? { locked } : {}) };
   }
 
   // ---------- trying ----------
@@ -473,6 +483,7 @@ export class RulesRun {
     const found = await this.rule(op, path, state, again, c, hole);
     if (!found) return;
     t.rule = found.ref;
+    if (found.locked) this.locked.set(t.action, sayStricter(found.locked));
     const [base] = this.people;
     if (!base || !t.unowned || t.role === ANONYMOUS || t.role === base.role || base.role !== this.go.roles[0]) return;
     const vars = rulesFor(this.go.model.rules, op, segments(path)).find((r) => r.allow === found.allow)?.vars ?? {};
@@ -875,7 +886,7 @@ export class RulesRun {
     const ranks = new Map([ANONYMOUS, ...this.go.roles].map((r, i) => [r, i]));
     const split = (a: string) => ({ method: a.slice(0, a.indexOf(" ")), path: a.slice(a.indexOf(" ") + 1) });
     this.tries.sort((a, b) => compareActions(split(a.action), split(b.action)) || ranks.get(a.role)! - ranks.get(b.role)! || (a.target < b.target ? -1 : a.target > b.target ? 1 : 0));
-    return { tries: this.tries, people: this.people, partly: this.partly(), wild: [...new Set(this.tries.filter((t) => t.rule && t.action.includes("/{collection}")).map((t) => t.rule!.line))], about: this.about() };
+    return { tries: this.tries, people: this.people, partly: this.partly(), wild: [...new Set(this.tries.filter((t) => t.rule && t.action.includes("/{collection}")).map((t) => ruleKey(t.rule!)))], locked: this.locked, about: this.about() };
   }
 
   /** Could this rule ever be about this path? isContent(col) can't, when the collection isn't on its list. */

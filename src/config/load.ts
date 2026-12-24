@@ -30,7 +30,7 @@ export interface LoadedConfig {
   blocked?: string[];
   unwatched?: string[];
   /** What a run of Firestore rules saw of each collection: what guesses about it are made from. */
-  firestore?: Pick<import("../firebase/run.js").Tries, "about" | "wild">;
+  firestore?: Pick<import("../firebase/run.js").Tries, "about" | "wild" | "locked">;
   /** app.url as the file has it, when --url (SENTINLY_URL) or a throwaway copy replaced it for this run. */
   urlInFile?: string;
 }

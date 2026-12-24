@@ -78,6 +78,13 @@ const ruleNoun = (action: string): string => {
   return single(names.at(-1) ?? "record").replace(/^(user|person|people|member|account)$/, "$1 record");
 };
 
+/** "any setting and the settings/stripe document" */
+const unownedThings = (nouns: string[]): string => {
+  const one = nouns.filter((n) => n.endsWith(" document"));
+  const kinds = nouns.filter((n) => !one.includes(n));
+  return [...(kinds.length ? [`any ${kinds.join(" or ")}`] : []), ...(one.length ? [`the ${one.join(" or ")}`] : [])].join(" and ");
+};
+
 /**
  * What one security rule lets people do, from every entry that shows it. A single entry names whose
  * record it was; several say it once for all of them.
@@ -110,7 +117,7 @@ export function ruleSentence(list: LockEntry[]): string {
   const owned = !e.unowned;
   if (many || wild) {
     const [adds, rest] = [verbs.includes("add"), verbs.filter((v) => v !== "add")];
-    const things = wild ? "anything, in any collection" : nouns.length > 3 ? `anything in ${nouns.slice(0, 3).map(plural).join(", ")} and ${nouns.length - 3} more collections` : mixed ? `anything in ${listed(nouns.map(plural))}` : owned ? `other people's ${listed(nouns.map(plural))}` : `${nouns.every((n) => n.endsWith(" document")) ? "the" : "any"} ${nouns.join(" or ")}`;
+    const things = wild ? "anything, in any collection" : nouns.length > 3 ? `anything in ${nouns.slice(0, 3).map(plural).join(", ")} and ${nouns.length - 3} more collections` : mixed ? `anything in ${listed(nouns.map(plural))}` : owned ? `other people's ${listed(nouns.map(plural))}` : unownedThings(nouns);
     if (!adds || wild || !owned || mixed || nouns.length > 3) return `${who} ${can} ${listed(verbs)} ${things}${when}.`;
     const own = `add ${listed(nouns.map(plural))} in other people's names`;
     return `${who} ${can} ${rest.length ? `${listed(rest)} ${things}, and ${own}` : own}${when}.`;

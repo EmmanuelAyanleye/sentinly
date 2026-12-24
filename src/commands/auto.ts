@@ -21,6 +21,7 @@ import { writeSettings } from "../copy/settings.js";
 import { readProject } from "../firebase/check.js";
 import { findTools, EmulatorError } from "../firebase/emulator.js";
 import { firestoreGuesser, namedAccounts } from "../firebase/guess.js";
+import { ruleKey } from "../firebase/run.js";
 import { findFirebase, NoRulesError, type FirebaseProject } from "../firebase/project.js";
 import { buildEntries, type LockEntry } from "../lock/entries.js";
 import { lockPath } from "../lock/file.js";
@@ -202,7 +203,11 @@ function settlePublic(options: { first: boolean; ask?: AutoOptions["ask"]; log: 
       };
       const users = openToUsers(entries, config).filter((action) => !isSettled(config, action, "shared"));
       const decisions = [...open.map((a) => about(a, false)), ...users.map((a) => about(a, true))];
-      return settle(options, loaded, entries, decisions, (d) => `${d.about.startsWith("GET ")} ${rule(d.about)?.line ?? d.about}`);
+      const key = (action: string) => {
+        const r = rule(action);
+        return r ? ruleKey(r) : action;
+      };
+      return settle(options, loaded, entries, decisions, (d) => `${d.about.startsWith("GET ")} ${key(d.about)}`);
     }
     if (!open.length && !options.first) return;
     const guess = publicGuesser(dir, config.start?.folder ?? ".", new URL(config.app.url).pathname.replace(/\/+$/, ""));
@@ -216,7 +221,7 @@ function settlePublic(options: { first: boolean; ask?: AutoOptions["ask"]; log: 
 }
 
 /** What to do with the guesses: use them, ask about them, or only show them. Ones with the same cause are asked about once. */
-async function settle(options: { first: boolean; ask?: AutoOptions["ask"]; log: (l: string) => void }, { config, path }: LoadedConfig, entries: LockEntry[], decisions: Decision[], causeOf: (d: Decision) => string): Promise<void> {
+async function settle(options: { first: boolean; ask?: AutoOptions["ask"]; log: (l: string) => void }, { config, path, firestore }: LoadedConfig, entries: LockEntry[], decisions: Decision[], causeOf: (d: Decision) => string): Promise<void> {
     if (!options.first) {
       for (const d of decisions) {
         noteDecision(config, d.decided ? { ...d, decided: false, confidence: "low", reason: `it wasn't in your sentinly.yml, so it isn't counted as ${d.shared ? "for everyone signed in" : "public"}, though ${d.reason}` } : d);
@@ -232,8 +237,12 @@ async function settle(options: { first: boolean; ask?: AutoOptions["ask"]; log: 
     const things = [...new Map(toAsk.map((d) => [causeOf(d), toAsk.filter((x) => causeOf(x) === causeOf(d))])).values()];
     if (things.length) options.log(`Sentinly isn't sure about ${things.length === 1 ? "one thing" : `${things.length} things`}. Press Enter if you aren't either:`);
     for (const same of things) {
-      const d = same.at(-1)!;
-      const question = d.shared ? `Anyone signed in can ${sayRoute(d.about)}, not only its owner. On purpose?` : d.about.includes(" ") ? `Anyone can ${sayRoute(d.about)}, without signing in. On purpose?` : `Is ${article(d.about)} ${d.about} staff, who may see and change everyone's things?`;
+      // One document with a stricter rule of its own says best what the question is.
+      const d = same.find((x) => firestore?.locked.get(x.about)?.endsWith(` ${x.about.split(" ")[1]}`)) ?? same.at(-1)!;
+      const lock = firestore?.locked.get(d.about);
+      const though = lock ? `, though ${lock.replace(` about ${d.about.split(" ")[1]}`, " about it")}` : "";
+      const route = () => sayRoute(d.about, Boolean(firestore));
+      const question = d.shared ? `Anyone signed in can ${route()}, not only its owner${though}. On purpose?` : d.about.includes(" ") ? `Anyone can ${route()}, without signing in${though}. On purpose?` : `Is ${article(d.about)} ${d.about} staff, who may see and change everyone's things?`;
       const answer = await options.ask!(`  ${question} (y/n) `);
       if (/^[yn]/i.test(answer)) for (const one of same) Object.assign(one, { decided: /^y/i.test(answer), confidence: "high", reason: YOU_SAID, by: "you" });
     }
@@ -241,8 +250,11 @@ async function settle(options: { first: boolean; ask?: AutoOptions["ask"]; log: 
 }
 
 /** "GET /jobs/{jobId}" → "see any job (GET /jobs/{jobId})". */
-function sayRoute(route: string): string {
+function sayRoute(route: string, firestore: boolean): string {
   const [method, path] = route.split(" ") as [string, string];
+  const all = path.split("/").filter(Boolean);
+  // One document by its own id, like settings/global.
+  if (firestore && method === "GET" && all.length % 2 === 0 && !path.endsWith("}")) return `see the ${all.slice(-2).join("/")} document (${route})`;
   const parts = path.split("/").filter((p) => p && !p.startsWith("{"));
   const name = (parts.at(-1) ?? "page").replace(/[-_]/g, " ");
   const one = name.replace(/ies$/, "y").replace(/s$/, "");
@@ -288,7 +300,7 @@ const RULES_HEADER = `# Written by Sentinly, which worked all of this out from y
 async function startFirebase(dir: string, project: FirebaseProject, options: AutoOptions, log: (l: string) => void, detail: (l: string) => void): Promise<AutoOutcome> {
   const { model } = readProject(dir, project.rules);
   // Before anything is written: what's missing on this computer is the first thing to say.
-  findTools(dir, options.env ?? process.env);
+  await findTools(dir, options.env ?? process.env);
   const roles = model.kinds.map((k) => k.name);
   log(`Found your Firestore rules in ${project.rules}: ${many(new Set(model.collections.filter((c) => !c.probe).map((c) => c.names.join("/"))).size, "collection")}, and ${many(roles.length, "kind")} of user (${roles.join(", ")})`);
   log("Testing them in Firebase's local emulator, on an empty database. Your real Firebase project and its data aren't used");

@@ -382,7 +382,7 @@ function collectionKeys(rules: Rules, code: CodeCollection[], facts: Fact[]): Ma
     // A document by its own id: match /settings/global.
     const ids = path.slice(0, at).flatMap((s, i) => (i % 2 ? ["lit" in s ? s.lit : undefined] : []));
     if (at >= path.length) {
-      if (path.length % 2 === 0 && !(neverTrue(a) && ids.some(Boolean))) for (const w of ways) add(w.names, w.probe && !neverTrue(a), ids);
+      if (path.length % 2 === 0) for (const w of ways) add(w.names, w.probe && !neverTrue(a), ids);
       continue;
     }
     if (neverTrue(a)) continue;

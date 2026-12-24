@@ -5,12 +5,12 @@ import type { Allow, Expr, Rules } from "./rules.js";
 import { callsOwn, isData, type Data, type Env, type V } from "./solve.js";
 
 export const HIDDEN = "[hidden]";
-/** Fields that hold a secret, by their name. */
-const SECRET_NAME = /(passw(or)?d|passphrase|pass_?code|secret|token|credential|bearer|mnemonic|seed_?phrase|(api|access|private|secret|auth|signing|encryption|webhook|licen[sc]e|service|admin|master|app)_?key|session_?(id|key)|card_?number|cvv|cvc|iban|ssn|otp$|^otp|recovery_?codes?)|^(pass|pwd|pin|pin_?(code|number)|key|keys|jwt)$/i;
+/** Fields that hold a secret, by their name with "_" between its words. */
+const SECRET_NAME = /(passw(or)?d|passphrase|pass_?(code|key)|secret|token|credential|bearer|mnemonic|seed_?phrase|(api|access|private|secret|auth|signing|encryption|webhook|licen[sc]e|service|admin|master|app)_?key|session_?(id|key)|card_?number|cvv|cvc|iban|ssn|otp$|^otp|(recovery|access|invit(e|ation)|reset|verif(y|ication)|confirm(ation)?|activation|unlock|login|sign_?in|security|auth|backup|door|gate)_?codes?)|(?<!by|com|tres|sur|over|under|encom)pass_?\d*$|(^|_)(pwd|pin|pin_?(code|number)|jwt)_?\d*$|^keys?$/i;
 /** Keys that say what they are, wherever they stand. */
 const SECRET_VALUE = /\b(sk|pk|rk)_(live|test)_\w{8,}|\bwhsec_\w{8,}|\bgh[pousr]_\w{16,}|\bgithub_pat_\w{16,}|\bxox[abprs]-[\w-]{10,}|\bAIza[\w-]{20,}|\bAKIA[A-Z0-9]{12,}|\bSG\.[\w-]{12,}|\bsk-[\w-]{16,}|\beyJ[\w-]{8,}\.[\w-]{8,}|-----BEGIN [A-Z ]*PRIVATE KEY|:\/\/[^\s/:@]+:[^\s/:@]+@/;
 
-export const isSecretName = (name: string): boolean => SECRET_NAME.test(name.replace(/([a-z\d])([A-Z])/g, "$1_$2"));
+export const isSecretName = (name: string): boolean => SECRET_NAME.test(name.replace(/([a-z\d])([A-Z])/g, "$1_$2").replace(/[-.\s]+/g, "_"));
 export const looksSecret = (value: string): boolean => SECRET_VALUE.test(value);
 
 const MOST = 40;
