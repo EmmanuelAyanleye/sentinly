@@ -5,6 +5,7 @@
 import { readFileSync } from "node:fs";
 import { relative, sep } from "node:path";
 import { ABOUT_WRONGS, CLOSED_WORD, commentSign, decide, filesIn, OWN_WORD, SENT_WORD, wordsAbout, type PublicGuess, type Sign } from "../copy/public.js";
+import { describesSecret } from "./hidden.js";
 import type { RuleRef } from "../run/results.js";
 import { ruleKey, type Tries } from "./run.js";
 import type { Decision } from "../config/assumptions.js";
@@ -19,11 +20,21 @@ const SEEN_WORD = /^(posts?|articles?|blogs?|blog_?posts?|stories|comments?|repl
 /** Belonging to nobody, these are what visitors leave. */
 const SENDS = /^(messages?|contacts?|contact_?(form|messages|requests)|feedback|inquiries|enquiries|newsletter|subscri(bers|ptions)|leads|wait_?list)$/i;
 const READ = /\b(read|see|view|look|browse|list|visible|shown?)\b/i;
-const WRITE = /\b(write|send|add|create|post|submit|leave|place|contact|sign ?up|register|join|change|edit|update|delete|remove)\b/i;
+const WRITE = /\b(write|send|add|create|post|submit|leave|place|contact|sign ?up|register|join|change|edit|update|delete|remove|publish|upload|vote|reply|comment on|can (?:only |also )?(?:comment|like))\b/i;
+/** Changing it, where another part of the comment is about reading. */
+const MANAGE = /\bmanage\b/i;
 const SIGNED_IN = /\b(any|every)(one|body)?( who['’]?s| who is| that['’]?s)? (signed|logged)[- ]?in\b|\b(all|any|every) (signed[- ]in |logged[- ]in |authenticated |registered )(users?|members?|people|accounts?)\b|\b(shared|visible|open) (with|to|for|between) (all |every )?(users|members|everyone|everybody)\b/i;
 
 /** Only what's theirs: "their own notes", "the notes they wrote", "notes that belong to them", "shared with them". */
 const THEIRS = /\b(their|his|her|its|your|my|one['’]s) own\b|\bown (ones?|records?|data|documents?|docs?)\b|\b(they|he|she|you|who|that user)(['’]ve| have| has)? (\w+ly )?(wrote|written|made|created|added|owns?|owned|posted|sent|saved|uploaded|submitted|placed|started|received)\b|\bbelong(s|ing)? to (them|him|her|you|the (user|caller|owner|author))\b|\b(to|by|for|with|about) (them|him|her|you)(sel(f|ves))?\b|\b(theirs|hers|yours|mine)\b/i;
+
+const SUBJECT = String.raw`(?:(?:only|the|an?|each|every|any|all|just|other|most) )*(?:(?:signed|logged)[- ]in |authenticated |registered )?(?:users?|members?|people|customers?|visitors?|owners?|authors?|writers?|editors?|creators?|sellers?|admins?|staff|moderators?|everyone|everybody|anyone|anybody|nobody|no one|they|you)`;
+const DOES = String.raw`(?:can(?:not|['’]t)?|may|might|must|should|could|will|are|is|have|has|need|needs)`;
+const CHANGES = String.raw`(?:write|send|add|create|submit|leave|change|edit|update|delete|remove|manage|publish|upload|comment|like|vote|reply)s?`;
+/** Where a comment goes on about somebody else, or something else: "…, users can edit their own". */
+const NEXT = new RegExp(String.raw`(?:\s*,\s*(?:(?:and|but|while|though|whereas|then) )?|\s+[-–—]+\s+|\s+(?:and|but|while|though|whereas) )(?=${SUBJECT} (?:only |also |then )?(?:${DOES}|${CHANGES})\b|[\w-]+ (?:can|may|must|should) \b|(?:only )?${CHANGES} (?:only )?(?:their|your|his|her|its|my|the)\b)|,\s*(?:and|but)\s+`, "i");
+/** Something to do before the rest goes: "users must register first". That's about reading and writing. */
+const FIRST = /\b(must|needs?|have to|has to|requires?|required|should|only (after|once|when|if)|unless|before|first)\b/i;
 
 export interface FirestoreGuesser {
   (action: string, rule: RuleRef | undefined, signedIn: boolean): PublicGuess;
@@ -32,9 +43,10 @@ export interface FirestoreGuesser {
 /** The parts of a comment about reading, or about sending. One that says neither is about both. */
 export function partsAbout(comment: string, reading: boolean): string {
   const [mine, others] = reading ? [READ, WRITE] : [WRITE, READ];
-  return comment
-    .split(/(?<=[.;!])\s+|,\s*(?:and|but)\s+/)
-    .filter((part) => mine.test(part) || !others.test(part))
+  const parts = comment.split(/(?<=[.;!])\s+/).flatMap((part) => part.split(NEXT));
+  return parts
+    .filter((part) => !(reading && MANAGE.test(part) && !READ.test(part) && parts.some((x) => READ.test(x))))
+    .filter((part) => mine.test(part) || !others.test(part) || (FIRST.test(part) && /\b(sign|log|register|join|account|member)/i.test(part)))
     .join(" ")
     .trim();
 }
@@ -69,7 +81,7 @@ export function firestoreGuesser(dir: string, { about, wild, locked }: Pick<Trie
     }
 
     const saidOpen = signs.some((x) => x.side === "public");
-    const privates = (collection?.fields ?? []).filter((f) => PRIVATE_FIELD.test(f) || PRIVATE_CODE.test(f));
+    const privates = (collection?.fields ?? []).filter((f) => (PRIVATE_FIELD.test(f) || PRIVATE_CODE.test(f)) && !describesSecret(f));
     if (reading && privates.length) sign("private", "says", `its records have ${privates.slice(0, 2).join(" and ")} in them`);
     const closed = names.find((n) => CLOSED_WORD.test(n));
     if (closed) sign("private", "says", `it's about "${closed}"`);

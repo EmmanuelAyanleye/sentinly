@@ -1,5 +1,5 @@
 // What to write in the rules instead, in the rules' own language and with the project's own names.
-import { HIDDEN } from "./hidden.js";
+import { withoutSecrets } from "./hidden.js";
 import { sayPath, type Allow, type Op } from "./rules.js";
 import { waysOf } from "./solve.js";
 import type { Locked } from "./stricter.js";
@@ -97,8 +97,9 @@ function unlocking({ by, ids, name }: Locked, allow: Allow, rest: () => string):
 
 export function fixFor(hole: Hole, allow: Allow, c: Collection, model: Model, staff: string[], locked?: Locked): string {
   const plain = () => fixOf(hole, allow, c, model, staff);
-  const fix = locked ? unlocking(locked, allow, plain) : plain();
-  return fix.includes(HIDDEN) ? `${fix} Your own value goes where this says ${HIDDEN}.` : fix;
+  const fix = withoutSecrets(locked ? unlocking(locked, allow, plain) : plain(), model.rules.secrets);
+  const hidden = /\[hidden(-\d+)?\]/.exec(fix)?.[0];
+  return hidden ? `${fix} Your own value goes where this says ${hidden}.` : fix;
 }
 
 function fixOf(hole: Hole, allow: Allow, c: Collection, model: Model, staff: string[]): string {

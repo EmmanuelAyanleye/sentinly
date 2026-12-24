@@ -1,7 +1,7 @@
 // What there is to try: the kinds of user the rules tell apart, the collections they're about, and
 // what makes a record somebody's own. All of it from the rules and the app's code.
 import { looksOwned, PEOPLE, valuesOf, type CodeCollection } from "./code.js";
-import { hideSecrets, isSecretName } from "./hidden.js";
+import { hideSecrets, isSecretId, isSecretName, withoutSecrets } from "./hidden.js";
 import { alwaysTrue, covers, neverTrue, type Allow, type Op, type Rules, type Segment } from "./rules.js";
 import { read, refOf, textFor, waysOf, type Env, type Leaf, type Me, type Ref, type State, type V } from "./solve.js";
 
@@ -229,13 +229,16 @@ const place = (f: Fact): string => (f.in === "doc" ? `${f.doc}|${f.path.join("."
 
 /** Names that don't say what the people in a list are. */
 const PLAIN_NAME = /^(uids?|ids?|e?mails?|users?|user_?ids?|members?|accounts?|people|list|all|data|values|entries|allowed|access|config(uration)?|settings?|private|roles?|permissions?|meta|system|app)$/i;
+/** The names in a path, without an id that's a key. */
+const namesIn = (doc: string): string[] => doc.split("/").filter((p, i, all) => !(i % 2 && isSecretId(all[i - 1], p)));
+
 function nameFor(facts: Fact[], names: string[]): string {
   const named = facts.find((f) => typeof f.value === "string" && !aboutCaller(f.value) && (f.in === "token" || f.in === "doc") && roleName(f.value) && f.value.length <= 24 && !isSecretName(last(f.path)));
   if (named) return roleName(String(named.value))!;
   // In a list or a map for everybody: what that's called, or the document it's in.
   const roll = facts.find((f) => f.in === "doc" && !aboutCaller(f.doc));
   if (roll && "doc" in roll && "path" in roll) {
-    const said = [last(roll.path), ...roll.doc.split("/").reverse()].find((n) => n && !PLAIN_NAME.test(n) && roleName(singular(n)));
+    const said = [last(roll.path), ...namesIn(roll.doc).reverse()].find((n) => n && !PLAIN_NAME.test(n) && roleName(singular(n)));
     if (said) return roleName(singular(said))!;
     return [...names].reverse().map(roleName).find(Boolean) ?? "admin";
   }
@@ -243,7 +246,7 @@ function nameFor(facts: Fact[], names: string[]): string {
   if (flag && "path" in flag && roleName(last(flag.path)) && !(flag.in === "doc" && ORDINARY.test(last(flag.path)))) return roleName(last(flag.path))!;
   const listed = facts.find((f) => f.in === "exists") ?? (flag?.in === "doc" ? flag : undefined);
   if (listed && "doc" in listed) {
-    const parts = listed.doc.split("/");
+    const parts = namesIn(listed.doc);
     // admins/{uid}, or users/{uid}/roles/admin.
     return roleName(singular(aboutCaller(parts.at(-1)!) || PLAIN_NAME.test(parts.at(-1)!) ? parts.at(-2)! : parts.at(-1)!)) ?? "admin";
   }
@@ -535,7 +538,8 @@ function shownPath(rules: Rules, { names, ids: written, probe }: Place): { shown
   const shownNames = names.map((n) => (probe && n === OTHER ? "{collection}" : n));
   const id = (i: number) => (written[i] ? written[i] : `{${probe && i === names.length - 1 ? "id" : ids[i]}}`);
   const list = `/${shownNames.map((n, i) => (i ? `${id(i - 1)}/${n}` : n)).join("/")}`;
-  return { shown: `${list}/${id(names.length - 1)}`, shownList: list };
+  const safe = (path: string) => withoutSecrets(path, rules.secrets);
+  return { shown: safe(`${list}/${id(names.length - 1)}`), shownList: safe(list) };
 }
 
 /** Every document some rule looks at beside the record itself. */
@@ -643,7 +647,7 @@ export function modelOf(read: Rules, code: CodeCollection[], files: Map<string, 
   const groups = [...new Map(parts.map((p) => [partKey(p), p])).values()];
   collections.sort((a, b) => Number(Boolean(a.probe)) - Number(Boolean(b.probe)) || a.names.length - b.names.length || (a.key < b.key ? -1 : 1));
   const docs = lookedUp(rules);
-  return { rules, doors: doorsOf(docs), innerRoles: innerRolesOf(rules), shared: new Set([...docs].filter((d) => isDoc(d) && !ownDoc(d))), facts: special, groups, kinds: all.slice(0, MOST_KINDS + 1), moreKinds: all.slice(MOST_KINDS + 1).map((k) => k.name), common, selfServed: selfServed.flatMap((v) => roleName(v) ?? []), collections };
+  return { rules, doors: doorsOf(docs), innerRoles: innerRolesOf(rules).map((p) => withoutSecrets(p, rules.secrets)), shared: new Set([...docs].filter((d) => isDoc(d) && !ownDoc(d))), facts: special, groups, kinds: all.slice(0, MOST_KINDS + 1), moreKinds: all.slice(MOST_KINDS + 1).map((k) => k.name), common, selfServed: selfServed.flatMap((v) => roleName(v) ?? []), collections };
 }
 
 export { alwaysTrue };

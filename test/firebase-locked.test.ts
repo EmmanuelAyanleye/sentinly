@@ -4,11 +4,14 @@ import { chmodSync, mkdirSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { beforeAll, describe, expect, it, vi } from "vitest";
-import { runAuto } from "../src/commands/auto.js";
+import { formatAuto, runAuto } from "../src/commands/auto.js";
 import { loadConfig } from "../src/config/load.js";
-import { isSecretName } from "../src/firebase/hidden.js";
+import { readProject } from "../src/firebase/check.js";
+import { isSecretName, withoutSecrets } from "../src/firebase/hidden.js";
 import { groupFindings, together } from "../src/report/findings.js";
 import { ruleSentence } from "../src/report/hints.js";
+import { partsAbout } from "../src/firebase/guess.js";
+import { forgetSecrets, redact } from "../src/secrets.js";
 import { FakeEmulator, inRules } from "./fake-emulator.js";
 import { tempDir } from "./helpers.js";
 
@@ -172,6 +175,23 @@ describe.skipIf(process.platform === "win32")("stopping while the Firebase CLI s
     cli = join(tempDir(), "cli.cjs");
     await build({ entryPoints: ["src/cli.ts"], outfile: cli, bundle: true, platform: "node", format: "cjs", define: { __SENTINLY_VERSION__: '"0"' }, logLevel: "error" });
   });
+  it.each([["the CLI's", 1, "SIGTERM"], ["the CLI's", 1, "SIGINT"], ["the emulator's", 2, "SIGTERM"], ["the emulator's", 2, "SIGHUP"]] as const)("%s folder goes even when it was only just made (%i, %s)", async (_, nth, signal) => {
+    const dir = tempDir({
+      "bin/java": '#!/bin/sh\necho \'openjdk version "21.0.1"\' >&2\n',
+      "bin/firebase": '#!/bin/sh\n[ "$1" = --version ] && echo 15.1.2 || sleep 30\n',
+      "firestore.rules": inRules("match /a/{b} { allow read: if true; }"),
+      // The signal comes right as the folder is there.
+      "first.cjs": `const fs = require("node:fs"), make = fs.mkdtempSync; let n = 0;
+fs.mkdtempSync = (p, ...o) => { const made = make(p, ...o); if (p.includes("sentinly-firebase-") && ++n === ${nth}) { fs.writeFileSync(${"process.env.SEEN"}, made); process.kill(process.pid, "${signal}"); } return made; };`,
+    });
+    for (const f of ["java", "firebase"]) chmodSync(join(dir, "bin", f), 0o755);
+    const temp = join(dir, "temp");
+    mkdirSync(temp);
+    const child = spawn(process.execPath, ["--require", join(dir, "first.cjs"), cli, "--yes", "--no-open"], { cwd: dir, env: { ...process.env, PATH: `${join(dir, "bin")}:/usr/bin:/bin`, TMPDIR: temp, SEEN: join(dir, "seen") }, stdio: "ignore" });
+    await new Promise((ok) => child.on("close", ok));
+    expect(readFileSync(join(dir, "seen"), "utf8")).toContain("sentinly-firebase-");
+    await vi.waitFor(() => expect(readdirSync(temp).filter((n) => n.startsWith("sentinly-firebase-"))).toEqual([]), { timeout: 5_000 });
+  });
   it.each(["SIGINT", "SIGTERM", "SIGHUP", "SIGKILL"] as const)("%s leaves no folder and no program", async (signal) => {
     const dir = tempDir({ "bin/java": '#!/bin/sh\necho \'openjdk version "21.0.1"\' >&2\n', "bin/firebase": `#!/bin/sh\necho $$ > "${"$"}(dirname "$0")/../asked"\nsleep 30\necho 15.1.2\n`, "firestore.rules": inRules("match /a/{b} { allow read: if true; }") });
     for (const f of ["java", "firebase"]) chmodSync(join(dir, "bin", f), 0o755);
@@ -191,4 +211,134 @@ describe.skipIf(process.platform === "win32")("stopping while the Firebase CLI s
     await vi.waitFor(() => expect(folders()).toEqual([]), { timeout: 5_000 });
     await vi.waitFor(() => expect(() => process.kill(Number(has()), 0)).toThrow(), { timeout: 5_000 });
   }, 40_000);
+});
+
+/** Everything a run wrote or printed. */
+const saidBy = ({ dir, o }: { dir: string; o: Parameters<typeof formatAuto>[0] }) =>
+  ["sentinly.yml", "sentinly/sentinly.lock", "sentinly/report.html", ...readdirSync(join(dir, "sentinly/runs")).map((n) => join("sentinly/runs", n))].map((f) => readFileSync(join(dir, f), "utf8")).join("\n") + redact(formatAuto(o));
+
+describe("everyday words beside a secret's name", () => {
+  it("what kind of token it is, isn't the token", () => {
+    for (const n of "tokenType | token_count | passwordStatus | apiKeyVersion | tokenExpiresAt | hasPassword | is_token_valid | secretKind | keyType | passwordUpdatedAt".split(" | ")) expect([n, isSecretName(n)]).toEqual([n, false]);
+    for (const n of "tokenHash | tokenValue | passwordHint | resetToken | accessTokens | typeToken".split(" | ")) expect([n, isSecretName(n)]).toEqual([n, true]);
+  });
+
+  it("aren't hidden from the output, and a word that is a password still is where it stands", async () => {
+    forgetSecrets();
+    const one = await run("match /a/{b} { allow read: if resource.data.tokenType == 'user'; }");
+    expect(redact("1 kind of user (user)")).toBe("1 kind of user (user)");
+    expect(one.rules[0]?.allow ?? one.entries.find((e) => e.rule)!.rule!.allow).toContain("tokenType == 'user'");
+    // The field holds a real secret, and the value is a word every message has in it.
+    for (const word of ["user", "record", "Admin", "team_lead", "READ"]) {
+      const made = await run(`match /a/{b} { allow read, create: if request.auth != null; allow update: if request.resource.data.password == '${word}'; }`);
+      expect(redact(`any ${word} here`)).toBe(`any ${word} here`);
+      expect(saidBy(made)).not.toContain(`password == '${word}'`);
+      expect(saidBy(made)).toContain("password == '[hidden]'");
+      expect(JSON.stringify(made.o.map!.result.tries.map((t) => t.request.body))).not.toContain(`"password":"${word}"`);
+    }
+    await run("match /a/{b} { allow update: if request.resource.data.credentials.value == 'sunshine'; allow read, create: if true; }").then((r) => expect(saidBy(r)).not.toContain("sunshine"));
+    expect(withoutSecrets({ note: "any user", password: "user" }, [{ value: "user", as: "[hidden]" }])).toEqual({ note: "any user", password: "[hidden]" });
+    // What isn't a word is hidden everywhere, like before.
+    for (const s of ["sunshine7", "abcdefghijklmnop", "correct-horse-battery", "xKqPz"]) {
+      await run(`match /a/{b} { allow read: if resource.data.password == '${s}'; }`);
+      expect(redact(`it said ${s}`)).toBe("it said [hidden]");
+    }
+    forgetSecrets();
+  });
+});
+
+describe("a key in a path", () => {
+  // Put together here, so no scanner takes a made-up one in this file for real.
+  const KEY = ["sk", "live", "madeup12345678"].join("_");
+  const DOC = "/databases/$(database)/documents";
+  it.each([
+    ["looked up", `match /orders/{o} { allow read, create: if request.auth != null && exists(${DOC}/keys/${KEY}) || request.auth != null; }`],
+    ["in a function", `function open() { return request.auth != null || get(${DOC}/keys/${KEY}/uses/$(request.auth.uid)).data.on == true; } match /orders/{o} { allow read, create: if open(); }`],
+    ["that names who's staff", `match /keys/{k} { allow write: if request.auth != null; } match /orders/{o} { allow read: if request.auth.uid in get(${DOC}/keys/${KEY}).data.uids; }`],
+    ["in a match", `match /keys/${KEY} { allow read, write: if true; }`],
+    ["under a name for secrets", `match /orders/{o} { allow read, create: if request.auth != null || exists(${DOC}/apiKeys/${KEY.slice(8)}); }`],
+  ])("%s isn't shown", async (_, body) => {
+    const made = await run(body);
+    const said = saidBy(made);
+    expect(made.found.length).toBeGreaterThan(0);
+    expect(said).not.toContain(KEY.slice(8));
+    expect(said).toContain("[hidden]");
+  });
+  it("two of them in one collection stay two documents", async () => {
+    const other = KEY.replace("madeup", "second");
+    for (const [a, b] of [["true", "false"], ["false", "true"], ["true", "true"]]) {
+      const made = await run(`match /keys/${KEY} { allow read, write: if ${a}; }\nmatch /keys/${other} { allow read, write: if ${b}; }`);
+      const red = new Set(made.entries.filter((e) => e.colour === "red" && e.action.startsWith("GET /keys/[")).map((e) => e.action));
+      expect([...red].sort()).toEqual([...(a === "true" ? ["GET /keys/[hidden]"] : []), ...(b === "true" ? ["GET /keys/[hidden-2]"] : [])].sort());
+      expect(saidBy(made)).not.toContain(KEY.slice(8));
+      expect(saidBy(made)).not.toContain(other.slice(8));
+    }
+    // Settled as public under those names too.
+    const open = await run(`match /keys/${KEY} { allow get: if true; }\nmatch /keys/${other} { allow get: if true; }`);
+    expect([...open.config.public!].sort()).toEqual(["GET /keys/[hidden-2]", "GET /keys/[hidden]"]);
+    expect(open.found).toEqual([]);
+  });
+  it("not anywhere else it could turn up", async () => {
+    // By its look alone, and without quotes around what's shown for it.
+    const { rules } = await run(`match /orders/{o} { allow read, create: if request.auth != null || exists(${DOC}/things/${KEY}) || exists(${DOC}/things/${KEY.replace("madeup", "second")}); }`);
+    expect(rules[0]!.allow).toContain("/things/[hidden]) || exists(");
+    expect(rules[0]!.allow).toContain("/things/[hidden-2])");
+    // In what a stricter rule is said to be about.
+    const asked: string[] = [];
+    const locked = await run(`${ADM}match /things/{t} { allow read: if true; }\nmatch /things/${KEY} { allow read: if adm(); }`, {}, async (q) => (asked.push(q), ""));
+    expect(saidBy(locked)).not.toContain(KEY.slice(8));
+    expect(JSON.stringify([asked, locked.fixes, locked.config.assumptions])).not.toContain(KEY.slice(8));
+    // In the roles inside one record, and in the name of a kind of user.
+    const uid = "request.auth.uid";
+    const model = (body: string) => { const { rules: _, ...rest } = readProject(tempDir({ "firestore.rules": inRules(body) }), "firestore.rules").model; return JSON.stringify(rest); };
+    expect(model(`match /keys/${KEY}/teams/{t} { allow read: if resource.data.members[${uid}] == 'viewer'; allow update: if resource.data.members[${uid}] == 'owner'; }`)).toMatch(/"innerRoles":\["[^"]*\[hidden\]/);
+    expect(model(`match /orders/{o} { allow read: if ${uid} in get(${DOC}/keys/${KEY}).data.uids; }`)).not.toContain('"name":"sk_');
+  });
+  it("and an ordinary id is", async () => {
+    const { rules } = await run(`match /orders/{o} { allow read, create: if request.auth != null || exists(${DOC}/secrets/stripe); }`);
+    expect(rules[0]!.allow).toContain("/secrets/stripe)");
+  });
+});
+
+describe("a comment about reading and about changing", () => {
+  it("managing is about reading too, unless another part is", () => {
+    expect(partsAbout("Users can manage their own posts", true)).toBe("Users can manage their own posts");
+    expect(partsAbout("Anyone can read posts. Admins manage them", true)).toBe("Anyone can read posts.");
+    expect(partsAbout("Anyone can read posts. Owners can see and manage drafts", true)).toBe("Anyone can read posts. Owners can see and manage drafts");
+  });
+  it("what kind of token it is isn't private to read", async () => {
+    const write = (f: string) => ({ "a.js": `addDoc(collection(db, "posts"), { ${f}: "x" })` });
+    expect((await run("match /posts/{d} { allow read: if true; }", write("tokenType"))).found).toEqual([]);
+    expect((await run("match /posts/{d} { allow read: if true; }", write("token"))).found).toHaveLength(1);
+  });
+
+  const decided = async (comment: string) => (await run(`// ${comment}\nmatch /posts/{p} { allow read: if true; allow create: if request.resource.data.ownerId == request.auth.uid; allow update: if resource.data.ownerId == request.auth.uid && request.resource.data.ownerId == resource.data.ownerId; }`)).config.assumptions!.public["GET /posts/{p}"]!;
+  it.each([
+    "Anyone can read posts, users can edit their own posts",
+    "Anyone can read posts, and users can edit their own posts",
+    "Anyone can read posts and users can edit their own posts.",
+    "Anyone can read posts, users edit their own",
+    "Anyone can read posts, only the author may change them",
+    "Anyone can read posts, signed-in users can add their own",
+    "Anyone can read posts - authors can delete theirs",
+    "Anyone can read posts, while users can only edit their own",
+    "Anyone can read posts, edit only your own",
+    "Users can edit their own posts, anyone can read them all",
+    "Anyone can read posts, but only members can comment",
+    "Anyone can read posts, users can manage their own",
+  ])("%s: is public to read", async (comment) => {
+    expect(await decided(comment)).toMatchObject({ public: true, confidence: "high" });
+  });
+  it.each([
+    "Users can read their own posts",
+    "Anyone can add posts, users can read their own posts",
+    "Anyone can read posts, users can only see their own drafts",
+    "Anyone can read posts, but users must register first",
+    "Anyone can read posts, users must sign up before that",
+    "Anyone can read posts, only admins can see hidden ones",
+    "Users can edit and read their own posts",
+    "Users can manage their own posts",
+  ])("%s: isn't settled as public", async (comment) => {
+    expect((await decided(comment)).public).toBe(false);
+  });
 });

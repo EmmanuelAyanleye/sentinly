@@ -340,7 +340,7 @@ export class RulesRun {
     if (!found) return undefined;
     // Raising oneself, or taking a record over, is another thing to put right.
     const locked = Object.keys(hole).length > 1 ? undefined : stricterThan(this.go.model.rules, found, op, segments(path), (allow, vars, doc) => holds(allow.condition, envOf(allow), { ...state, vars, path: doc.join("/"), old: doc.join("/") === path ? state.old : (this.db[doc.join("/")] ?? null) }));
-    return { ref: { file: this.go.file, line: found.line, match: sayRule(found), allow: found.text, fix: fixFor(hole, found, c, this.go.model, this.go.staff, locked) }, allow: found, ...(locked ? { locked } : {}) };
+    return { ref: { file: this.go.file, line: found.line, match: withoutSecrets(sayRule(found), this.go.model.rules.secrets), allow: found.text, fix: fixFor(hole, found, c, this.go.model, this.go.staff, locked) }, allow: found, ...(locked ? { locked } : {}) };
   }
 
   // ---------- trying ----------
@@ -377,7 +377,7 @@ export class RulesRun {
       caller: caller?.label ?? "signed out",
       target,
       ...(owner ? { targetOwner: owner.label } : {}),
-      request: { method, path: `/${path}` },
+      request: { method, path: withoutSecrets(`/${path}`, this.go.model.rules.secrets) },
       status: answer.status,
       result: through ? "allowed" : answer.status >= 500 ? "error" : "denied",
       fields: [],
@@ -483,7 +483,7 @@ export class RulesRun {
     const found = await this.rule(op, path, state, again, c, hole);
     if (!found) return;
     t.rule = found.ref;
-    if (found.locked) this.locked.set(t.action, sayStricter(found.locked));
+    if (found.locked) this.locked.set(t.action, withoutSecrets(sayStricter(found.locked), this.go.model.rules.secrets));
     const [base] = this.people;
     if (!base || !t.unowned || t.role === ANONYMOUS || t.role === base.role || base.role !== this.go.roles[0]) return;
     const vars = rulesFor(this.go.model.rules, op, segments(path)).find((r) => r.allow === found.allow)?.vars ?? {};

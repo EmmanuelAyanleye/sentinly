@@ -88,6 +88,12 @@ const SHAPES = {
     ["Anyone, even signed out, can read any setting and the settings/stripe document.", "A user can read any config and the config/billing document."],
   ],
   "two rules on one line": ["match /drafts/{d} { allow read: if true; allow write: if request.auth != null; }", ["Anyone, even signed out, can read any draft.", "A user can change and delete any draft."]],
+  "an everyday word beside a secret's name": ["match /passes/{p} { allow create: if request.resource.data.uid == request.auth.uid; allow read: if request.auth != null && resource.data.tokenType == 'user'; }", []],
+  "a comment about reading and about changing": [
+    `// Anyone can read posts, users can edit their own posts
+    match /posts/{p} { allow read: if true; allow create: if request.auth.uid == request.resource.data.uid; allow update: if request.auth.uid == resource.data.uid && request.resource.data.uid == resource.data.uid; }`,
+    [],
+  ],
   // Under {document=**}, in a document of their own, and added while they have none.
   "ways to make oneself an admin": [
     `function role(path) { return get(path).data.role == 'admin'; }
@@ -135,7 +141,7 @@ const jobs = [
   },
   ...Object.entries(SHAPES).map(([name, [body, sentences]], i) => async () => {
     const r = await run(project(`shape-${i}`, { "firestore.rules": rules(body) }), ["--yes", "--no-open"]);
-    check(name, r.code === 0 && same(risky(r.out), sentences) && !r.out.includes("Nobody got through"), r.out);
+    check(name, r.code === 0 && same(risky(r.out), sentences) && !r.out.includes("[hidden]") && !r.out.includes("Nobody got through"), r.out);
   }),
   async () => {
     // Sentinly can read these. Firebase can't: there's no such type.

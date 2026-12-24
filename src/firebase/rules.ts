@@ -15,7 +15,7 @@ export type Expr = { at: number; end: number } & (
   | { k: "if"; c: Expr; t: Expr; e: Expr }
   | { k: "list"; items: Expr[] }
   | { k: "map"; entries: Array<{ key: Expr; value: Expr }> }
-  | { k: "path"; parts: Array<string | Expr> }
+  | { k: "path"; parts: Array<string | Expr>; /** Where in the file each part starts. */ starts: number[] }
 );
 export type BinOp = "||" | "&&" | "==" | "!=" | "<" | "<=" | ">" | ">=" | "in" | "+" | "-" | "*" | "/" | "%";
 
@@ -54,13 +54,19 @@ export interface Scope {
   parent?: Scope;
 }
 
+/** A secret in the rules, and what's shown in its place. */
+export interface Secret {
+  value: string;
+  as: string;
+}
+
 export interface Rules {
   text: string;
   allows: Allow[];
   /** A part of the file on one line, without its comments, and with other words in some places. */
   quote: (at: number, end: number, instead?: Instead[]) => string;
   /** Passwords and keys written in the rules, longest first. */
-  secrets: string[];
+  secrets: Secret[];
 }
 type Instead = { at: number; end: number; as: string };
 
@@ -435,8 +441,10 @@ class Reader {
   path(): Expr {
     const at = this.at;
     const parts: Array<string | Expr> = [];
+    const starts: number[] = [];
     while (this.text[this.at] === "/" && this.text[this.at + 1] !== "/") {
       this.at++;
+      starts.push(this.at);
       if (this.text.startsWith("$(", this.at)) {
         this.at += 2;
         parts.push(this.expr());
@@ -450,7 +458,7 @@ class Reader {
       this.at = re.lastIndex;
       parts.push(m[0]);
     }
-    return { k: "path", parts, at, end: this.at };
+    return { k: "path", parts, starts, at, end: this.at };
   }
 }
 

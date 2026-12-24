@@ -59,6 +59,14 @@ const ASIDE = `exec 3<&0
 (cat <&3; [ -n "$0" ] && rm -rf "$0"; kill -KILL 0) >/dev/null 2>&1 &
 "$@" 3<&- </dev/null`;
 
+/** A temp folder that goes when Sentinly is stopped. Listening comes first: a signal before that ends Sentinly at once, with the folder left. */
+function ownFolder(): { dir: string; settled: () => void } {
+  const made = { dir: "" };
+  const settled = stopWithUs(() => made.dir && rmSync(made.dir, { recursive: true, force: true, maxRetries: 3 }));
+  made.dir = mkdtempSync(join(tmpdir(), "sentinly-firebase-"));
+  return { dir: made.dir, settled };
+}
+
 async function runTool(command: string, args: string[], env: NodeJS.ProcessEnv, dir?: string): Promise<{ status: number | null; stdout: string; stderr: string }> {
   const child: ChildProcess = WINDOWS
     ? spawn([quoted(command), ...args].join(" "), { cwd: dir, env, shell: true, stdio: ["ignore", "pipe", "pipe"] })
@@ -111,8 +119,12 @@ function cliEnv(env: NodeJS.ProcessEnv, dir: string, javaFolder?: string): NodeJ
 }
 
 async function versionOf(firebase: string, env: NodeJS.ProcessEnv): Promise<string> {
-  const dir = mkdtempSync(join(tmpdir(), "sentinly-firebase-"));
-  return /\d+\.\d+\.\d+/.exec((await runTool(firebase, ["--version"], cliEnv(env, dir), dir)).stdout)?.[0] ?? "";
+  const { dir, settled } = ownFolder();
+  try {
+    return /\d+\.\d+\.\d+/.exec((await runTool(firebase, ["--version"], cliEnv(env, dir), dir)).stdout)?.[0] ?? "";
+  } finally {
+    settled();
+  }
 }
 
 /** Both programs the emulator needs, or what to install, in one message. */
@@ -315,8 +327,8 @@ export async function startEmulator(rules: string, tools: Tools, log: (line: str
 async function startOnce(rules: string, tools: Tools, log: (line: string) => void, env: NodeJS.ProcessEnv): Promise<Emulator> {
   const project = `demo-sentinly-${randomBytes(4).toString("hex")}`;
   const [port, websocketPort, hub, logging] = [await freePort(), await freePort(), await freePort(), await freePort()];
-  // Nothing to wait for between making the folder and stopWithUs: a Ctrl+C in between would leave it.
-  const dir = mkdtempSync(join(tmpdir(), "sentinly-firebase-"));
+  // Nothing to wait for from here to the other stopWithUs, which takes over.
+  const { dir, settled: handedOver } = ownFolder();
   const on = (p: number) => ({ host: "127.0.0.1", port: p });
   writeFileSync(join(dir, "firestore.rules"), rules);
   writeFileSync(join(dir, "firebase.json"), JSON.stringify({ firestore: { rules: "firestore.rules" }, emulators: { singleProjectMode: true, firestore: { ...on(port), websocketPort }, hub: on(hub), logging: on(logging), ui: { enabled: false } } }));
@@ -350,6 +362,7 @@ async function startOnce(rules: string, tools: Tools, log: (line: string) => voi
     rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
   };
   const settled = stopWithUs(last);
+  handedOver();
   const stop = async () => {
     // Ctrl+C is how it's meant to be stopped: it closes the database it started.
     kill("SIGINT");
