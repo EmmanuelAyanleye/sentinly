@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
-import { freePort, PASSED_ON, stopWithUs } from "../copy/copy.js";
+import { freePorts, PASSED_ON, stopWithUs } from "../copy/copy.js";
 import { DocPath, isData, LatLng, Time, type Data, type Me, type V } from "./solve.js";
 
 /** Something the developer has to install or put right. The message is the whole story. */
@@ -306,15 +306,30 @@ export class Emulator {
  * The CLI, with something beside it that notices when Sentinly is gone, however it went: the pipe
  * Sentinly holds closes. Then the CLI is asked to stop, once, which is how it stops the emulator it
  * started. A second time would make it leave that behind. What's still there after a while is
- * stopped by its port, and the folder goes. $0 is the folder, $1 the port, and the rest the command.
+ * stopped by its ports, and the folder goes. $0 is the folder, $1 and $2 the ports, and the rest the command.
+ * The ports are apart here: written as the emulator gets them, this would find and stop itself.
  */
-const BESIDE = `port=$1; shift; exec 3<&0
-(cat <&3; kill -INT 0; sleep 10; pkill -KILL -f -- "--port $port --websocket_port"; rm -rf "$0"; kill -KILL 0) >/dev/null 2>&1 &
+const BESIDE = `port=$1; websocket=$2; shift 2; exec 3<&0
+(cat <&3; kill -INT 0; sleep 10; pkill -KILL -f -- "--port $port --websocket_port $websocket"; rm -rf "$0"; kill -KILL 0) >/dev/null 2>&1 &
 "$@" 3<&- </dev/null`;
+
+/**
+ * Who answers there: Firestore, or some other program. Firebase's own hub answers "/" as Firestore does, and
+ * moves to the next port when its own is taken, so that alone says nothing. Undefined when nobody does yet.
+ */
+export async function whoAnswers(origin: string, project: string): Promise<"firestore" | "other" | undefined> {
+  try {
+    const res = await fetch(`${origin}/v1/projects/${project}/databases/(default)/documents/sentinly/sentinly`, { headers: { Authorization: "Bearer owner" }, signal: AbortSignal.timeout(2_000) });
+    const said = (await res.json().catch(() => undefined)) as { error?: { status?: unknown }; name?: unknown } | undefined;
+    return typeof said?.error?.status === "string" || typeof said?.name === "string" ? "firestore" : "other";
+  } catch {
+    return undefined;
+  }
+}
 
 /** Start it on ports nobody uses, and wait until it answers. */
 export async function startEmulator(rules: string, tools: Tools, log: (line: string) => void = () => {}, env: NodeJS.ProcessEnv = process.env): Promise<Emulator> {
-  for (let left = 2; ; left--) {
+  for (let left = 4; ; left--) {
     try {
       return await startOnce(rules, tools, log, env);
     } catch (err) {
@@ -326,7 +341,9 @@ export async function startEmulator(rules: string, tools: Tools, log: (line: str
 
 async function startOnce(rules: string, tools: Tools, log: (line: string) => void, env: NodeJS.ProcessEnv): Promise<Emulator> {
   const project = `demo-sentinly-${randomBytes(4).toString("hex")}`;
-  const [port, websocketPort, hub, logging] = [await freePort(), await freePort(), await freePort(), await freePort()];
+  const [port, websocketPort, hub, logging] = (await freePorts(4)) as [number, number, number, number];
+  // How the emulator itself is started. Both ports, so it's never another run's.
+  const started = `--port ${port} --websocket_port ${websocketPort}`;
   // Nothing to wait for from here to the other stopWithUs, which takes over.
   const { dir, settled: handedOver } = ownFolder();
   const on = (p: number) => ({ host: "127.0.0.1", port: p });
@@ -337,7 +354,7 @@ async function startOnce(rules: string, tools: Tools, log: (line: string) => voi
   const args = ["emulators:start", "--only", "firestore", "--project", project];
   const child: ChildProcess = WINDOWS
     ? spawn([quoted(tools.firebase), ...args].join(" "), { cwd: dir, env: childEnv, shell: true, stdio: ["ignore", "pipe", "pipe"] })
-    : spawn("/bin/sh", ["-c", BESIDE, dir, String(port), tools.firebase, ...args], { cwd: dir, env: childEnv, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+    : spawn("/bin/sh", ["-c", BESIDE, dir, String(port), String(websocketPort), tools.firebase, ...args], { cwd: dir, env: childEnv, detached: true, stdio: ["pipe", "pipe", "pipe"] });
   let said = "";
   let over = false;
   const hear = (d: Buffer) => (said = (said + d.toString()).slice(-20_000));
@@ -368,7 +385,7 @@ async function startOnce(rules: string, tools: Tools, log: (line: string) => voi
     kill("SIGINT");
     await Promise.race([ended, new Promise((ok) => setTimeout(ok, 10_000))]);
     // The emulator is in a group of its own.
-    if (!WINDOWS && !over) spawnSync("pkill", ["-KILL", "-f", "--", `--port ${port} --websocket_port`], { stdio: "ignore" });
+    if (!WINDOWS && !over) spawnSync("pkill", ["-KILL", "-f", "--", started], { stdio: "ignore" });
     kill("SIGKILL");
     await Promise.race([ended, new Promise((ok) => setTimeout(ok, 2_000))]);
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
@@ -378,16 +395,19 @@ async function startOnce(rules: string, tools: Tools, log: (line: string) => voi
   const emulator = new Emulator(`http://127.0.0.1:${port}`, project, stop);
   const from = Date.now();
   let told = false;
+  let [others, since] = [0, 0];
   for (;;) {
     if (over) {
       await stop();
       throw new EmulatorError(`Firebase's emulator didn't start. ${whyNot(said)}`);
     }
-    try {
-      const res = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(2_000) });
-      if (res.ok) break;
-    } catch {
-      // not up yet
+    const who = await whoAnswers(emulator.origin, project);
+    // It's ours when the CLI says it's up too: another run's may be on that port.
+    if (who === "firestore" && (/all emulators ready/i.test(said) || Date.now() - (since ||= Date.now()) > 15_000)) break;
+    others = who === "other" ? others + 1 : 0;
+    if (others >= 3) {
+      await stop();
+      throw new EmulatorError("Firebase's emulator didn't start: another program answers on its port (port taken). Run sentinly again.");
     }
     const fetching = /downloading/i.test(said);
     if (fetching && !told) log("Firebase is downloading its Firestore emulator. That's once, and takes a minute or so");

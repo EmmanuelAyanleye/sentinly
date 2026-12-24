@@ -3,7 +3,7 @@
 import { looksOwned, PEOPLE, valuesOf, type CodeCollection } from "./code.js";
 import { hideSecrets, isSecretId, isSecretName, withoutSecrets } from "./hidden.js";
 import { alwaysTrue, covers, neverTrue, type Allow, type Op, type Rules, type Segment } from "./rules.js";
-import { read, refOf, textFor, waysOf, type Env, type Leaf, type Me, type Ref, type State, type V } from "./solve.js";
+import { read, refOf, textFor, waysOf, type Data, type Env, type Leaf, type Me, type Ref, type State, type V } from "./solve.js";
 
 /** Stands for the caller while the rules are read, and for any record. */
 const UID = "\u0001uid";
@@ -50,10 +50,23 @@ export type Group =
   | { in: "token"; path: string[]; list?: boolean }
   /** From a document of theirs: users/{uid}.orgId. */
   | { in: "doc"; doc: string; path: string[]; list?: boolean };
+/**
+ * A record of theirs that others name, by its id: the team a project says it's in. The rules look something
+ * up there to see who's in it: "teams/{id}/members/{uid}" itself, or a field of "teams/{id}".
+ */
+export interface Through {
+  in: "record";
+  /** The collection it's in: "teams". */
+  key: string;
+  /** What's looked up. {id} is the record's, and {data.orgId} another field beside it. */
+  doc: string;
+  /** Where in it the caller has to be. Without one, it's enough that it's there. */
+  field?: { path: string[]; how: OwnerField["how"]; of: Exclude<Part, Through> };
+}
 /** Something about the caller that a record, or its name, is compared with. */
-export type Part = { in: "uid" } | { in: "email" } | Group;
+export type Part = { in: "uid" } | { in: "email" } | Group | Through;
 
-const partKey = (p: Part): string => ("path" in p ? `${p.in}|${p.in === "doc" ? p.doc : ""}|${p.path.join(".")}` : p.in);
+const partKey = (p: Part): string => (p.in === "record" ? `record|${p.key}` : "path" in p ? `${p.in}|${p.in === "doc" ? p.doc : ""}|${p.path.join(".")}` : p.in);
 const isGroup = (p: Part): p is Group => "path" in p;
 
 export interface OwnerField {
@@ -121,6 +134,20 @@ function blank(op: Op, vars: Record<string, string>): State {
   return { op, me: { uid: UID, token: { email: EMAIL } }, vars, path: `${ANY}`, old: {}, fresh: {}, docs: {}, limit: 10 };
 }
 const varsOf = (path: Segment[]): Record<string, string> => Object.fromEntries(path.flatMap((s, i) => ("name" in s ? [[s.name, `${ANY}${i}`]] : [])));
+
+/** Holds something in every field, that says which field it is. So a path with a field in it can be read before there's any record. */
+const FIELD = `${ANY}.`;
+function markedFields(text: string, under = ""): Data {
+  const at = (k: string): V => {
+    const path = `${under}${k}`;
+    return new RegExp(String.raw`\.${k.replace(/\W/g, "\\$&")}\.\w+\b(?!\s*\()`).test(text) && !under ? markedFields(text, `${path}.`) : `${FIELD}${path}`;
+  };
+  return new Proxy({} as Data, {
+    get: (_, k) => (typeof k === "string" ? at(k) : undefined),
+    getOwnPropertyDescriptor: (_, k) => (typeof k === "string" ? { value: at(k), configurable: true, enumerable: true, writable: true } : undefined),
+  });
+}
+const marked = (st: State, text: string): State => ({ ...st, old: markedFields(text), fresh: markedFields(text) });
 
 const valueIn = (l: Leaf, e: Leaf["expr"], st: State): { v: V; who?: boolean } | undefined => {
   try {
@@ -415,6 +442,52 @@ export function rulesFor(rules: Rules, op: Op, doc: string[]): Array<{ allow: Al
   });
 }
 
+/** What a rule compares with, when that's something about the caller. */
+function partIn(r: Ref | undefined, facts: Set<string>): Exclude<Part, Through> | undefined {
+  if (r?.in === "token" && r.path.length === 1 && (r.path[0] === "uid" || r.path[0] === "email")) return { in: r.path[0] };
+  if (!r?.path.length || r.path.some((p) => isSelf(p) || p.startsWith(ANY))) return undefined;
+  const doc = r.in === "doc" ? ownDoc(r.doc!) : undefined;
+  const group: Group | undefined = doc ? { in: "doc", doc, path: r.path } : r.in === "token" && !SIGN_IN.has(r.path[0]!) ? { in: "token", path: r.path } : undefined;
+  // What makes somebody staff isn't a group they're in.
+  return group && !facts.has(partKey(group)) ? group : undefined;
+}
+
+/** The other records a part of a rule looks the caller up in, with the fields and names that lead there still marked in their paths. */
+function lookedInto(l: Leaf, st: State, facts: Set<string>): Array<Pick<Through, "doc" | "field">> {
+  const out: Array<Pick<Through, "doc" | "field">> = [];
+  const e = l.expr;
+  // Named after the caller: that it's there, or what it says of them.
+  for (const doc of docsIn(l, st)) if (doc.split("/").some(isSelf)) out.push({ doc });
+  const keyed = (x: Leaf["expr"]) => {
+    const r = refOf(x, l.env, st);
+    const i = r?.path.findIndex(isSelf) ?? -1;
+    if (r?.in === "doc" && i > 0) out.push({ doc: r.doc!, field: { path: r.path.slice(0, i), how: "map", of: { in: r.path[i] === UID ? "uid" : "email" } } });
+  };
+  const within = (x: Leaf["expr"], how: OwnerField["how"], of: Exclude<Part, Through> | undefined) => {
+    const r = refOf(x, l.env, st);
+    if (of && r?.in === "doc" && r.path.length && !r.path.some(isSelf)) out.push({ doc: r.doc!, field: { path: r.path, how, of } });
+  };
+  if (e.k === "bin") {
+    [e.a, e.b].forEach(keyed);
+    const [a, b] = [partIn(refOf(e.a, l.env, st), facts), partIn(refOf(e.b, l.env, st), facts)];
+    if (e.op === "==") {
+      within(e.a, "is", b);
+      within(e.b, "is", a);
+    } else if (e.op === "in") {
+      const keys = e.b.k === "call" && e.b.fn.k === "get" && e.b.fn.name === "keys" ? e.b.fn.of : undefined;
+      within(keys ?? e.b, keys ? "map" : "list", a);
+    }
+  } else {
+    keyed(e);
+    if (e.k === "call" && e.fn.k === "get" && ["hasAny", "hasAll", "hasOnly"].includes(e.fn.name) && e.args[0]) {
+      const list = valueIn(l, e.args[0], st)?.v;
+      const me = Array.isArray(list) ? list.find(isSelf) : undefined;
+      within(e.fn.of, "list", me && { in: me === UID ? "uid" : "email" });
+    }
+  }
+  return out;
+}
+
 function ownersOf(rules: Rules, { names, ids }: Place, code: CodeCollection | undefined, facts: Set<string>): { owners: OwnerField[]; byUser: Array<Part | undefined> } {
   const owners = new Map<string, OwnerField>();
   const parts = docParts(names, ids).map((p, i) => (p.startsWith(ANY) ? `${ANY}${i}` : p));
@@ -428,14 +501,7 @@ function ownersOf(rules: Rules, { names, ids }: Place, code: CodeCollection | un
       for (const l of waysOf(allow.condition, envOf(allow)).flat()) {
         const e = l.expr;
         const field = (r: Ref | undefined) => (r?.in === "old" || r?.in === "fresh" ? r : undefined);
-        const part = (r: Ref | undefined): Part | undefined => {
-          if (r?.in === "token" && r.path.length === 1 && (r.path[0] === "uid" || r.path[0] === "email")) return { in: r.path[0] };
-          if (!r?.path.length || r.path.some((p) => isSelf(p) || p.startsWith(ANY))) return undefined;
-          const doc = r.in === "doc" ? ownDoc(r.doc!) : undefined;
-          const group: Part | undefined = doc ? { in: "doc", doc, path: r.path } : r.in === "token" && !SIGN_IN.has(r.path[0]!) ? { in: "token", path: r.path } : undefined;
-          // What makes somebody staff isn't a group they're in.
-          return group && !facts.has(partKey(group)) ? group : undefined;
-        };
+        const part = (r: Ref | undefined) => partIn(r, facts);
         const named = (r: Ref | undefined, of: Part) => {
           const i = r?.in === "var" ? parts.indexOf(vars[r.path[0]!] ?? "") : -1;
           // A document by its own id isn't named after whoever another rule would name it for.
@@ -492,6 +558,33 @@ function ownersOf(rules: Rules, { names, ids }: Place, code: CodeCollection | un
   for (const [k, o] of found) owners.set(k, o);
   for (const name of code?.owners ?? []) add({ path: name.split("."), how: Array.isArray(code!.fields[name]) ? "list" : "is", of: { in: "uid" } });
   if (code?.byUser) byUser[names.length - 1] ??= { in: "uid" };
+  // Whose it is through another record: a project in a team belongs to whoever is in that team.
+  for (const op of ["get", "list", "create", "update", "delete"] as const) {
+    for (const { allow, vars } of rulesFor(rules, op, parts)) {
+      const st = marked({ ...blank(op, vars), path: parts.join("/") }, rules.text);
+      for (const l of waysOf(allow.condition, envOf(allow)).flat()) {
+        if (l.not) continue;
+        for (const { doc, field } of lookedInto(l, st, facts)) {
+          const at = doc.split("/");
+          at.forEach((id, i) => {
+            if (i % 2 === 0 || !id.startsWith(ANY)) return;
+            const key = toKey(at.slice(0, i).filter((_, n) => n % 2 === 0));
+            const said = at.map((p, n) => (n === i ? "{id}" : p.startsWith(FIELD) ? `{data.${p.slice(FIELD.length)}}` : p.startsWith(ANY) ? `{${Object.keys(vars).find((v) => vars[v] === p) ?? "id"}}` : mark(p))).join("/");
+            const of: Through = { in: "record", key, doc: said, ...(field ? { field } : {}) };
+            // In a list of the caller's own, like what they've bought: that lets them add something about it, and it stays theirs.
+            const listed = at.slice(0, i).some(isSelf);
+            if (!id.startsWith(FIELD)) {
+              const n = parts.indexOf(id);
+              if (n > 0 && !ids[(n - 1) / 2] && key !== toKey(names.slice(0, (n + 1) / 2))) byUser[(n - 1) / 2] ??= of;
+            } else if (!(listed && op === "create")) {
+              const path = id.slice(FIELD.length).split(".");
+              add({ path, how: "is", of: looksOwned(path.at(-1)!) ? { in: "uid" } : of });
+            }
+          });
+        }
+      }
+    }
+  }
   // Nothing says whose it is, but a field's name does.
   if (!owners.size && !byUser.at(-1)) for (const f of [...Object.keys(code?.fields ?? {}), ...fieldsIn(rules, parts)]) if (looksOwned(f)) add({ path: [f], how: "is", of: { in: "uid" } });
   names.forEach((n, i) => {
@@ -542,28 +635,31 @@ function shownPath(rules: Rules, { names, ids: written, probe }: Place): { shown
   return { shown: safe(`${list}/${id(names.length - 1)}`), shownList: safe(list) };
 }
 
-/** Every document some rule looks at beside the record itself. */
+/** The documents one part of a rule looks at beside the record itself. */
+function docsIn(l: Leaf, st: State): string[] {
+  const seen = new Set<string>();
+  const look = (e: Leaf["expr"]): void => {
+    if (e.k === "call" && e.fn.k === "id" && ["exists", "get", "existsAfter", "getAfter"].includes(e.fn.name) && e.args[0]) {
+      const path = valueIn(l, e.args[0], st)?.v;
+      if (path && typeof path === "object" && "path" in path) seen.add(String(path.path));
+    }
+    const ref = refOf(e, l.env, st);
+    if (ref?.in === "doc") seen.add(ref.doc!);
+    if (e.k === "bin") [e.a, e.b].forEach(look);
+    else if (e.k === "is" || e.k === "un") look(e.e);
+    else if (e.k === "get") look(e.of);
+    else if (e.k === "call" && e.fn.k === "get") look(e.fn.of);
+  };
+  look(l.expr);
+  return [...seen];
+}
+
+/** Every document some rule looks at. One that a field leads to is in it too, with that field marked in its path. */
 function lookedUp(rules: Rules): Set<string> {
   const out = new Set<string>();
   for (const a of rules.allows) {
-    const st = blank(a.ops[0]!, varsOf(a.path));
-    for (const l of waysOf(a.condition, envOf(a)).flat()) {
-      const seen: string[] = [];
-      const look = (e: Leaf["expr"]): void => {
-        if (e.k === "call" && e.fn.k === "id" && ["exists", "get"].includes(e.fn.name) && e.args[0]) {
-          const path = valueIn(l, e.args[0], st)?.v;
-          if (path && typeof path === "object" && "path" in path) seen.push(String(path.path));
-        }
-        const ref = refOf(e, l.env, st);
-        if (ref?.in === "doc") seen.push(ref.doc!);
-        if (e.k === "bin") [e.a, e.b].forEach(look);
-        else if (e.k === "is" || e.k === "un") look(e.e);
-        else if (e.k === "get") look(e.of);
-        else if (e.k === "call" && e.fn.k === "get") look(e.fn.of);
-      };
-      look(l.expr);
-      for (const doc of seen) out.add(doc);
-    }
+    const st = marked(blank(a.ops[0]!, varsOf(a.path)), rules.text);
+    for (const l of waysOf(a.condition, envOf(a)).flat()) for (const doc of docsIn(l, st)) out.add(doc);
   }
   return out;
 }
@@ -575,7 +671,7 @@ function innerRolesOf(rules: Rules): string[] {
   for (const a of rules.allows) {
     const vars = varsOf(a.path);
     const own = a.path.map((s, i) => ("lit" in s ? s.lit : `${ANY}${i}`)).join("/");
-    const st = blank(a.ops[0]!, vars);
+    const st = marked(blank(a.ops[0]!, vars), rules.text);
     for (const l of waysOf(a.condition, envOf(a)).flat()) {
       const e = l.expr;
       if (e.k !== "bin" && !(e.k === "call" && e.fn.k === "get")) continue;
@@ -643,7 +739,19 @@ export function modelOf(read: Rules, code: CodeCollection[], files: Map<string, 
       if (!c.ids[i]) c.byUser[i] ??= collections.find((x) => x.byUser[i] && x.names.slice(0, i + 1).join() === same)?.byUser[i];
     });
   }
-  const parts = collections.flatMap((c) => [...c.owners.map((o) => o.of), ...c.byUser]).filter((p): p is Group => p !== undefined && isGroup(p));
+  // Two that are each named after the other: one of them has to have a name of its own.
+  const named = (key: string) => collections.find((c) => c.key === key);
+  for (const c of collections) {
+    c.byUser.forEach((_, i) => {
+      const seen = new Set<string>();
+      for (let of = c.byUser[i]; of?.in === "record" && c.byUser[i]; of = named(of.key)?.byUser.at(-1)) {
+        if (of.key === toKey(c.names.slice(0, i + 1)) || seen.has(of.key)) c.byUser[i] = undefined;
+        seen.add(of.key);
+      }
+    });
+  }
+  const inside = (p: Part | undefined) => (p?.in === "record" ? p.field?.of : p);
+  const parts = collections.flatMap((c) => [...c.owners.map((o) => inside(o.of)), ...c.byUser.map(inside)]).filter((p): p is Group => p !== undefined && isGroup(p));
   const groups = [...new Map(parts.map((p) => [partKey(p), p])).values()];
   collections.sort((a, b) => Number(Boolean(a.probe)) - Number(Boolean(b.probe)) || a.names.length - b.names.length || (a.key < b.key ? -1 : 1));
   const docs = lookedUp(rules);

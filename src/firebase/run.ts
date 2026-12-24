@@ -46,6 +46,10 @@ const setIn = (d: Data, path: string[], v: V) => {
   at[path.at(-1)!] = v;
 };
 const segments = (path: string) => path.split("/");
+/** What a record of this person's is called when nothing says. */
+const plainId = (collection: string, p: Person): string => `sentinly-${collection.replace(/_/g, "-")}-${slug(p.label)}`;
+/** In what a hole needs: a value that only has to be the same as what's sent. */
+const KNOWN = "(known)";
 const parentOf = (path: string) => path.slice(0, path.lastIndexOf("/"));
 
 export const actionsOf = (c: Collection): Array<{ op: Op; action: string }> => [
@@ -147,6 +151,10 @@ export class RulesRun {
   private partOf(of: Part, p: Person): string {
     if (of.in === "uid") return p.me.uid;
     if (of.in === "email") return String(p.me.token.email);
+    if (of.in === "record") {
+      const c = this.go.model.collections.find((x) => x.key === of.key);
+      return c ? this.idFor(c, c.names.length - 1, p) : plainId(of.key.split("/{}/").at(-1)!, p);
+    }
     const from = of.in === "token" ? p.me.token : this.made[fillIn(of.doc, p.me)];
     const v = of.path.reduce<V | undefined>((d, k) => (isData(d) ? d[k] : undefined), from);
     return String(Array.isArray(v) ? v[0] : v);
@@ -176,7 +184,7 @@ export class RulesRun {
 
   private idFor(c: Collection, i: number, p: Person): string {
     if (c.ids[i]) return c.ids[i];
-    return c.byUser[i] ? this.partOf(c.byUser[i], p) : `sentinly-${c.names[i]!.replace(/_/g, "-")}-${slug(p.label)}`;
+    return c.byUser[i] ? this.partOf(c.byUser[i], p) : plainId(c.names[i]!, p);
   }
   private pathFor(c: Collection, p: Person): string {
     // A record's parents are the ones its owner has already.
@@ -296,6 +304,13 @@ export class RulesRun {
     if (closed) await this.keep(path, closed);
   }
 
+  /** Would Sentinly itself be letting the caller in for this, like putting them among the other team's members? */
+  private letIn(state: State, path: string, caller: Person): boolean {
+    const ids = [caller.me.uid, String(caller.me.token.email)];
+    const has = (d: Data | null | undefined, id: string) => JSON.stringify(d ?? null).includes(JSON.stringify(id));
+    return this.changedDocs(state, path).some(([doc, d]) => d && ids.some((id) => (segments(doc).includes(id) ? !this.db[doc] : has(d, id) && !has(this.db[doc], id))));
+  }
+
   private changedDocs(state: State, path: string): Array<[string, Data | null]> {
     return Object.entries(state.docs).filter(([k, d]) => k !== path && d !== this.db[k]);
   }
@@ -397,7 +412,9 @@ export class RulesRun {
       for (const k of new Set([...Object.keys(now ?? {}), ...Object.keys(was ?? {})])) {
         const [a, b] = [now?.[k], was?.[k]];
         if (a !== undefined && b !== undefined && sameValue(a, b)) continue;
-        said.push(`${name}${k}=${a === undefined ? "none" : typeof a === "object" && a !== null ? (a instanceof Time ? "another time" : "set") : String(withoutSecrets(a, this.go.model.rules.secrets, k)).slice(0, 30)}`);
+        // Made up for whoever asks, to be the same as what they send.
+        const known = a === `sentinly-${state.me?.uid ?? "anyone"}`;
+        said.push(`${name}${k}=${known ? KNOWN : a === undefined ? "none" : typeof a === "object" && a !== null ? (a instanceof Time ? "another time" : "set") : String(withoutSecrets(a, this.go.model.rules.secrets, k)).slice(0, 30)}`);
       }
     };
     say("", state.old, this.db[path] ?? null);
@@ -477,17 +494,18 @@ export class RulesRun {
     }
   }
 
-  private async blame(t: Try, op: Op, path: string, state: State, again: () => Promise<unknown>, c: Collection, hole: Hole): Promise<void> {
+  private async blame(t: Try, op: Op, path: string, state: State, again: () => Promise<unknown>, c: Collection, hole: Hole): Promise<Locked | undefined> {
     // Staff got through because they're staff.
-    if (this.go.staff.includes(t.role)) return;
+    if (this.go.staff.includes(t.role)) return undefined;
     const found = await this.rule(op, path, state, again, c, hole);
-    if (!found) return;
+    if (!found) return undefined;
     t.rule = found.ref;
     if (found.locked) this.locked.set(t.action, withoutSecrets(sayStricter(found.locked), this.go.model.rules.secrets));
     const [base] = this.people;
-    if (!base || !t.unowned || t.role === ANONYMOUS || t.role === base.role || base.role !== this.go.roles[0]) return;
+    if (!base || !t.unowned || t.role === ANONYMOUS || t.role === base.role || base.role !== this.go.roles[0]) return found.locked;
     const vars = rulesFor(this.go.model.rules, op, segments(path)).find((r) => r.allow === found.allow)?.vars ?? {};
     if (holds(found.allow.condition, envOf(found.allow), { ...state, vars, me: base.me }) === false) t.granted = true;
+    return found.locked;
   }
 
   private ownerFilters(c: Collection, p: Person): Filter[] {
@@ -606,7 +624,7 @@ export class RulesRun {
       const st = this.state("update", path, caller, { fresh });
       for (const { state, allow, sure } of this.attempts("update", st, c, true).slice(0, 6)) {
         const now = valueAt(state, { in: "fresh", path: o.path });
-        if (!sure || !allow || now === undefined || !sameValue(now, mine)) continue;
+        if (!sure || !allow || now === undefined || !sameValue(now, mine) || this.letIn(state, path, caller)) continue;
         const send = () => this.go.emulator.write([{ set: path, data: state.fresh!, when: "there" }], caller.me);
         const got = await this.within(state, path, async () => {
           const a = await send();
@@ -732,8 +750,18 @@ export class RulesRun {
     const named = c.byUser.at(-1) ?? c.ids.at(-1);
     const path = named ? from.path : `${from.path}-new`;
     const st = this.state("create", path, caller, { old: null, fresh: copyData(from.sent) });
-    const ways = this.attempts("create", st, c, own);
-    const plain = ways.filter((w) => !this.changedDocs(w.state, path).length);
+    const waysTo = (s: State) => this.attempts("create", s, c, own).filter((w) => !this.changedDocs(w.state, path).length);
+    const direct = waysTo(st);
+    const plain = direct.filter((w) => w.sure);
+    // In a team of the caller's own, in the name of somebody else: the rule may only look at the team.
+    const team = c.owners.filter((o) => o.of.in === "record");
+    if (caller && !own && owner && team.length && c.owners.some((o) => o.how === "is" && o.of.in === "uid")) {
+      const fresh = copyData(from.sent);
+      for (const o of team) setIn(fresh, o.path, this.partOf(o.of, caller));
+      const mine = this.state("create", path, caller, { old: null, fresh });
+      plain.push(...waysTo(mine).filter((w) => w.sure));
+    }
+    plain.push(...direct.filter((w) => !w.sure));
     const send = (state: State) => this.go.emulator.write([{ set: path, data: state.fresh!, when: "new" }], caller?.me);
     const start = () => this.admin([{ remove: path }]);
     try {
@@ -748,6 +776,11 @@ export class RulesRun {
         if (!own) {
           await start();
           await this.blame(t, "create", path, state, () => send(state), c, { op: "create" });
+        } else if (c.names.every((_, i) => c.ids[i])) {
+          // One document for everybody isn't the caller's own, when another rule means to keep it closed.
+          await start();
+          if (await this.blame(t, "create", path, state, () => send(state), c, { op: "create" })) t.target = "other";
+          else delete t.rule;
         }
         return;
       }

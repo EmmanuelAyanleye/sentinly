@@ -102,7 +102,7 @@ const SHAPES = {
   "a stricter rule for writing alone": [
     `match /counters/{d} { allow read, write: if request.auth != null; }
     match /counters/total { allow write: if false; }`,
-    ["A user can read, change and delete any counter and the counters/total document."],
+    ["A user can read, add, change and delete any counter and the counters/total document."],
   ],
   "letting oneself into a team that has no rules of its own": [
     `match /teams/{t} {
@@ -121,6 +121,43 @@ const SHAPES = {
     match /clubs/{t}/people/{m} { allow read: if request.auth.uid == m; }
     match /clubs/{t}/plans/{k} { allow read, write: if exists(${DOC}/clubs/$(t)/people/$(request.auth.uid)); }`,
     [],
+  ],
+  "records that name their team in a field, open to everyone": [
+    `match /teams/{t} {
+      match /members/{m} { allow read: if request.auth.uid == m; }
+    }
+    match /projects/{p} {
+      allow read: if request.auth != null;
+      allow create: if exists(${DOC}/teams/$(request.resource.data.teamId)/members/$(request.auth.uid));
+    }`,
+    ["A user can read other people's projects."],
+  ],
+  "records that name their team in a field, only for the team": [
+    `match /teams/{t} {
+      match /members/{m} { allow read: if request.auth.uid == m; }
+    }
+    match /projects/{p} {
+      allow read: if exists(${DOC}/teams/$(resource.data.teamId)/members/$(request.auth.uid));
+      allow create: if exists(${DOC}/teams/$(request.resource.data.teamId)/members/$(request.auth.uid)) && request.resource.data.createdBy == request.auth.uid;
+    }
+    match /clubs/{c} { allow read: if request.auth.uid in resource.data.members; }
+    match /invoices/{i} {
+      allow read: if request.auth.uid in get(${DOC}/clubs/$(resource.data.clubId)).data.members;
+      allow create: if request.auth.uid in get(${DOC}/clubs/$(request.resource.data.clubId)).data.members;
+    }`,
+    [],
+  ],
+  "letting oneself into a team that records name": [
+    `match /teams/{t} {
+      match /members/{m} { allow read, write: if request.auth.uid == m; }
+    }
+    match /projects/{p} { allow read: if exists(${DOC}/teams/$(resource.data.teamId)/members/$(request.auth.uid)); }`,
+    ["A user can let themselves into somebody else's team, by adding a member record for themselves."],
+  ],
+  "a closed document beside a rule for everyone signed in": [
+    `match /doors/x { allow read, write: if false; }
+    match /doors/{d} { allow create, update: if request.auth != null && request.resource.data.pin == '4821'; }`,
+    ["A user can add and change any door and the doors/x document."],
   ],
   "a comment that sets a condition": [
     `// Any signed-in user can read these if they are the author

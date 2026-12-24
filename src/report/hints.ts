@@ -93,7 +93,7 @@ export function ruleSentence(list: LockEntry[]): string {
   const e = list[0]!;
   const signedOut = list.some((x) => x.role === "anonymous");
   const through = e.result === "allowed";
-  const many = new Set(list.map((x) => `${x.role} ${x.op} ${x.target}`)).size > 1;
+  const many = new Set(list.map((x) => `${x.role} ${x.op} ${x.target} ${ruleNoun(x.action)}`)).size > 1;
   const names = [...new Set(list.map((x) => x.role).filter((r) => r !== "anonymous"))].map(role);
   const who = signedOut ? (names.length || many ? "Anyone, even signed out," : "Someone signed out") : `${article(names[0]!).replace(/^a/, "A")} ${names.length < 3 ? names.join(" or ") : `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`}`;
   const can = through ? "can" : "can't";

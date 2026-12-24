@@ -535,6 +535,30 @@ describe("a comment only counts as a yes when it's a plain one", () => {
     "Any signed-in user can read these. Editing will be for the owner soon.",
     "On the team, any signed-in user can read these",
     "Notes are on the team's page, for everyone.",
+    "Any signed-in user can read these. Change this to the owner.",
+    "Any signed-in user can read these. Remove before launch.",
+    "We must stop this. Any signed-in user can read these.",
+    "Any signed-in user can read these, change this to the owner",
+    "Any signed-in user can read these but change this to the owner",
+    "Any signed-in user can read these. Delete this rule.",
+    "Any signed-in user can read these. Please tighten.",
+    "Any signed-in user can read these. Must be changed.",
+    "Any signed-in user can read these. Needs changing.",
+    "Any signed-in user can read these - fix",
+    "Fix this. Any signed-in user can read these.",
+    "Any signed-in user can read these, add a check for the owner",
+    "Any signed-in user can read these, update to owners",
+    "Any signed-in user can read these. Talk to Sam.",
+    "Discuss with Sam. Any signed-in user can read these.",
+    "Just for the pilot. Any signed-in user can read these.",
+    "Any signed-in user can read these. Owner next.",
+    "Change this rule. Any signed-in user can read these.",
+    "This is wrong. Any signed-in user can read these.",
+    "Temporary. Any signed-in user can read these.",
+    "Old rule. Any signed-in user can read these.",
+    "Shared with everyone. Replace with a team check.",
+    "Any signed-in user can read these, no exceptions except guests",
+    "Any signed-in user can read these. We will move them.",
     "Notes are on the front page once approved, for everyone.",
     "Any signed-in user can read these after review",
     "Any signed-in user with a plan can read these",
@@ -588,6 +612,13 @@ describe("a comment only counts as a yes when it's a plain one", () => {
     "Readable by any signed-in user, writable by the owner",
     "The notes board. Any signed-in user can read these.",
     "Notes are on the front page, for everyone.",
+    "Any signed-in user can read notes, no exceptions",
+    "Any signed-in user can read notes, with no exceptions.",
+    "Shared with everyone, without exception",
+    "Any signed-in user can read these. Please don't change this.",
+    "Any signed-in user can read these. Never remove this rule.",
+    "Any signed-in user can read these, and add new ones",
+    "Any signed-in user can read these and delete their own",
     "Any signed-in user can read these. Users can edit theirs if they are signed in.",
     "Any signed-in user can read these, you must be signed in",
     "Any signed-in user can read other people’s notes",
@@ -632,5 +663,29 @@ describe("a comment only counts as a yes when it's a plain one", () => {
     expect(adding("Any signed-in user can add notes but not read other people's")).toBe("yes");
     expect(adding("Any signed-in user can add notes if they are on the team")).toBe("unsure");
     expect(adding("Read: any signed-in user.")).toBe(undefined);
+  });
+});
+
+describe("a closed document beside a looser rule that asks for something", () => {
+  const LOCK = "match /doors/x { allow read, write: if false; }\n";
+  const pin = "request.resource.data.pin == '4821'";
+  it.each([
+    [`allow update: if request.auth != null && ${pin};`, "A user can change any door and the doors/x document."],
+    [`allow write: if request.auth != null && ${pin};`, "A user can add and change any door and the doors/x document."],
+    [`allow create: if request.auth != null && ${pin};`, "A user can add a doors/x document."],
+    ["allow create: if request.auth != null;", "A user can add a doors/x document."],
+    ["allow update: if request.resource.data.pin == resource.data.pin;", "Anyone, even signed out, can change any door and the doors/x document when pin is one they know."],
+  ])("%s names everything it opens", async (rule, sentence) => {
+    const { found, fixes } = await run(`${LOCK}match /doors/{d} { ${rule} }`);
+    expect(found).toEqual([sentence]);
+    expect(fixes[0]).toContain("d != 'x'");
+  });
+  it("blames no rule for making a document that isn't closed", async () => {
+    const { entries } = await run("match /doors/x { allow create: if request.auth != null; }");
+    expect(entries.filter((e) => e.result === "allowed").map((e) => [e.target, e.rule])).toEqual([["own", undefined]]);
+  });
+  it("leaves one that isn't closed alone, and one only staff may make", async () => {
+    expect((await run("match /doors/x { allow create: if request.auth != null; }")).found).toEqual([]);
+    expect((await run(`${ADM}match /doors/x { allow create: if adm(); }\nmatch /doors/{d} { allow create: if adm(); }`)).found).toEqual([]);
   });
 });

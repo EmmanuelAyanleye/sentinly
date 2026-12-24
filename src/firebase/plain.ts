@@ -34,8 +34,15 @@ const ASKS_SIGNING_IN = new RegExp(String.raw`^(?:(?:only |just )?(?:(?:${IN}) )
 /** Not for people who aren't signed in: that takes nothing from those who are. */
 const NOT_GUESTS = new RegExp(String.raw`^(?:(?:never|not|no|but) )+(?:(?:shared|visible|open|readable) )?(?:(?:with|to|for|by) )?(?:guests?|visitors?|strangers|outsiders|the public|public|(?:signed|logged)[- ]out ${ONES}|anonymous ${ONES}|(?:anyone|people|users) (?:who (?:is|are) )?(?:signed|logged)[- ]out)$`, "i");
 /** That it's meant, or that nothing more is asked. */
-const FINE = /[\s,;(–—-]*\b(?:(?:that|this|it)(?:['’]s| is) )?(?:not an? (?:hole|bug|mistake|oversight|accident|secret)|on purpose|by design|intentional(?:ly)?|deliberate(?:ly)?|(?:no|without(?: an?| any)?) (?:[\w-]+ ){0,2}(?:sign(?:ing)?[- ]?(?:in|up)|log(?:ging)?[- ]?in|accounts?|roles?|permissions?|registration)(?: (?:is |are )?(?:needed|required|necessary))?)\)?(?=$|[\s,.;:!)])/gi;
+const FINE = /[\s,;(–—-]*\b(?:(?:that|this|it)(?:['’]s| is) )?(?:not an? (?:hole|bug|mistake|oversight|accident|secret)|on purpose|by design|intentional(?:ly)?|deliberate(?:ly)?|(?:no|without(?: an?| any)?) (?:[\w-]+ ){0,2}(?:sign(?:ing)?[- ]?(?:in|up)|log(?:ging)?[- ]?in|accounts?|roles?|permissions?|registration)(?: (?:is |are )?(?:needed|required|necessary))?|(?:with )?no (?:exceptions?|restrictions?|limits?)|without (?:any )?(?:exceptions?|restrictions?|limits?))\)?(?=$|[\s,.;:!)])/gi;
 export const NOT = /\b(not|never|cannot|no|none|nobody|nothing|neither|nor|without)\b|n['’]t\b/i;
+/** An order to whoever works on the rules: "Change this to the owner", "remove before launch". What users may do has somebody in it, or goes on from a yes. */
+const ORDER = new RegExp(String.raw`^(?:(?:please|now|then|we|i|you|must|should|need(?:s)? to|ha(?:ve|s) to|ought to|to|let['’]?s|also|just|always) )*(?:${CHANGE}|stop|fix|replace|close|lock|tighten|restrict|limit|swap|move|switch|turn|disable|drop|take|revert|undo|rewrite|review|check|ask|see|get rid|(?<=\b(?:must|should|needs? to|ha(?:ve|s) to|ought to) )be (?!signed|logged)\w+)\b`, "i");
+const TO_THE_RULE = new RegExp(String.raw`^${CHANGE} (?:it|this|that|(?:the|this|that) (?:rule|line|check|part|bit|one|comment))\b`, "i");
+/** Going on from "can read these": what the same people may do besides. */
+const THEIRS_ONLY = new RegExp(String.raw`^(?:also |only )?${CHANGE} (?:only |just )?(?:their|his|her|your|one['’]s|new|more)\b`, "i");
+/** Something's to be done, or wrong. */
+const TROUBLE = /\b(must|should|need(s|ed)?|ha(ve|s) to|ought|please|stop\w*|fix\w*|wrong|bad|danger\w*|unsafe|insecure|risk\w*|problem\w*|issues?|bugs?|holes?|mistakes?|careful|warning|remov\w*|replac\w*|chang\w*|clos\w*|lock\w*|tight\w*|restrict\w*|limit\w*|test\w*|debug\w*|demo|draft|placeholder|legacy|old|deprecated)\b/i;
 /** Another sentence with any of these is about who it's for, or when. */
 const LIMITS = /\b(every\w*|any(one|body)?|all|users?|members?|people|persons?|public|private|shar(e|es|ed|ing)|open|access\w*|others?|else|staff|admins?|guests?|who|whom|whose|whoever|owners?|authors?|creators?|writers?|teams?|groups?|friends?|follow(s|ers?|ing)?|compan(y|ies)|organi[sz]ations?|their|theirs|they|them|your|yours|if|provided|providing|as long as|when|whenever|once|after|until|till|unless|except|assuming|depend(s|ing)|previously|formerly|now|used to|was|were|will|originally|initially|currently|no longer|any ?more|yet|soon|later|eventually|temporar\w*|today|todo|fixme|xxx|hack|only)\b/i;
 
@@ -72,6 +79,9 @@ export function plainly(comment: string, about: { reading: boolean; signedIn: bo
   // Where they are: "Reviews are on the product's page, for everyone".
   const place = new RegExp(String.raw`^(?:${what}|they) (?:is|are) (?:shown |listed )?(?:on|in|at|under|below) (?:the|our|a|an) [\w'’ -]+$`, "i");
 
+  /** What these are: "The notes board", "These never expire", "What people jot down". */
+  const describes = new RegExp(String.raw`^(?:(?:what|where|the|our|an?|all|each|every|some|these|those|they|this|it)\b|(?:[\w'’-]+ ){0,4}${it}\b)`, "i");
+
   let yes = false;
   let unsure = false;
   let limited = false;
@@ -80,12 +90,24 @@ export function plainly(comment: string, about: { reading: boolean; signedIn: bo
     const row = /^\W*(read|write|create|add|update|change|edit|delete)(?:s|ing)?(?: access)?\s*(?::|=|\s-)\s*(.+)$/i.exec(raw);
     if (row && (row[1]!.toLowerCase() === "read") !== reading) continue;
     const sentence = (row ? `open to ${row[2]}` : raw).replace(/\s+/g, " ").replace(/^[\s*/#-]+|[\s.!;]+$/g, "");
-    const clauses = sentence.split(SPLIT).map((c) => c.replace(JOINING, "").trim()).filter(Boolean);
+    // Each part, and whether an "and" or the like ties it to the one before.
+    const pieces: Array<{ text: string; tied: boolean }> = [];
+    let from = 0;
+    for (const m of [...sentence.matchAll(new RegExp(SPLIT, "gi")), undefined]) {
+      const part = sentence.slice(from, m?.index).trim();
+      const text = part.replace(JOINING, "").trim();
+      const before = from ? sentence.slice(0, from) : "";
+      if (text) pieces.push({ text, tied: JOINING.test(part) || /\b(and|or|but|while|though|whereas)\s+$/i.test(before) });
+      if (m) from = m.index + m[0].length;
+    }
+    const clauses = pieces.map((p) => p.text);
     let subject = "";
-    const kinds = clauses.map((c): "yes" | "aside" | "other" => {
+    const kinds = clauses.map((c, i): "yes" | "aside" | "order" | "other" => {
       const from = goesOn.exec(c);
       const whole = subject && from ? `${subject}${from[1]}` : c;
       subject = begins.exec(whole)?.[1] ?? (can.exec(whole) ? subject : "");
+      // "…, but edit only their own" goes on about the same people. "Change this to the owner" is about the rule.
+      if (ORDER.test(c) && !row && (i === 0 || TO_THE_RULE.test(c) || (!pieces[i]!.tied && !THEIRS_ONLY.test(c)))) return "order";
       if (can.test(whole) || (reading && (shared.test(whole) || open.test(whole)))) return "yes";
       if ((others.test(c) && !word.test(c) && !TIMES.test(c) && !(clauses.length > 1 && CONDITIONS.test(c))) || (signedIn && (NOT_GUESTS.test(c) || ASKS_SIGNING_IN.test(c))) || label.test(c)) return "aside";
       if (place.test(c) && ![TIMES, CONDITIONS, NOT, LIMITS].some((x) => x.test(c))) return "aside";
@@ -94,8 +116,9 @@ export function plainly(comment: string, about: { reading: boolean; signedIn: bo
     // Once there's a yes, everything beside it and after it has to be something that's known. Before it may stand what these are.
     yes ||= kinds.includes("yes");
     for (const [i, c] of clauses.entries()) {
+      if (kinds[i] === "order") limited = true;
       if (kinds[i] !== "other") continue;
-      if (LIMITS.test(c) || TIMES.test(c)) limited = true;
+      if (LIMITS.test(c) || TIMES.test(c) || TROUBLE.test(c) || !describes.test(c)) limited = true;
       if (yes || claim.test(c) || (word.test(c) && (LIMITS.test(c) || raw.endsWith("?"))) || (NOT.test(c) && (word.test(c) || LIMITS.test(c)))) unsure = true;
     }
   }

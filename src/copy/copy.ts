@@ -208,6 +208,17 @@ export async function freePort(): Promise<number> {
   return port;
 }
 
+/** Several at once, all different: each is held until the last one is found. */
+export async function freePorts(count: number): Promise<number[]> {
+  const servers = Array.from({ length: count }, () => createServer());
+  try {
+    await Promise.all(servers.map((s) => new Promise<void>((ok, bad) => s.once("error", bad).listen(0, "127.0.0.1", ok))));
+    return servers.map((s) => (s.address() as { port: number }).port);
+  } finally {
+    await Promise.all(servers.map((s) => new Promise((ok) => s.close(ok))));
+  }
+}
+
 /** What the app's processes get from the developer's own environment: nothing that could hold a setting of theirs. */
 export const PASSED_ON = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_.*|TZ|TERM|TMPDIR|TEMP|TMP|SystemRoot|SYSTEMROOT|windir|ComSpec|PATHEXT|APPDATA|LOCALAPPDATA|USERPROFILE|ProgramFiles.*|NVM_.*|VOLTA_HOME|FNM_.*|ASDF_.*|PNPM_HOME|BUN_INSTALL|COREPACK_.*)$/i;
 

@@ -433,7 +433,7 @@ const { firestore } = JSON.parse(fs.readFileSync("firebase.json", "utf8")).emula
 const log = process.env.HOME + "/started.jsonl";
 fs.appendFileSync(log, JSON.stringify({ args: process.argv.slice(2), env: process.env, host: firestore.host, cwd: process.cwd() }) + "\\n");
 ${more}
-require("node:http").createServer((q, s) => s.end("Ok")).listen(firestore.port, "127.0.0.1");
+require("node:http").createServer((q, s) => s.end(JSON.stringify({ error: { status: "NOT_FOUND" } }))).listen(firestore.port, "127.0.0.1", () => console.log("All emulators ready!"));
 process.on("SIGINT", () => process.exit(0));
 `,
     });

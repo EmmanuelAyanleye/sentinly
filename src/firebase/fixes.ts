@@ -4,31 +4,49 @@ import { INSTEAD, saidOps, sayLines, type Conditions } from "./instead.js";
 import { sayPath, type Allow, type Op } from "./rules.js";
 import { waysOf } from "./solve.js";
 import type { Locked } from "./stricter.js";
-import { aboutCaller, envOf, singular, type Collection, type Kind, type Model, type OwnerField, type Part } from "./model.js";
+import { aboutCaller, envOf, singular, type Collection, type Kind, type Model, type OwnerField, type Part, type Through } from "./model.js";
 
 export type Hole = { op: Op } | { op: Op; owner: string } | { op: Op; raise: string; doc: string; field?: string } | { op: Op; take: string } | { op: Op; join: string } | { op: Op; move: string };
 
 const article = (word: string) => (/^[aeiou]/i.test(word) && !/^(us|uni|eu|one)/i.test(word) ? "an" : "a");
 const at = (base: string, path: string[]) => path.reduce((s, p) => (/^[A-Za-z_]\w*$/.test(p) ? `${s}.${p}` : `${s}['${p}']`), base);
 
+type Direct = Exclude<Part, Through>;
 /** The caller's side of it: request.auth.uid, or where their organisation is written down. */
-const sayPart = (p: Part): string =>
+const sayPart = (p: Direct): string =>
   p.in === "uid" ? "request.auth.uid" : p.in === "email" ? "request.auth.token.email" : p.in === "token" ? at("request.auth.token", p.path) : at(`get(/databases/$(database)/documents/${p.doc.replaceAll("{uid}", "$(request.auth.uid)").replaceAll("{email}", "$(request.auth.token.email)")}).data`, p.path);
-const same = (p: Part, what: string): string => ("list" in p && p.list ? `${what} in ${sayPart(p)}` : p.in === "uid" || p.in === "email" ? `${what} == ${sayPart(p)}` : `${sayPart(p)} == ${what}`);
+const same = (p: Direct, what: string): string => ("list" in p && p.list ? `${what} in ${sayPart(p)}` : p.in === "uid" || p.in === "email" ? `${what} == ${sayPart(p)}` : `${sayPart(p)} == ${what}`);
 
-const compared = (o: OwnerField, data: string): string => {
+/** Looking the caller up in the record this id leads to: being among a team's members, or in its list of them. */
+function lookedUp({ doc, field }: Through, id: string, data: string): string {
+  const path = `/databases/$(database)/documents/${doc.replace(/\{([\w.$]+)\}/g, (_, n: string) => `$(${n === "id" ? id : n === "uid" ? "request.auth.uid" : n === "email" ? "request.auth.token.email" : n.startsWith("data.") ? at(data, n.slice(5).split(".")) : n})`)}`;
+  return field ? compared(field, `get(${path}).data`) : `exists(${path})`;
+}
+
+const compared = (o: Pick<OwnerField, "path" | "how" | "of">, data: string): string => {
+  if (o.of.in === "record") return lookedUp(o.of, at(data, o.path), data);
   const me = sayPart(o.of);
   if (o.how === "list") return `${me} in ${at(data, o.path)}`;
   if (o.how === "map") return `${me} in ${at(data, o.path)}.keys()`;
   return same(o.of, at(data, o.path));
 };
 
+/** Whose it is first of all. In a team that's the whole team, and not only whoever made it there. */
+const mainOwner = (c: Collection): OwnerField | undefined => c.owners.find((o) => o.of.in === "record" && o.of.field?.how !== "is") ?? c.owners[0];
+
 /** The condition that's true only for a record's owner. Undefined when records of this kind belong to nobody. */
 export function ownerTest(c: Collection, { collections: all, doors }: Pick<Model, "collections" | "doors">, creating: boolean): string | undefined {
   const names = [...c.shown.matchAll(/\{(\w+)\}/g)].map((m) => m[1]!);
   const mine = c.byUser.map(Boolean).lastIndexOf(true);
-  if (c.owners.length && !(mine === c.names.length - 1)) return compared(c.owners[0]!, creating ? "request.resource.data" : "resource.data");
-  if (mine >= 0) return c.byUser[mine]!.in === "uid" ? `request.auth.uid == ${names[mine]}` : same(c.byUser[mine]!, names[mine]!);
+  const main = mainOwner(c);
+  if (main && mine !== c.names.length - 1) {
+    if (!creating) return compared(main, "resource.data");
+    // A new one has to be in a team of theirs, and in their own name.
+    const all = main.of.in === "record" ? [main, ...c.owners.filter((o) => o !== main && o.how === "is" && o.of.in === "uid")] : [main];
+    return all.map((o) => compared(o, "request.resource.data")).join(" && ");
+  }
+  const by = c.byUser[mine];
+  if (by) return by.in === "uid" ? `request.auth.uid == ${names[mine]}` : by.in === "record" ? lookedUp(by, names[mine]!, "resource.data") : same(by, names[mine]!);
   // Through a list of who's in it.
   const door = doors.find((d) => `${c.key}/`.startsWith(`${d.slice(0, d.lastIndexOf("/{}/"))}/`) && !(creating && d.split("/{}/").length === c.names.length + 1));
   if (door) {
@@ -40,7 +58,7 @@ export function ownerTest(c: Collection, { collections: all, doors }: Pick<Model
     const parent = all.find((x) => x.key === c.names.slice(0, i).join("/{}/"));
     if (!parent?.owners.length) continue;
     const path = parent.names.map((n, j) => `${n}/$(${names[j]})`).join("/");
-    return compared(parent.owners[0]!, `get(/databases/$(database)/documents/${path}).data`);
+    return compared(mainOwner(parent)!, `get(/databases/$(database)/documents/${path}).data`);
   }
   return undefined;
 }
@@ -49,7 +67,9 @@ export function ownerTest(c: Collection, { collections: all, doors }: Pick<Model
 const conditionOf = (allow: Allow): string => allow.text.replace(/^allow[^:]*:?\s*(if\s+)?/, "").trim();
 const both = (a: string, b: string): string => {
   const kept = (s: string) => (/\|\||\?/.test(s) ? `(${s})` : s);
-  return a && a !== "true" ? `${kept(a)} && ${kept(b)}` : b;
+  // What's asked already needn't be asked twice.
+  const more = /\|\||\?/.test(a + b) ? b : b.split(" && ").filter((x) => !a.split(" && ").includes(x)).join(" && ");
+  return a && a !== "true" ? (more ? `${kept(a)} && ${kept(more)}` : a) : b;
 };
 
 /** The whole line again, with these operations asking for something else. Undefined takes them out of it. */
@@ -130,7 +150,8 @@ function fixOf(hole: Hole, allow: Allow, c: Collection, model: Model, staff: str
   const wide = allow.path.some((s) => "rest" in s && s.rest) || Boolean(c.probe);
   const owned = ownerTest(c, model, false);
   const or = test ? ` || ${test}` : "";
-  const kept = c.owners[0] && !c.byUser.at(-1) && c.owners[0].path.length === 1 ? c.owners[0].path[0] : undefined;
+  const main = mainOwner(c);
+  const kept = main && !c.byUser.at(-1) && main.path.length === 1 ? main.path[0] : undefined;
   // What else the rule checks stays: only who it's for changes.
   const checks = waysOf(allow.condition, envOf(allow)).some((w) => w.some((l) => /\bresource\b/.test(model.rules.text.slice(l.expr.at, l.expr.end))));
   const lines = (ops: Op[], now = ""): string[] => {

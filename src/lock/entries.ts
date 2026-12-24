@@ -93,7 +93,7 @@ const guessed = (config: Config, kind: "public" | "shared", action: string): boo
 
 /** "published=true,room.open=true" as words. */
 export const sayWhen = (when: string): string =>
-  when.split(",").map((c) => c.replace(/^([^=]*)=(.*)$/, (_, k: string, v: string) => (v === "true" ? `${k} is true` : v === "none" ? `${k} is missing` : v === "set" ? `${k} is as the rule asks` : `${k} is ${v}`))).join(" and ");
+  when.split(",").map((c) => c.replace(/^([^=]*)=(.*)$/, (_, k: string, v: string) => (v === "true" ? `${k} is true` : v === "none" ? `${k} is missing` : v === "set" ? `${k} is as the rule asks` : v === "(known)" ? `${k} is one they know` : `${k} is ${v}`))).join(" and ");
 /** Every part of it is a field that says who a record is for, like published. */
 const sharesIt = (when: string): boolean => when.split(",").every((c) => SHARED_WORD.test(c.split("=")[0]!));
 
