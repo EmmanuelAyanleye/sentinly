@@ -1,0 +1,145 @@
+// `sentinly`, and nothing else, on Firestore rules, with Firebase's real emulator: the planted holes
+// are found and named with their rule, safe rules come back clean, and nothing is left running.
+// Needs Java 21 or newer and the Firebase CLI. The unit tests do the rest with a stand-in.
+// Usage: node e2e/firebase-checks.mjs (after npm run build)
+import { spawn } from "node:child_process";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const cli = join(root, "dist", "cli.js");
+const work = realpathSync(mkdtempSync(join(tmpdir(), "sentinly-fb-checks-")));
+const temp = join(work, "temp");
+mkdirSync(temp);
+process.on("exit", () => rmSync(work, { recursive: true, force: true, maxRetries: 5 }));
+
+let failed = 0;
+const check = (name, ok, detail = "") => {
+  if (!ok) failed++;
+  console.log(`${ok ? "✓" : "✗"} ${name}${ok || !detail ? "" : `\n    ${String(detail).trim().split("\n").slice(-25).join("\n    ")}`}`);
+};
+const run = (cwd, args = [], { env = {}, until, signal: how = "SIGINT" } = {}) =>
+  new Promise((done) => {
+    const child = spawn(process.execPath, [cli, ...args], { cwd, env: { ...process.env, TMPDIR: temp, TEMP: temp, TMP: temp, ...env } });
+    let out = "";
+    const hear = (c) => {
+      out += c;
+      if (until?.test(out)) {
+        until = undefined;
+        // A moment into it, the way a person would.
+        setTimeout(() => child.kill(how), 3_000);
+      }
+    };
+    child.stdout.on("data", hear);
+    child.stderr.on("data", hear);
+    child.on("close", (code, signal) => done({ code: code ?? signal, out }));
+  });
+const project = (name, files) => {
+  const dir = join(work, name);
+  mkdirSync(dir);
+  for (const [f, text] of Object.entries(files)) writeFileSync(join(dir, f), text);
+  return dir;
+};
+const demo = (name, as = name) => {
+  const dir = join(work, as);
+  cpSync(join(root, "demos", name), dir, { recursive: true, filter: (p) => !/^(sentinly.*|HOLES\.md|README\.md)$/.test(basename(p)) });
+  return dir;
+};
+const risky = (out) => [...out.matchAll(/^ {2}✗ (.*) \(firestore\.rules line \d+\)$/gm)].map((m) => m[1]).sort();
+const same = (a, b) => JSON.stringify(a) === JSON.stringify([...b].sort());
+const rules = (body) => `rules_version = '2';\nservice cloud.firestore {\n  match /databases/{database}/documents {\n    ${body}\n  }\n}\n`;
+
+const HOLES = [
+  "A customer can make themselves an admin: they may write role in their own user record.",
+  "A customer can read other people's orders.",
+  "A customer can give their own order to somebody else, by changing userId.",
+  "A customer can add addresses in other people's names.",
+  "A customer can change and delete other people's reviews.",
+  "Anyone, even signed out, can read any message.",
+  "A customer can change and delete any setting.",
+];
+const MEMBER = "function member(p) { return exists(/databases/$(database)/documents/teams/$(p)/members/$(request.auth.uid)); }";
+const SHAPES = {
+  "test mode": ["match /{document=**} { allow read, write: if request.time < timestamp.date(2100, 1, 1); }", ["Anyone, even signed out, can read, add, change and delete anything, in any collection."]],
+  "an organisation in the sign-in": ["match /orgs/{org}/files/{f} { allow read, write: if request.auth.token.orgId == org; }", []],
+  "members who add themselves": [`${MEMBER} match /teams/{p} { allow read: if member(p); match /members/{uid} { allow read: if member(p); allow write: if request.auth.uid == uid; } }`, ["A user can let themselves into somebody else's team, by adding a member record for themselves."]],
+  "strict checks on what's sent": [
+    `match /todos/{id} { allow read, delete: if request.auth.uid == resource.data.ownerId;
+      allow create: if request.resource.data.keys().hasOnly(['ownerId', 'title', 'createdAt', 'rank']) && request.resource.data.title.matches('^[A-Z].*') && request.resource.data.rank is int && request.resource.data.rank in [1, 2, 3] && request.resource.data.ownerId == request.auth.uid && request.resource.data.createdAt == request.time;
+      allow update: if resource.data.ownerId == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'rank']); }`,
+    [],
+  ],
+};
+
+const jobs = [
+  async () => {
+    const dir = demo("firebase");
+    const r = await run(dir, ["--yes", "--no-open"]);
+    check("finds exactly the planted holes, each with its rule", r.code === 0 && same(risky(r.out), HOLES), r.out);
+    const html = existsSync(join(dir, "sentinly/report.html")) ? readFileSync(join(dir, "sentinly/report.html"), "utf8") : "";
+    check("the report has the rule and a fix", html.includes("The rule that lets it through, in match /orders/{orderId}") && html.includes("allow read: if resource.data.userId == request.auth.uid || isAdmin();"));
+    check("only sentinly.yml and sentinly/ are new", readdirSync(dir).sort().join() === "firebase.json,firestore.rules,sentinly,sentinly.yml,src", readdirSync(dir).join());
+  },
+  async () => {
+    const dir = demo("firebase-safe");
+    const first = await run(dir, ["--yes", "--no-open"]);
+    check("safe rules come back clean", first.code === 0 && first.out.includes("Nothing looks risky"), first.out);
+    check("nothing the rules allow was left untried", !first.out.includes("Nobody got through"), first.out);
+    const second = await run(dir, ["--yes", "--no-open"]);
+    check("a second run shows nothing changed", second.code === 0, second.out);
+    const file = join(dir, "firestore.rules");
+    writeFileSync(file, readFileSync(file, "utf8").replace("allow read, delete: if signedIn() && (resource.data.userId == request.auth.uid || isAdmin());", "allow read, delete: if signedIn();"));
+    const third = await run(dir, ["check"]);
+    check("check fails when a rule is loosened, and says how", third.code === 1 && /orders?/.test(third.out), third.out);
+    const doctor = await run(dir, ["doctor"]);
+    check("doctor is happy", doctor.code === 0 && doctor.out.includes("Firebase's emulator runs them"), doctor.out);
+  },
+  ...Object.entries(SHAPES).map(([name, [body, sentences]], i) => async () => {
+    const r = await run(project(`shape-${i}`, { "firestore.rules": rules(body) }), ["--yes", "--no-open"]);
+    check(name, r.code === 0 && same(risky(r.out), sentences) && !r.out.includes("Nobody got through"), r.out);
+  }),
+  async () => {
+    // Sentinly can read these. Firebase can't: there's no such type.
+    const dir = project("refused", { "firestore.rules": rules("match /a/{b} { allow read: if resource.data.x is strin; }") });
+    const r = await run(dir, ["--yes", "--no-open"]);
+    check("passes on what Firebase says is wrong, and leaves nothing", r.code !== 0 && r.out.includes("firestore.rules") | r.out.includes("your rules") && !existsSync(join(dir, "sentinly.yml")), r.out);
+  },
+  async () => {
+    const dir = project("bare", { "firestore.rules": rules("match /a/{b} { allow read: if true; }") });
+    const r = await run(dir, ["--yes", "--no-open"], { env: { PATH: temp, Path: temp, JAVA_HOME: "" } });
+    check("says to install the Firebase CLI, and starts nothing", r.code !== 0 && r.out.includes("npm install -g firebase-tools") && !existsSync(join(dir, "sentinly.yml")), r.out);
+  },
+  async () => {
+    if (process.platform === "win32") return;
+    const r = await run(demo("firebase", "stopped"), ["--yes", "--no-open", "--verbose"], { until: /Starting Firebase's/ });
+    check("Ctrl+C stops it", r.code !== 0, r.out);
+  },
+  async () => {
+    if (process.platform === "win32") return;
+    const own = join(work, "killed-temp");
+    mkdirSync(own);
+    const r = await run(demo("firebase", "killed"), ["--yes", "--no-open", "--verbose"], { until: /Starting Firebase's/, signal: "SIGKILL", env: { TMPDIR: own } });
+    check("a killed Sentinly ends too", r.code === "SIGKILL", r.out);
+  },
+];
+// The emulators are heavy: three at a time.
+let next = 0;
+await Promise.all([1, 2, 3].map(async () => { while (next < jobs.length) await jobs[next++](); }));
+
+// What stops the emulator after Ctrl+C or a kill takes its time over it.
+await new Promise((ok) => setTimeout(ok, 12_000));
+check("no temporary folder is left", ![...readdirSync(temp), ...(existsSync(join(work, "killed-temp")) ? readdirSync(join(work, "killed-temp")) : [])].some((n) => n.startsWith("sentinly-firebase-")), readdirSync(temp).join("\n"));
+if (process.platform === "linux") {
+  const alive = readdirSync("/proc").filter((p) => /^\d+$/.test(p)).filter((p) => {
+    try {
+      return readFileSync(`/proc/${p}/environ`, "utf8").includes(work);
+    } catch {
+      return false;
+    }
+  });
+  check("no emulator is left running", alive.length === 0, alive.map((p) => readFileSync(`/proc/${p}/cmdline`, "utf8").replaceAll("\0", " ").slice(0, 200)).join("\n"));
+}
+console.log(failed ? `\n${failed} failed` : "\nAll passed");
+process.exitCode = failed ? 1 : 0;

@@ -1,0 +1,340 @@
+// Firebase's own Firestore emulator, on this computer only. It runs in a temporary folder with a copy
+// of the rules and a project id that starts with "demo-", which Firebase never looks up online. The
+// Firebase CLI gets no sign-in, no keys and none of the project's settings, so the developer's real
+// project can't be reached even by mistake.
+import { spawn, spawnSync, type ChildProcess } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { delimiter, dirname, join } from "node:path";
+import { freePort, PASSED_ON, stopWithUs } from "../copy/copy.js";
+import { DocPath, isData, LatLng, Time, type Data, type Me, type V } from "./solve.js";
+
+/** Something the developer has to install or put right. The message is the whole story. */
+export class EmulatorError extends Error {}
+
+const WINDOWS = process.platform === "win32";
+
+// ---------- what has to be installed ----------
+
+/** Folders Java may be in without being on the PATH: where JAVA_HOME says, and where Homebrew leaves it. */
+const JAVA_PLACES = ["/opt/homebrew/opt/openjdk/bin", "/opt/homebrew/opt/openjdk@21/bin", "/usr/local/opt/openjdk/bin", "/usr/local/opt/openjdk@21/bin"];
+
+export interface Tools {
+  /** The Firebase CLI to run. */
+  firebase: string;
+  version: string;
+  /** A folder to put first on the PATH, when Java isn't on it. */
+  javaFolder?: string;
+}
+
+const HOW_JAVA: Partial<Record<NodeJS.Platform, string>> = { darwin: "brew install openjdk", win32: "winget install EclipseAdoptium.Temurin.21.JDK", linux: "sudo apt install default-jre" };
+const NOTHING = "Nothing was started or changed.";
+
+/** 21, from what java -version says. Undefined when there's no Java: macOS has a program called java that only says so. */
+export function javaVersion(run: { status: number | null; stdout?: string; stderr?: string }): number | undefined {
+  if (run.status !== 0) return undefined;
+  const m = /version "?(\d+)(?:\.(\d+))?/.exec(`${run.stderr ?? ""}\n${run.stdout ?? ""}`);
+  return m ? Number(m[1] === "1" ? m[2] : m[1]) : undefined;
+}
+
+function firebaseIn(dir: string, path: string): string | undefined {
+  const names = WINDOWS ? ["firebase.cmd", "firebase.exe"] : ["firebase"];
+  const folders: string[] = [];
+  for (let at = dir; ; at = dirname(at)) {
+    folders.push(join(at, "node_modules", ".bin"));
+    if (dirname(at) === at) break;
+  }
+  return [...folders, ...path.split(delimiter).filter(Boolean)].flatMap((f) => names.map((n) => join(f, n))).find((p) => statSync(p, { throwIfNoEntry: false })?.isFile());
+}
+
+const quoted = (s: string) => `"${s}"`;
+const runTool = (command: string, args: string[], env: NodeJS.ProcessEnv) =>
+  WINDOWS ? spawnSync([quoted(command), ...args].join(" "), { encoding: "utf8", shell: true, env, timeout: 60_000 }) : spawnSync(command, args, { encoding: "utf8", env, timeout: 60_000 });
+
+/** Both programs the emulator needs, or what to install, in one message. */
+export function findTools(dir: string, env: NodeJS.ProcessEnv = process.env): Tools {
+  const path = env.PATH ?? env.Path ?? "";
+  const firebase = firebaseIn(dir, path);
+  const version = firebase ? (/\d+\.\d+\.\d+/.exec(runTool(firebase, ["--version"], env).stdout ?? "")?.[0] ?? "") : "";
+  // Newer versions of the CLI want a newer Java.
+  const least = !version || Number(version.split(".")[0]) >= 15 ? 21 : 11;
+  let java: number | undefined;
+  let javaFolder: string | undefined;
+  for (const folder of [undefined, ...(env.JAVA_HOME ? [join(env.JAVA_HOME, "bin")] : []), ...(WINDOWS ? [] : JAVA_PLACES)]) {
+    if (folder && !existsSync(join(folder, WINDOWS ? "java.exe" : "java"))) continue;
+    const found = javaVersion(runTool(folder ? join(folder, "java") : "java", ["-version"], env));
+    if (found === undefined || found <= (java ?? 0)) continue;
+    [java, javaFolder] = [found, folder];
+    if (found >= least) break;
+  }
+  const missing: string[] = [];
+  if (java === undefined || java < least) {
+    const how = HOW_JAVA[process.platform];
+    missing.push(`Java ${least} or newer${java === undefined ? "" : ` (you have Java ${java})`}. ${how ? `Install it with: ${how}\n    or download it from https://adoptium.net` : "Download it from https://adoptium.net"}`);
+  }
+  if (!firebase) missing.push("The Firebase CLI. Install it with: npm install -g firebase-tools");
+  if (missing.length) {
+    throw new EmulatorError(`To test your Firestore rules, Sentinly runs them in Firebase's local emulator, and that needs ${missing.length === 1 ? "something" : "two things"} you don't have yet:\n${missing.map((m) => `  - ${m}`).join("\n")}\nThen run sentinly again. ${NOTHING}`);
+  }
+  return { firebase: firebase!, version, ...(javaFolder ? { javaFolder } : {}) };
+}
+
+// ---------- Firestore's way of writing values ----------
+
+export type Wire = Record<string, unknown>;
+
+export function toWire(v: V): Wire {
+  if (v === null) return { nullValue: null };
+  if (typeof v === "string") return { stringValue: v };
+  if (typeof v === "boolean") return { booleanValue: v };
+  if (typeof v === "number") return Number.isInteger(v) ? { integerValue: String(v) } : { doubleValue: v };
+  if (Array.isArray(v)) return { arrayValue: { values: v.map(toWire) } };
+  if (v instanceof Time) return { timestampValue: new Date(v.ms).toISOString() };
+  if (v instanceof LatLng) return { geoPointValue: { latitude: v.lat, longitude: v.lng } };
+  if (v instanceof DocPath) return { stringValue: v.path };
+  if (isData(v)) return { mapValue: { fields: fieldsToWire(v) } };
+  return { nullValue: null };
+}
+export const fieldsToWire = (d: Data): Record<string, Wire> => Object.fromEntries(Object.entries(d).map(([k, v]) => [k, toWire(v)]));
+
+/** user.name, with the quotes Firestore wants around anything that isn't a plain word. */
+const fieldPath = (path: string[]): string => path.map((p) => (/^[A-Za-z_]\w*$/.test(p) ? p : `\`${p.replace(/[\\`]/g, "\\$&")}\``)).join(".");
+
+/** The times only the database can fill in, taken out of the fields they're in. */
+function serverTimes(d: Data, at: string[] = []): { fields: Data; times: string[] } {
+  const fields: Data = {};
+  const times: string[] = [];
+  for (const [k, v] of Object.entries(d)) {
+    if (v instanceof Time && v.now) times.push(fieldPath([...at, k]));
+    else if (isData(v)) {
+      const inner = serverTimes(v, [...at, k]);
+      fields[k] = inner.fields;
+      times.push(...inner.times);
+    } else fields[k] = v;
+  }
+  return { fields, times };
+}
+
+const part = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
+
+/** Sign-in the way Firebase's own rules tests do it: a token nobody signed, which only the emulator takes. */
+export function tokenFor(project: string, me: Me): string {
+  const now = Math.floor(Date.now() / 1000);
+  const { firebase, ...rest } = me.token;
+  const claims = Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, v instanceof Time ? Math.floor(v.ms / 1000) : v]));
+  return `${part({ alg: "none", type: "JWT" })}.${part({ iss: `https://securetoken.google.com/${project}`, aud: project, iat: now, exp: now + 3600, auth_time: now, sub: me.uid, user_id: me.uid, firebase: { sign_in_provider: "password", identities: {}, ...(isData(firebase) ? firebase : {}) }, ...claims })}.`;
+}
+
+export interface Answer {
+  status: number;
+  text: string;
+  json: unknown;
+}
+export type Write = { set: string; data: Data; when?: "new" | "there" } | { remove: string; when?: "there" };
+/** One part of a query: a field that has to be, or has to hold, a value. */
+export interface Filter {
+  field: string[];
+  holds?: boolean;
+  value: V;
+}
+
+/** Whoever asks: a signed-in user, nobody, or Sentinly itself, which the rules don't apply to. */
+export type Asker = Me | undefined | "admin";
+
+export class Emulator {
+  constructor(
+    readonly origin: string,
+    readonly project: string,
+    private readonly end: () => Promise<void> = async () => {},
+  ) {}
+
+  private get root(): string {
+    return `projects/${this.project}/databases/(default)/documents`;
+  }
+
+  private async send(method: string, path: string, body: unknown, as: Asker): Promise<Answer> {
+    const token = as === "admin" ? "owner" : as && tokenFor(this.project, as);
+    const res = await fetch(`${this.origin}${path}`, {
+      method,
+      headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      signal: AbortSignal.timeout(30_000),
+    });
+    const text = await res.text();
+    let json: unknown;
+    try {
+      json = JSON.parse(text);
+    } catch {
+      json = undefined;
+    }
+    return { status: res.status, text, json };
+  }
+
+  private url = (path: string) => `/v1/${this.root}/${path.split("/").map(encodeURIComponent).join("/")}`;
+
+  get(path: string, as: Asker): Promise<Answer> {
+    return this.send("GET", this.url(path), undefined, as);
+  }
+
+  write(writes: Write[], as: Asker): Promise<Answer> {
+    const all = writes.map((w) => {
+      const exists = w.when === undefined ? {} : { currentDocument: { exists: w.when === "there" } };
+      if ("remove" in w) return { delete: `${this.root}/${w.remove}`, ...exists };
+      const { fields, times } = serverTimes(w.data);
+      return { update: { name: `${this.root}/${w.set}`, fields: fieldsToWire(fields) }, ...(times.length ? { updateTransforms: times.map((fieldPath) => ({ fieldPath, setToServerValue: "REQUEST_TIME" })) } : {}), ...exists };
+    });
+    return this.send("POST", `/v1/${this.root}:commit`, { writes: all }, as);
+  }
+
+  /** The documents of one collection, "users/abc/orders", that match every filter. */
+  list(collection: string, filters: Filter[], limit: number, as: Asker): Promise<Answer> {
+    const cut = collection.lastIndexOf("/");
+    const [parent, id] = [collection.slice(0, Math.max(cut, 0)), collection.slice(cut + 1)];
+    const each = filters.map((f) => ({ fieldFilter: { field: { fieldPath: fieldPath(f.field) }, op: f.holds ? "ARRAY_CONTAINS" : "EQUAL", value: toWire(f.value) } }));
+    const where = each.length > 1 ? { compositeFilter: { op: "AND", filters: each } } : each[0];
+    return this.send("POST", `${parent ? this.url(parent) : `/v1/${this.root}`}:runQuery`, { structuredQuery: { from: [{ collectionId: id }], ...(where ? { where } : {}), limit } }, as);
+  }
+
+  /** Load rules. This also forgets which of them have been used. Gives back what Firebase warns about. */
+  async useRules(text: string): Promise<string[]> {
+    const res = await this.send("PUT", `/emulator/v1/projects/${this.project}:securityRules`, { rules: { files: [{ name: "security.rules", content: text }] } }, "admin");
+    const issues = (res.json as { issues?: Array<{ severity?: string; description?: string; sourcePosition?: { line?: number } }> } | undefined)?.issues ?? [];
+    const wrong = issues.find((i) => i.severity === "ERROR");
+    if (wrong) throw new EmulatorError(`Firebase can't use your rules: line ${wrong.sourcePosition?.line ?? "?"}: ${wrong.description ?? "there's a mistake"}`);
+    if (res.status !== 200) {
+      const said = String((res.json as { error?: { message?: string } } | undefined)?.error?.message ?? res.text).replace(/^Error compiling rules:\s*/, "").replace(/\bL(\d+):\d+/g, "line $1:").replace(/\s+/g, " ").trim();
+      throw new EmulatorError(`Firebase can't use your rules: ${said}`);
+    }
+    return [...new Set(issues.filter((i) => i.severity !== "ERROR" && !/unused/i.test(i.description ?? "")).map((i) => `line ${i.sourcePosition?.line ?? "?"}: ${(i.description ?? "").replace(/\.$/, "")}`))];
+  }
+
+  /** Where in the rules something came out true since they were loaded, as start and end. */
+  async madeTrue(): Promise<Array<{ at: number; end: number }>> {
+    const res = await this.send("GET", `/emulator/v1/projects/${this.project}:ruleCoverage`, undefined, "admin");
+    interface Seen {
+      sourcePosition?: { currentOffset?: number; endOffset?: number };
+      values?: Array<{ value?: { boolValue?: boolean } }>;
+    }
+    const all = (res.json as { report?: Seen[] } | undefined)?.report ?? [];
+    return all.filter((r) => r.values?.some((v) => v.value?.boolValue === true)).map((r) => ({ at: r.sourcePosition?.currentOffset ?? 0, end: r.sourcePosition?.endOffset ?? 0 }));
+  }
+
+  stop(): Promise<void> {
+    return this.end();
+  }
+}
+
+// ---------- starting and stopping ----------
+
+/**
+ * The CLI, with something beside it that notices when Sentinly is gone, however it went: the pipe
+ * Sentinly holds closes. Then the CLI is asked to stop, once, which is how it stops the emulator it
+ * started. A second time would make it leave that behind. What's still there after a while is
+ * stopped by its port, and the folder goes. $0 is the folder, $1 the port, and the rest the command.
+ */
+const BESIDE = `port=$1; shift; exec 3<&0
+(cat <&3; kill -INT 0; sleep 10; pkill -KILL -f -- "--port $port --websocket_port"; rm -rf "$0"; kill -KILL 0) >/dev/null 2>&1 &
+"$@" 3<&- </dev/null`;
+
+/** Start it on ports nobody uses, and wait until it answers. */
+export async function startEmulator(rules: string, tools: Tools, log: (line: string) => void = () => {}, env: NodeJS.ProcessEnv = process.env): Promise<Emulator> {
+  for (let left = 2; ; left--) {
+    try {
+      return await startOnce(rules, tools, log, env);
+    } catch (err) {
+      // Another program took a port between finding it and using it.
+      if (!left || !(err instanceof EmulatorError) || !/port (is )?taken|EADDRINUSE/i.test(err.message)) throw err;
+    }
+  }
+}
+
+async function startOnce(rules: string, tools: Tools, log: (line: string) => void, env: NodeJS.ProcessEnv): Promise<Emulator> {
+  const dir = mkdtempSync(join(tmpdir(), "sentinly-firebase-"));
+  const project = `demo-sentinly-${randomBytes(4).toString("hex")}`;
+  const [port, websocketPort, hub, logging] = [await freePort(), await freePort(), await freePort(), await freePort()];
+  const on = (p: number) => ({ host: "127.0.0.1", port: p });
+  writeFileSync(join(dir, "firestore.rules"), rules);
+  writeFileSync(join(dir, "firebase.json"), JSON.stringify({ firestore: { rules: "firestore.rules" }, emulators: { singleProjectMode: true, firestore: { ...on(port), websocketPort }, hub: on(hub), logging: on(logging), ui: { enabled: false } } }));
+  // The CLI keeps its sign-in in its settings folder: here it gets an empty one.
+  const settings = join(dir, "settings");
+  mkdirSync(settings);
+  const temp = join(dir, "temp");
+  mkdirSync(temp);
+  const kept = Object.fromEntries(Object.entries(env).filter(([k]) => PASSED_ON.test(k) || /^(JAVA_HOME|FIREBASE_EMULATORS_PATH|https?_proxy|no_proxy)$/i.test(k)));
+  const pathKey = Object.keys(kept).find((k) => /^path$/i.test(k)) ?? "PATH";
+  if (tools.javaFolder) kept[pathKey] = `${tools.javaFolder}${delimiter}${kept[pathKey] ?? ""}`;
+  const childEnv = { ...kept, XDG_CONFIG_HOME: settings, TMPDIR: temp, TEMP: temp, TMP: temp, CI: "1", NO_UPDATE_NOTIFIER: "1" };
+
+  const args = ["emulators:start", "--only", "firestore", "--project", project];
+  const child: ChildProcess = WINDOWS
+    ? spawn([quoted(tools.firebase), ...args].join(" "), { cwd: dir, env: childEnv, shell: true, stdio: ["ignore", "pipe", "pipe"] })
+    : spawn("/bin/sh", ["-c", BESIDE, dir, String(port), tools.firebase, ...args], { cwd: dir, env: childEnv, detached: true, stdio: ["pipe", "pipe", "pipe"] });
+  let said = "";
+  let over = false;
+  const hear = (d: Buffer) => (said = (said + d.toString()).slice(-20_000));
+  child.stdout?.on("data", hear);
+  child.stderr?.on("data", hear);
+  const ended = new Promise<void>((ok) => {
+    child.on("error", () => ((over = true), ok()));
+    child.on("close", () => ((over = true), ok()));
+  });
+  const kill = (signal: NodeJS.Signals) => {
+    if (child.pid === undefined) return;
+    try {
+      if (WINDOWS) spawnSync("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" });
+      else process.kill(-child.pid, signal);
+    } catch {
+      // already gone
+    }
+  };
+  const last = () => {
+    // Elsewhere the pipe is what tells it.
+    if (WINDOWS && !over) kill("SIGKILL");
+    rmSync(dir, { recursive: true, force: true, maxRetries: 3 });
+  };
+  const settled = stopWithUs(last);
+  const stop = async () => {
+    // Ctrl+C is how it's meant to be stopped: it closes the database it started.
+    kill("SIGINT");
+    await Promise.race([ended, new Promise((ok) => setTimeout(ok, 10_000))]);
+    // The emulator is in a group of its own.
+    if (!WINDOWS && !over) spawnSync("pkill", ["-KILL", "-f", "--", `--port ${port} --websocket_port`], { stdio: "ignore" });
+    kill("SIGKILL");
+    await Promise.race([ended, new Promise((ok) => setTimeout(ok, 2_000))]);
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
+    settled();
+  };
+
+  const emulator = new Emulator(`http://127.0.0.1:${port}`, project, stop);
+  const from = Date.now();
+  let told = false;
+  for (;;) {
+    if (over) {
+      await stop();
+      throw new EmulatorError(`Firebase's emulator didn't start. ${whyNot(said)}`);
+    }
+    try {
+      const res = await fetch(`http://127.0.0.1:${port}/`, { signal: AbortSignal.timeout(2_000) });
+      if (res.ok) break;
+    } catch {
+      // not up yet
+    }
+    const fetching = /downloading/i.test(said);
+    if (fetching && !told) log("Firebase is downloading its Firestore emulator. That's once, and takes a minute or so");
+    told ||= fetching;
+    if (Date.now() - from > (fetching ? 600_000 : 90_000)) {
+      await stop();
+      throw new EmulatorError(`Firebase's emulator didn't answer in time. ${whyNot(said)}`);
+    }
+    await new Promise((ok) => setTimeout(ok, 150));
+  }
+  return emulator;
+}
+
+/** The line of the CLI's output that says what's wrong. */
+function whyNot(said: string): string {
+  const plain = said.replace(/\u001b\[[\d;]*m/g, "");
+  const line = plain.split("\n").map((l) => l.trim()).filter((l) => /error|could not|unable|no longer supports|failed/i.test(l)).at(-1);
+  return line ? `It said: ${line.replace(/^(error:|⚠|✖|i)\s*/i, "")}` : "Try it yourself with: firebase emulators:start --only firestore";
+}

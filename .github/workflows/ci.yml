@@ -159,6 +159,24 @@ jobs:
       # The real Prisma, better-sqlite3, drizzle and libsql: the developer's files stay the same.
       - run: node e2e/real-packages-checks.mjs
 
+  # Firestore rules, in Firebase's real emulator: the demo's planted holes, and safe rules that
+  # have to come back clean.
+  firebase:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+      - run: npm ci && npm run build
+      - run: npm install -g firebase-tools@15.33.0
+      - run: node e2e/firebase-checks.mjs
+
   # The PRD's acceptance list: every demo, plus one real open-source app (e2e/realapp).
   demo-sentinly:
     name: acceptance (demos and a real app)

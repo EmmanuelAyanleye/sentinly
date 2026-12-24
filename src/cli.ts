@@ -5,7 +5,7 @@ import { Command } from "commander";
 import { formatActions, formatDoctor, runDoctor } from "./commands/doctor.js";
 import { formatApprove, runApprove } from "./commands/approve.js";
 import { askInTerminal, formatAuto, runAuto } from "./commands/auto.js";
-import { alreadyThere } from "./commands/init.js";
+import { alreadyThere, nothingToSetUp } from "./commands/init.js";
 import { askInit, formatInit, InitCancelled, roleNameOf, runInit, type Answers } from "./commands/init-cli.js";
 import { formatCheck, runCheck } from "./commands/check.js";
 import { sentence } from "./report/hints.js";
@@ -27,7 +27,7 @@ const program = new Command()
 
 program
   .command("run", { isDefault: true })
-  .description("The one command: map this app on a throwaway copy of it, or, from the second time, show what changed. Same as plain: sentinly")
+  .description("The one command: map this app on a throwaway copy of it (or its Firestore rules in Firebase's local emulator), or, from the second time, show what changed. Same as plain: sentinly")
   .option("--yes", "don't ask anything: what Sentinly isn't sure is public counts as not public. If your sentinly.yml has no start, this also says your running app uses a test database")
   .option("--fix <ids...>", "say these guesses of Sentinly's are wrong, save that in sentinly.yml, and run again. The report has their ids")
   .option("--right <ids...>", "say these guesses are right, so they're no longer guesses")
@@ -92,6 +92,8 @@ program
     try {
       // Before any question, so no answer is typed for nothing.
       if (!opts.force && existsSync(resolve(process.cwd(), opts.file))) throw new InitCancelled(alreadyThere(opts.file));
+      const none = nothingToSetUp(process.cwd());
+      if (none) throw new InitCancelled(none);
       const answers = opts.yes || opts.json || !process.stdin.isTTY ? given : await askInit(process.cwd(), given);
       const outcome = runInit(process.cwd(), answers, { force: opts.force, file: opts.file, log: (line) => console.error(redact(line)) });
       console.log(opts.json ? JSON.stringify(outcome, null, 2) : formatInit(outcome));

@@ -42,7 +42,7 @@ reset: python manage.py flush --no-input
 | `version` | | Always `1` |
 | `app.url` | | Where the app runs. Must be `localhost`, `127.0.0.1` or `::1`. `--url` replaces it for one run |
 | `app.ready` | | A path that answers 2xx once the app is up. Waited for before a run |
-| `framework` | `auto` | `auto`, `fastapi`, `django`, `supabase` or `none`. Picks the helper and the fix hints' terms |
+| `framework` | `auto` | `auto`, `fastapi`, `django`, `supabase`, `firebase` or `none`. Picks the helper and the fix hints' terms |
 | `start` | | How Sentinly starts its own throwaway copy of the app for each run: `command`, `folder` (from this file's; one outside the project is refused), `prepare`, `env` (settings only the copy gets) and `settings`. See below |
 | `reset` | | A command that resets the test database, run before and after each run. Strongly recommended: without it, Sentinly only sends writes it can undo |
 
@@ -69,6 +69,26 @@ With it, `map`, `check`, `replay` and `doctor` each copy the project's code to a
 - **Routes added later:** each run compares the code with this file. A new route is tried when it needs nothing Sentinly doesn't know, and shows up as a change. One that needs a body or a record is named instead, and `check` exits 1, until you add it under `actions.bodies` or `resources`, or list it under `actions.ignore`.
 - **`app.url`** is only the address the lock file and the report show.
 - **`--url`** uses an app that's already running instead.
+
+### Firestore rules
+
+For a Firebase project, `npx sentinly` writes a much shorter file, and nothing else in this page applies but `roles`, `can_access_others`, `public`, `shared` and `assumptions`:
+
+```yaml
+version: 1
+framework: firebase
+firebase:
+  rules: firestore.rules   # from this file's folder, and inside the project
+roles: [customer, admin]
+can_access_others: [admin]
+shared: [GET /reviews]
+```
+
+Actions are written like an API's. For a collection matched as `/orders/{orderId}`: `GET /orders` lists, `POST /orders` creates, `GET /orders/{orderId}` reads one, and `PATCH` and `DELETE` on it update and delete.
+
+- **`roles`** are the kinds of user your rules tell apart. A name that isn't in the rules is tried as anybody who's signed in.
+- **`map`, `check`, `replay` and `doctor`** all run the rules in Firebase's local emulator, and stop it afterwards. There's no address to give, so `--url` is refused.
+- **In CI,** the job needs Java 21 and the Firebase CLI: `actions/setup-java`, then `npm install -g firebase-tools`.
 
 ## Where actions come from
 
@@ -137,6 +157,7 @@ Two accounts per role, plus one per role in a second organisation when `tenants`
 | `roles_not_tried` | `[]` | Kinds of user the code names that Sentinly couldn't make a test user of. Written by `npx sentinly`, and said at the end of every run |
 | `only` | `{}` | Actions only some roles may use, like `GET /api/admin/stats: [admin]`. Any other role that gets through is red |
 | `public` | `[]` | Actions anyone may use on purpose. Shown as expected |
+| `shared` | | Firestore rules only: actions that are on purpose for everyone who's signed in, on other people's records too |
 | `assumptions` | | Written by `sentinly`: why it put each action in `public` or left it out (`assumptions.public`), and each role in `can_access_others` or not (`assumptions.roles`), with `confidence` (`high` or `low`), `reason` and `by` (`guess`, or `you` once somebody corrected it with `--fix` or confirmed it with `--right`). The two lists are what counts; this only explains them |
 | `api_keys` | `{}` | Roles that sign in with a key: `of` (the role that owns it), `create` and `body` (how one is made), `key_field` (`key`), `header` (`X-API-Key`), `scheme` |
 | `denied_when` | `[]` | The app's own signs that a request was refused, like `{ status: 200, body_contains: '"success":false' }` |

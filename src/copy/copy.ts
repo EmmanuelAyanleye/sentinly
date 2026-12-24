@@ -200,7 +200,7 @@ function linkStore(from: string, to: string, places: Places): void {
 }
 
 /** A port nothing listens on right now. */
-async function freePort(): Promise<number> {
+export async function freePort(): Promise<number> {
   const server = createServer();
   await new Promise<void>((ok, bad) => server.once("error", bad).listen(0, "127.0.0.1", ok));
   const { port } = server.address() as { port: number };
@@ -209,7 +209,7 @@ async function freePort(): Promise<number> {
 }
 
 /** What the app's processes get from the developer's own environment: nothing that could hold a setting of theirs. */
-const PASSED_ON = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_.*|TZ|TERM|TMPDIR|TEMP|TMP|SystemRoot|SYSTEMROOT|windir|ComSpec|PATHEXT|APPDATA|LOCALAPPDATA|USERPROFILE|ProgramFiles.*|NVM_.*|VOLTA_HOME|FNM_.*|ASDF_.*|PNPM_HOME|BUN_INSTALL|COREPACK_.*)$/i;
+export const PASSED_ON = /^(PATH|HOME|USER|LOGNAME|SHELL|LANG|LC_.*|TZ|TERM|TMPDIR|TEMP|TMP|SystemRoot|SYSTEMROOT|windir|ComSpec|PATHEXT|APPDATA|LOCALAPPDATA|USERPROFILE|ProgramFiles.*|NVM_.*|VOLTA_HOME|FNM_.*|ASDF_.*|PNPM_HOME|BUN_INSTALL|COREPACK_.*)$/i;
 
 export interface StartSettings {
   /** The command, like npm run dev. */
@@ -244,9 +244,13 @@ export interface Copy {
 
 const alive = new Set<() => void>();
 let hooked = false;
-function stopWithUs(stopNow: () => void): void {
+/** Have this done if Sentinly ends before it could stop things itself. Call what it gives back once that's no longer needed. */
+export function stopWithUs(stopNow: () => void): () => void {
   alive.add(stopNow);
-  if (hooked) return;
+  if (!hooked) hook();
+  return () => alive.delete(stopNow);
+}
+function hook(): void {
   hooked = true;
   process.on("exit", () => {
     // Newest first: the app stops before its folder goes.

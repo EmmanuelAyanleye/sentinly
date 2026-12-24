@@ -48,11 +48,14 @@ export async function runReplay(id: string, options: RunOptionsBase = {}): Promi
   const now = entries.find((e) => e.id === entry.id);
   const t = result.tries.find((x) => entryId(x.action, x.role, x.target, passOf(x)) === entry.id && x.result === now?.result) ??
     result.tries.find((x) => entryId(x.action, x.role, x.target, passOf(x)) === entry.id);
-  const url = loaded.config.app.url.replace(/\/+$/, "");
+  const rules = loaded.config.framework === "firebase";
+  const url = rules ? "" : loaded.config.app.url.replace(/\/+$/, "");
   let curl: string | undefined;
   let noCurl: string | undefined;
   let csrf: string | undefined;
-  if (t && loaded.config.start) {
+  if (t && rules) {
+    noCurl = "It ran in Firebase's local emulator, which is stopped now, so there's no curl line to run.";
+  } else if (t && loaded.config.start) {
     noCurl = "It ran on Sentinly's own copy of the app, which is gone now, so there's no curl line to run against yours.";
   } else if (t && entry.role === "broken_token") {
     // The tampered sign-in is the whole finding, and printing it would print a token made from a real one.

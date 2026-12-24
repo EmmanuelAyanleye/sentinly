@@ -42,6 +42,27 @@ If your app has several kinds of user and keeps them in SQLite, Sentinly needs N
 
 If your app starts in an unusual way, say how: `npx sentinly --start "node server.js"`.
 
+## Firebase projects
+
+If your project has `firestore.rules`, the same command tests those rules:
+
+```bash
+npx sentinly
+```
+
+It needs two free programs, and says how to install whichever is missing: Java 21 or newer, and the Firebase CLI (`npm install -g firebase-tools`).
+
+1. It starts Firebase's own Firestore emulator on your computer, with a copy of your rules and an empty database.
+2. It works out your collections, whose each record is, and the kinds of user, from your rules and your code. It asks only about what it isn't sure of.
+3. It reads, lists, creates, updates and deletes as each kind of user and signed out, on their own records and on others'. It also tries to give a record away, take one over, and make itself an admin.
+4. The report names the rule that let each finding through, with its line, and what to write instead.
+
+**Your real Firebase project isn't used.** The emulator runs under a made-up project name, without your sign-in or keys, so it can't reach your data.
+
+Only Firestore's rules are tested so far. If your project also uses Storage, Realtime Database or Cloud Functions, the report says they weren't checked. An API in the same project isn't tested in that run either, and Sentinly says how to test it.
+
+Rules can ask for things Sentinly can't work out. When your rules let somebody do something and nobody it tried got through, it says so instead of calling that rule safe.
+
 ## Other apps
 
 For Postgres, MySQL and MongoDB apps, and for Python and Supabase projects, set it up in steps. Start your app locally against a test database, then:
@@ -52,7 +73,7 @@ sentinly doctor    # check the config: the app answers, every test account signs
 sentinly map       # try everything, write sentinly/sentinly.lock and open the report
 ```
 
-**Not yet:** Firebase projects, where security rules decide who may do what. A website without a server of its own has nothing for Sentinly to test.
+A website without a server or Firestore rules of its own has nothing for Sentinly to test.
 
 ## After the first map
 
@@ -132,7 +153,7 @@ npm ci && npm test && npm run build
 npm run build:binary      # bin/sentinly-<os>-<arch>, one file with Node inside
 ```
 
-The demo apps in [`demos/`](demos) have planted holes, and [`e2e/demo-checks.mjs`](e2e/demo-checks.mjs) checks Sentinly finds each one. [`e2e/realapp`](e2e/realapp) maps a real open-source app it wasn't built for. [`e2e/acceptance.mjs`](e2e/acceptance.mjs) runs both and goes through version 1's acceptance list item by item. CI runs it on every pull request.
+The demo apps in [`demos/`](demos) have planted holes, and [`e2e/demo-checks.mjs`](e2e/demo-checks.mjs) checks Sentinly finds each one. [`e2e/firebase-checks.mjs`](e2e/firebase-checks.mjs) does the same for the two Firebase demos, on Firebase's real emulator. [`e2e/realapp`](e2e/realapp) maps a real open-source app it wasn't built for. [`e2e/acceptance.mjs`](e2e/acceptance.mjs) runs both and goes through version 1's acceptance list item by item. CI runs it on every pull request.
 
 ## Licence
 

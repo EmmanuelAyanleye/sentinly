@@ -185,7 +185,10 @@ export const configSchema = z
       })
       .strict()
       .optional(),
-    framework: z.enum(["auto", "fastapi", "supabase", "django", "none"]).default("auto"),
+    framework: z.enum(["auto", "fastapi", "supabase", "django", "firebase", "none"]).default("auto"),
+    // For framework: firebase. The rules to test, from this file's folder. They run in Firebase's
+    // local emulator, so nothing else about the app has to be said.
+    firebase: z.object({ rules: z.string().min(1) }).strict().optional(),
     actions: z
       .object({
         openapi: z.string().min(1).optional(),
@@ -213,11 +216,14 @@ export const configSchema = z
     // reports. Any other role, or signed out, that gets through is red.
     only: z.record(action, z.array(roleName).min(1)).default({}),
     public: z.array(action).default([]),
+    // Reads that are for everyone who's signed in, whoever's record it is.
+    shared: z.array(action).default([]),
     // Why Sentinly put an action in public or left it out, and a role in can_access_others or not.
     // Written by `sentinly` and `sentinly --fix`. The lists above are what counts.
     assumptions: z
       .object({
         public: z.record(action, z.object({ public: z.boolean(), ...howSure }).strict()).default({}),
+        shared: z.record(action, z.object({ shared: z.boolean(), ...howSure }).strict()).optional(),
         roles: z.record(roleName, z.object({ allowed: z.boolean(), ...howSure }).strict()).default({}),
       })
       .strict()
@@ -264,6 +270,12 @@ export const configSchema = z
       list.forEach((role, i) => {
         if (!roles.has(role)) notARole(["only", act, i], role);
       });
+    }
+
+    if (cfg.framework === "firebase") {
+      if (!cfg.firebase) ctx.addIssue({ code: "custom", path: ["firebase", "rules"], message: "needed with framework: firebase: where your Firestore rules are, like firestore.rules" });
+      // The accounts are made in the emulator. Nothing below is about them.
+      return;
     }
 
     // API key roles: each is a role, made from accounts of another role.
@@ -418,6 +430,9 @@ export const signupGivesRole = (body: Record<string, unknown>): boolean => JSON.
 
 /** Does everything a run makes go away by itself: a reset command, or a throwaway copy? */
 export const cleansUp = (cfg: Pick<Config, "reset" | "start">): boolean => Boolean(cfg.reset || cfg.start);
+
+/** Does it run by itself, away from the developer's own app: a copy of it, or its rules in the emulator? */
+export const runsApart = (cfg: Pick<Config, "framework" | "start">): boolean => cfg.framework === "firebase" || Boolean(cfg.start);
 
 /**
  * The role signup gives every new account: signup_role, or the only role that signs in when

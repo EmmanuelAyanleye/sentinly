@@ -29,6 +29,8 @@ export interface LoadedConfig {
   /** Files and programs it was kept from, and what it ran that Sentinly can't see inside. */
   blocked?: string[];
   unwatched?: string[];
+  /** What a run of Firestore rules saw of each collection: what guesses about it are made from. */
+  firestore?: Pick<import("../firebase/run.js").Tries, "about" | "wild">;
   /** app.url as the file has it, when --url (SENTINLY_URL) or a throwaway copy replaced it for this run. */
   urlInFile?: string;
 }
@@ -54,6 +56,10 @@ export function interpolateEnv(value: unknown, env: NodeJS.ProcessEnv, missing: 
   return value;
 }
 
+/** With Firestore rules there's no address to call and nobody to sign up: the emulator takes whoever Sentinly says. */
+const NO_APP = { app: { url: "http://127.0.0.1" }, auth: { type: "header" }, accounts: { method: "manual", accounts: {} } };
+const isFirebase = (raw: unknown): raw is Record<string, unknown> => (raw as { framework?: unknown }).framework === "firebase";
+
 /** Parse config text. Throws ConfigError with one line per problem. */
 export function parseConfig(text: string, env: NodeJS.ProcessEnv = process.env): Config {
   let raw: unknown;
@@ -75,7 +81,7 @@ export function parseConfig(text: string, env: NodeJS.ProcessEnv = process.env):
     );
   }
 
-  const result = configSchema.safeParse(withEnv);
+  const result = configSchema.safeParse(isFirebase(withEnv) ? { ...NO_APP, ...withEnv } : withEnv);
   if (!result.success) {
     const problems = result.error.issues.map((issue) => {
       const where = issue.path.length > 0 ? issue.path.join(".") : "(top level)";
@@ -104,6 +110,13 @@ export function loadConfig(path = DEFAULT_CONFIG, cwd = process.cwd(), env = pro
   // --url (or SENTINLY_URL): the address to use this time, like the one a CI workflow starts the app on.
   // The local-only check applies to it like any other address.
   const urlInFile = config.app.url;
+  if (config.framework === "firebase") {
+    if (env.SENTINLY_URL) throw new ConfigError("--url can't be used here: this sentinly.yml is for Firestore rules, and those are only ever tested in Firebase's local emulator");
+    const rules = startFolder(dirname(abs), config.firebase!.rules);
+    if (rules === undefined) throw new ConfigError("The config file has problems", [`firebase.rules: ${config.firebase!.rules} is outside this project. Write it from this file's folder, like firestore.rules`]);
+    config.firebase!.rules = rules;
+    return { config, path: abs, dir: dirname(abs) };
+  }
   if (env.SENTINLY_URL) {
     if (config.accounts.method === "signup" && config.accounts.role_column) {
       throw new ConfigError("--url can't be used with accounts.role_column: roles are only ever written in Sentinly's own copy of the database, never in a running app's");

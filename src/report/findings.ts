@@ -4,6 +4,8 @@ import { hint } from "./hints.js";
 
 /** What's wrong, without which spelling, record or field showed it. */
 function causeOf(e: LockEntry): string {
+  // A security rule is one thing to fix, whatever it lets through. Raising oneself with it is another.
+  if (e.rule) return `rule|${e.verdict === "wrong" ? "wrong" : e.colour}|${e.rule.file}|${e.rule.line}|${e.rule.match}|${e.pass === "main" ? "" : e.pass}`;
   // A broken token or open CORS touches every action: one finding for the whole app.
   if (e.colour === "red" || e.verdict === "wrong") {
     if (e.pass.startsWith("broken_token")) return `app|${e.pass}`;

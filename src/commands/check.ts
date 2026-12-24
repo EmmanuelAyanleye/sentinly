@@ -1,5 +1,6 @@
 // `sentinly check`: the same run as map, compared with the lock file. Reports
 // only what changed, plus entries still marked wrong. Never changes the lock.
+import { projectName } from "../report/project.js";
 import { frameworkOf } from "./init.js";
 import { join } from "node:path";
 import { writeFileSync } from "node:fs";
@@ -14,6 +15,7 @@ import { contextFromLock, inScope, mergeScoped, type Scope } from "../lock/scope
 import { sentence } from "../report/hints.js";
 import { writeReport } from "../report/write.js";
 import { runMainPass, type RunResult } from "../run/engine.js";
+import { runFirebase } from "../firebase/check.js";
 import { copyLimits, withCopy } from "../copy/run.js";
 import { ensureGitignore } from "../run/store.js";
 import { saveRun } from "../run/store.js";
@@ -64,7 +66,7 @@ export interface CheckOutcome {
 export async function runAndBuild(loaded: LoadedConfig, options: RunOptionsBase & { keepAnswers?: boolean; save?: boolean; old?: Lock }) {
   const http = new HttpClient(options.fetchImpl);
   // With start in the config, the run gets a throwaway copy of the app, gone when it's done.
-  const result = await withCopy(loaded, options.log ?? (() => {}), () =>
+  const result = loaded.config.framework === "firebase" ? await runFirebase(loaded, options) : await withCopy(loaded, options.log ?? (() => {}), () =>
     runMainPass(loaded, http, {
       confirm: options.confirm ?? {},
       ...(options.log ? { log: options.log } : {}),
@@ -90,7 +92,7 @@ export async function runCheck(options: RunOptionsBase = {}): Promise<CheckOutco
   ensureGitignore(loaded.dir);
   writeFileSync(join(loaded.dir, STATE_DIR, PROPOSED_FILE), formatLock(proposed));
   const assumptions = assumptionsOf(loaded.config, proposed.entries);
-  const report = writeReport(loaded.dir, { run: result, lock: proposed, assumptions, framework: frameworkOf(loaded.dir, loaded.config.framework) });
+  const report = writeReport(loaded.dir, { run: result, project: projectName(loaded.dir), lock: proposed, assumptions, framework: frameworkOf(loaded.dir, loaded.config.framework) });
 
   const before = { ...lock, entries: lock.entries.filter((e) => inScope(scope, e)) };
   const after = { ...proposed, entries: proposed.entries.filter((e) => inScope(scope, e)) };

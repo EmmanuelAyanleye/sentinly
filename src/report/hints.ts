@@ -1,7 +1,7 @@
 // Plain sentences and suggested fixes for findings, from templates. No AI.
 import { splitAction } from "../auth/template.js";
 import { frameworkHint } from "../helpers/hints.js";
-import type { LockEntry } from "../lock/entries.js";
+import { sayWhen, type LockEntry } from "../lock/entries.js";
 
 function single(w: string): string {
   const word = w.replace(/[-_]/g, " ");
@@ -66,8 +66,64 @@ function dataOf(e: LockEntry): string {
   return `${listed(e.leaks.map((of, i) => `${of}'s ${listed(fields[i]!)}`))}${mixed}`;
 }
 
+const DOES = { get: "read", list: "read", create: "add", update: "change", delete: "delete" } as const;
+const plural = (word: string) => (/[^aeiou]y$/.test(word) ? `${word.slice(0, -1)}ies` : /(s|x|ch|sh)$/.test(word) ? `${word}es` : `${word}s`);
+
+/** What a rule's records are called: the last collection in the path. People have records, they aren't ones. */
+const ruleNoun = (action: string): string => {
+  const names = splitAction(action).path.split("/").filter((s) => s && !s.startsWith("{"));
+  return single(names.at(-1) ?? "record").replace(/^(user|person|people|member|account)$/, "$1 record");
+};
+
+/**
+ * What one security rule lets people do, from every entry that shows it. A single entry names whose
+ * record it was; several say it once for all of them.
+ */
+export function ruleSentence(list: LockEntry[]): string {
+  const e = list[0]!;
+  const signedOut = list.some((x) => x.role === "anonymous");
+  const through = e.result === "allowed";
+  const many = new Set(list.map((x) => `${x.role} ${x.op} ${x.target}`)).size > 1;
+  const names = [...new Set(list.map((x) => x.role).filter((r) => r !== "anonymous"))].map(role);
+  const who = signedOut ? (names.length || many ? "Anyone, even signed out," : "Someone signed out") : `${article(names[0]!).replace(/^a/, "A")} ${names.length < 3 ? names.join(" or ") : `${names.slice(0, -1).join(", ")} or ${names.at(-1)}`}`;
+  const can = through ? "can" : "can't";
+  const wild = /\/\{collection\}/.test(e.action);
+  const nouns = [...new Set(list.map((x) => (/\/\{collection\}/.test(x.action) ? "" : ruleNoun(x.action))))].filter(Boolean);
+  // Some of them somebody's, and some nobody's.
+  const mixed = list.some((x) => x.unowned) && list.some((x) => !x.unowned);
+  const one = wild ? "record" : nouns[0]!;
+  const when = e.pass.startsWith("when:") ? ` when ${sayWhen(e.pass.slice(5))}` : "";
+
+  if (e.pass.startsWith("new_role:")) {
+    const kind = role(e.pass.slice(9));
+    return `${who} ${can} make themselves ${article(kind)} ${kind}${e.stuck?.length && through && !e.stuck.includes(e.pass.slice(9)) ? `: they may write ${listed(e.stuck)} in their own ${one.replace(/ record$/, "")} record` : `, by adding ${article(one)} ${one} record for themselves`}.`;
+  }
+  if (e.pass.startsWith("moves:")) return `${who} ${can} move themselves into somebody else's group: they may write ${listed(e.stuck?.length ? e.stuck : [e.pass.slice(6)])} in their own ${one.replace(/ record$/, "")} record.`;
+  if (e.pass === "joins") return `${who} ${can} let themselves into somebody else's ${e.stuck?.[0] ?? "record"}, by adding ${article(one)} ${one.replace(/ record$/, "")} record for themselves.`;
+  if (e.pass.startsWith("takes")) return `${who} ${can} make somebody else's ${one} their own${e.stuck?.length ? `, by putting themselves in ${listed(e.stuck)}` : ""}.`;
+  if (e.pass === "new_owner") return `${who} ${can} give their own ${one} to somebody else${e.stuck?.length ? `, by changing ${listed(e.stuck)}` : ""}.`;
+
+  const verbs = [...new Set(list.map((x) => DOES[x.op!]))];
+  const owned = !e.unowned;
+  if (many || wild) {
+    const [adds, rest] = [verbs.includes("add"), verbs.filter((v) => v !== "add")];
+    const things = wild ? "anything, in any collection" : nouns.length > 3 ? `anything in ${nouns.slice(0, 3).map(plural).join(", ")} and ${nouns.length - 3} more collections` : mixed ? `anything in ${listed(nouns.map(plural))}` : owned ? `other people's ${listed(nouns.map(plural))}` : `any ${nouns.join(" or ")}`;
+    if (!adds || wild || !owned || mixed || nouns.length > 3) return `${who} ${can} ${listed(verbs)} ${things}${when}.`;
+    const own = `add ${listed(nouns.map(plural))} in other people's names`;
+    return `${who} ${can} ${rest.length ? `${listed(rest)} ${things}, and ${own}` : own}${when}.`;
+  }
+  const [owner] = whose(e);
+  if (e.op === "create") return `${who} ${can} add ${e.target === "own" && owned ? "their own" : article(one)} ${one}${owned && e.target.startsWith("other") ? ` in ${owner.replace(/^a /, e.target === "other" ? "another " : "a ")} name` : ""}${when}.`;
+  const what = !owned ? `any ${one}` : e.op === "list" ? `${owner.replace(/^a /, e.target === "other" ? "another " : "a ")} ${plural(one)}` : `${owner.replace(/^a /, e.target === "other" ? "another " : "a ")} ${one}`;
+  return `${who} ${can} ${DOES[e.op!]} ${what}${when}.`;
+}
+
+/** "firestore.rules line 24". */
+export const ruleAt = (e: LockEntry): string => (e.rule ? `${e.rule.file} line ${e.rule.line}` : "");
+
 /** One plain sentence about what an entry shows. */
 export function sentence(e: LockEntry): string {
+  if (e.op) return ruleSentence([e]);
   const who = e.role === "anonymous" ? "Someone signed out" : e.role === "broken_token" ? "A request with a tampered sign-in" : `${article(role(e.role))[0]!.toUpperCase()}${article(role(e.role)).slice(1)} ${role(e.role)}`;
   const { method } = splitAction(e.action);
   const how =
@@ -97,6 +153,7 @@ export function sentence(e: LockEntry): string {
 
 /** A suggested fix for the first reason the entry is red or yellow. */
 export function hint(e: LockEntry, framework?: string): string {
+  if (e.op) return e.rule?.fix ?? "";
   for (const reason of e.why.split("; ")) {
     const found = frameworkHint(framework, e, reason) ?? hintFor(e, reason);
     if (found) return found;

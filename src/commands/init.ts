@@ -2,6 +2,7 @@
 // sentinly.yml with everything it can guess filled in and clear blanks for the
 // rest, plus the sentinly/ folder. The developer checks the guesses and fills
 // the blanks; `sentinly doctor` then confirms it works.
+import { findFirebase } from "../firebase/project.js";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { join, relative } from "node:path";
 import { ensureGitignore } from "../config/confirm.js";
@@ -431,6 +432,8 @@ export function runInit(dir: string, answers: Answers, options: { force?: boolea
   const file = options.file ?? "sentinly.yml";
   const path = join(dir, file);
   if (existsSync(path) && !options.force) throw new InitError(alreadyThere(file));
+  const none = nothingToSetUp(dir);
+  if (none) throw new InitError(none);
   checkAnswers(answers);
   const d = detect(dir);
   const helped = helperText(dir, d.framework, answers, options.log ?? (() => {}));
@@ -491,6 +494,18 @@ export const STAFF_LIKE = /^(((super|site|system|platform)[_-]?)?admin(istrator)
 
 /** Names that could be staff, or a customer like any other: a restaurant's owner, a letting agent. */
 export const MAYBE_STAFF = /admin|staff|manager|owner|operator|agent|editor|employee|worker|supervisor|lead|support|super|moderat|review|audit|teacher|doctor|coach|root/i;
+
+/** A project that's only Firestore rules has nothing to set up. Undefined when there's an API to set up too. */
+export function nothingToSetUp(dir: string): string | undefined {
+  const rules = (() => {
+    try {
+      return findFirebase(dir)?.rules;
+    } catch {
+      return undefined;
+    }
+  })();
+  return rules && !detect(dir).routes.length ? `This is a Firebase project with its rules in ${rules}, and Sentinly works everything out from those. There's nothing to set up. Just run: sentinly` : undefined;
+}
 
 /** What init says when the config is already there. */
 export const alreadyThere = (file: string): string => `${file} already exists. To write over it, run the same command with --force at the end, like: sentinly init --force`;

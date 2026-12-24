@@ -1,0 +1,98 @@
+// Is a rule that lets everybody in meant to? The same signs and the same way of weighing them as for
+// an API's routes (copy/public.ts), read from the rules: their comments, whose the records are, who
+// may change them, and what's in them. A rule can also be for everyone who's signed in, and that's
+// asked the same way.
+import { readFileSync } from "node:fs";
+import { relative, sep } from "node:path";
+import { ABOUT_WRONGS, CLOSED_WORD, commentSign, decide, filesIn, OWN_WORD, SENT_WORD, wordsAbout, type PublicGuess, type Sign } from "../copy/public.js";
+import type { RuleRef } from "../run/results.js";
+import type { Tries } from "./run.js";
+import type { Decision } from "../config/assumptions.js";
+import type { Model } from "./model.js";
+
+/** Fields that hold something about a person, or a secret. */
+const PRIVATE_FIELD = /(e-?mail|phone|mobile|address|street|post_?code|zip_?code|birth|dob|age$|gender|ssn|passport|national_?id|salary|income|iban|bank|card|cvv|account_?number|passw|secret|token|api_?key|private|diagnos|medical|health|^ip$|ip_?address|latitude|longitude|geo_?point|location|fcm|stripe)/i;
+/** What people put up for others to see. */
+const SEEN_WORD = /^(posts?|articles?|blogs?|blog_?posts?|stories|comments?|replies|reviews?|ratings?|likes|reactions?|products?|items|listings?|categories|tags|topics|threads|questions|answers|recipes|events|announcements?|news|faqs?|pages|projects|portfolio|testimonials|services|menus?|jobs|courses|lessons|leaderboards?|scores)$/i;
+/** Belonging to nobody, these are what visitors leave. */
+const SENDS = /^(messages?|contacts?|contact_?(form|messages|requests)|feedback|inquiries|enquiries|newsletter|subscri(bers|ptions)|leads|wait_?list)$/i;
+const READ = /\b(read|see|view|look|browse|list|visible|shown?)\b/i;
+const WRITE = /\b(write|send|add|create|post|submit|leave|place|contact|sign ?up|register|join|change|edit|update|delete|remove)\b/i;
+const SIGNED_IN = /\b(any|every)(one|body)?( who['’]?s| who is| that['’]?s)? (signed|logged)[- ]?in\b|\b(all|any|every) (signed[- ]in |logged[- ]in |authenticated |registered )(users?|members?|people|accounts?)\b|\b(shared|visible|open) (with|to|for|between) (all |every )?(users|members|everyone|everybody)\b/i;
+
+export interface FirestoreGuesser {
+  (action: string, rule: RuleRef | undefined, signedIn: boolean): PublicGuess;
+}
+
+/** The parts of a comment about reading, or about sending. One that says neither is about both. */
+export function partsAbout(comment: string, reading: boolean): string {
+  const [mine, others] = reading ? [READ, WRITE] : [WRITE, READ];
+  return comment
+    .split(/(?<=[.;!])\s+|,\s*(?:and|but)\s+/)
+    .filter((part) => mine.test(part) || !others.test(part))
+    .join(" ")
+    .trim();
+}
+
+export function firestoreGuesser(dir: string, { about, wild }: Pick<Tries, "about" | "wild">): FirestoreGuesser {
+  const docs = filesIn(dir, /\.(md|mdx|markdown)$/i, 80)
+    .map((p) => ({ name: relative(dir, p).split(sep).join("/"), text: readFileSync(p, "utf8") }))
+    .filter((f) => !ABOUT_WRONGS.test(f.name) && !/change-?log|history/i.test(f.name));
+  const inDocs = wordsAbout(docs);
+
+  return (action, rule, signedIn) => {
+    const [method, path] = [action.slice(0, action.indexOf(" ")), action.slice(action.indexOf(" ") + 1)];
+    const reading = method === "GET";
+    const collection = [...about].find(([shown]) => shown === path || shown.slice(0, shown.lastIndexOf("/")) === path)?.[1];
+    const names = path.split("/").filter((p) => p && !p.startsWith("{"));
+    const name = names.at(-1) ?? "";
+    const signs: Sign[] = [];
+    const sign = (side: Sign["side"], weight: Sign["weight"], reason: string) => signs.push({ side, weight, reason });
+
+    if (["PUT", "PATCH", "DELETE"].includes(method)) sign("private", "says", `it ${method === "DELETE" ? "deletes" : "changes"} a record that's already there`);
+    const condition = rule?.allow.replace(/^allow[^:;]*:?\s*(if\s+)?/, "").replace(/;$/, "").trim() ?? "";
+    if (/request\.time\s*</.test(condition)) sign("private", "says", "the rule is open until a date, which is how Firebase's test mode starts");
+    if (!names.length || path.startsWith("/{collection}") || (rule && wild.includes(rule.line))) sign("private", "says", "the rule is for every collection at once, not about this one");
+
+    const parts = (collection?.comments.get(reading ? "get" : "create") ?? []).map((c) => partsAbout(c, reading)).filter(Boolean);
+    if (signedIn && parts.some((c) => SIGNED_IN.test(c) && !/\bonly\b.{0,20}\b(admins?|staff|owners?)\b|\bTODO\b|\bFIXME\b/i.test(c))) sign("public", "says", "a comment in your rules says it's for everyone signed in");
+    else if (parts.length) {
+      const said = commentSign({ file: rule?.file ?? "your rules", handler: "", comments: parts.map((text) => ({ file: rule?.file ?? "your rules", text })), inside: [] }, { method, path });
+      // "Only members can read" limits it to who's signed in, and that's all that's asked here.
+      if (said && !(signedIn && said.weight === "doubts" && parts.every((c) => !/\b(TODO|FIXME|admins?|staff|owners?|own)\b/i.test(c)))) signs.push(said);
+    }
+
+    const privates = (collection?.fields ?? []).filter((f) => PRIVATE_FIELD.test(f));
+    if (reading && privates.length) sign("private", "says", `its records have ${privates.slice(0, 2).join(" and ")} in them`);
+    const closed = names.find((n) => CLOSED_WORD.test(n));
+    if (closed) sign("private", "says", `it's about "${closed}"`);
+    const own = names.find((n) => OWN_WORD.test(n));
+    // A message is private to read, and there to be sent.
+    if (own && (reading || collection?.owned || !SENDS.test(name))) sign("private", reading && collection?.owned ? "says" : "suggests", `${reading && collection?.owned ? "each record belongs to somebody, and " : ""}it's about ${own.toLowerCase()}`);
+
+    if (collection && reading && !collection.owned) {
+      if (collection.staffWrites) sign("public", "says", "only staff can write these, they belong to nobody, and nothing in them looks private");
+      else sign("public", "suggests", "they belong to nobody, and nothing in them looks private");
+    }
+    // Written out: true is a decision, where a route without a check may be a slip.
+    if (reading && SEEN_WORD.test(name)) sign("public", condition === "true" || signedIn ? "named" : "suggests", `${name} are usually there to be seen`);
+    if (reading && condition === "true") sign("public", "suggests", "the rule says true");
+    if (collection && !reading) {
+      if (collection.owned) sign("private", "says", "it can be made in somebody's name");
+      else if (collection.staffReads && collection.checksWhatsSent) sign("public", "says", "it works like a form: the rule checks what's sent, and only staff can read it");
+      // By the name alone it's a hint. With a comment that says it's for anyone, it's settled.
+      else if (SENDS.test(name)) sign("public", SENT_WORD.test(name) || signs.some((x) => x.side === "public") ? "named" : "suggests", `"${name}" is something visitors send`);
+    }
+    const said = inDocs(method, name);
+    if (said) signs.push(said);
+    return decide(signs);
+  };
+}
+
+/** Accounts the rules name one by one are staff, whatever they're called. */
+export function namedAccounts(model: Model, decisions: Decision[]): Decision[] {
+  return decisions.map((d) => {
+    const kind = model.kinds.find((k) => k.name === d.about);
+    return kind && !kind.open ? { ...d, decided: true, confidence: "high", reason: "your rules name this account by its id or email" } : d;
+  });
+}

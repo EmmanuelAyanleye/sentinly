@@ -1,12 +1,14 @@
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parseConfig } from "../src/config/load.js";
 import { buildEntries, type LockEntry } from "../src/lock/entries.js";
 import { makeLock } from "../src/lock/file.js";
 import { hint, sentence, thingOf } from "../src/report/hints.js";
 import { BLIND_SPOTS, esc, FEEDBACK_URL, renderReport, requestText } from "../src/report/page.js";
+import { projectName } from "../src/report/project.js";
 import type { RunResult } from "../src/run/engine.js";
 import type { Try } from "../src/run/results.js";
-import { minimalConfig } from "./helpers.js";
+import { minimalConfig, tempDir } from "./helpers.js";
 
 const config = { ...parseConfig(minimalConfig("http://localhost:1")), roles: ["customer", "staff"], can_access_others: ["staff"] };
 
@@ -130,5 +132,31 @@ describe("the report page", () => {
     const findings = page.slice(page.indexOf("<h2>Findings</h2>"), page.indexOf("<h2>Who can do what</h2>"));
     expect(findings.indexOf("marked wrong")).toBeGreaterThan(0);
     expect(findings.indexOf("marked wrong")).toBeLessThan(findings.indexOf("A customer read"));
+  });
+});
+
+describe("which project a report is about", () => {
+  const lock = makeLock(config, []);
+
+  it("is in the title and the heading, and the folder too when it's called something else", () => {
+    const html = renderReport({ run: run([]), lock, project: { name: "<Shop>", folder: "shop-copy" } });
+    expect(html).toContain("<title>&lt;Shop&gt; · Sentinly report</title>");
+    expect(html).toContain('Who can do what in <span class="project">&lt;Shop&gt;</span>');
+    expect(html).toContain("In the folder shop-copy");
+    expect(renderReport({ run: run([]), lock, project: { name: "shop" } })).not.toContain("In the folder");
+  });
+
+  it("comes from the project's own files, or its folder", () => {
+    const inFolder = (folder: string, files: Record<string, string>) => {
+      const dir = tempDir(Object.fromEntries(Object.entries({ "x.txt": "", ...files }).map(([f, text]) => [`${folder}/${f}`, text])));
+      return projectName(join(dir, folder));
+    };
+    expect(inFolder("shop", { "package.json": '{"name":"@acme/shop"}' })).toEqual({ name: "@acme/shop" });
+    expect(inFolder("Copy of it", { "package.json": '{"name":"bookings"}' })).toEqual({ name: "bookings", folder: "Copy of it" });
+    // What a starter called it says nothing.
+    for (const name of ["my-app", "vite-project", "server", "nextjs-app", ""]) expect(inFolder("shop", { "package.json": JSON.stringify({ name }) })).toEqual({ name: "shop" });
+    expect(inFolder("shop", { "package.json": "{ not json" })).toEqual({ name: "shop" });
+    expect(inFolder("x", { "pyproject.toml": '[build-system]\nname = "no"\n\n[project]\nversion = "1"\nname = "clinic"\n' })).toEqual({ name: "clinic", folder: "x" });
+    expect(inFolder("clinic", {})).toEqual({ name: "clinic" });
   });
 });

@@ -1,5 +1,8 @@
 // `sentinly doctor`: check the config before a run, one line per check.
 import { CopyError } from "../copy/copy.js";
+import { readProject } from "../firebase/check.js";
+import { EmulatorError, findTools, startEmulator, type Tools } from "../firebase/emulator.js";
+import { NoRulesError } from "../firebase/project.js";
 import { withCopy } from "../copy/run.js";
 import { CsrfError, fetchCsrf } from "../auth/csrf.js";
 import { collectActions, type ActionMap } from "../actions/collect.js";
@@ -223,6 +226,41 @@ async function cleanUpAfterCheck(loaded: LoadedConfig, made: { accounts: number;
   return { name: "Test accounts removed", ok: true, detail: `left ${left} in the app. Set reset in sentinly.yml to have them removed` };
 }
 
+/** Firestore rules: they can be read, what runs them is installed, and Firebase takes them. */
+async function checkFirebase(loaded: LoadedConfig, env: NodeJS.ProcessEnv, checks: Check[]): Promise<void> {
+  const file = loaded.config.firebase!.rules;
+  const failed = (name: string, err: unknown): void => {
+    if (!(err instanceof EmulatorError || err instanceof NoRulesError)) throw err;
+    checks.push({ name, ok: false, detail: err.message });
+  };
+  let read: ReturnType<typeof readProject>;
+  try {
+    read = readProject(loaded.dir, file);
+    const { collections, kinds } = read.model;
+    checks.push({ name: "Rules can be read", ok: true, detail: `${file}: ${collections.filter((c) => !c.probe).map((c) => c.shownList).join(", ") || "no collections"}, as ${kinds.map((k) => k.name).join(", ")}` });
+  } catch (err) {
+    return failed("Rules can be read", err);
+  }
+  let tools: Tools;
+  try {
+    tools = findTools(loaded.dir, env);
+    checks.push({ name: "Java and the Firebase CLI are installed", ok: true, detail: `Firebase CLI ${tools.version || "found"}` });
+  } catch (err) {
+    return failed("Java and the Firebase CLI are installed", err);
+  }
+  try {
+    const emulator = await startEmulator(read.rules.text, tools, () => {}, env);
+    try {
+      await emulator.useRules(read.rules.text);
+    } finally {
+      await emulator.stop();
+    }
+    checks.push({ name: "Firebase's emulator runs them", ok: true, detail: "on this computer, away from your real Firebase project" });
+  } catch (err) {
+    failed("Firebase's emulator runs them", err);
+  }
+}
+
 export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResult> {
   const checks: Check[] = [];
   const done = (): DoctorResult => ({ ok: checks.every((c) => c.ok), checks });
@@ -250,6 +288,10 @@ export async function runDoctor(options: DoctorOptions = {}): Promise<DoctorResu
   } catch (err) {
     if (!(err instanceof ConfigError)) throw err;
     checks.push({ name: "Config is valid", ok: false, detail: err.message, fix: err.problems.join("; ") || undefined });
+    return done();
+  }
+  if (loaded.config.framework === "firebase") {
+    await checkFirebase(loaded, options.env ?? process.env, checks);
     return done();
   }
   // With start in the config: everything below runs against a throwaway copy.
