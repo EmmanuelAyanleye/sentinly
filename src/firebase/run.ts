@@ -11,7 +11,7 @@ import type { Emulator, Answer, Filter, Write } from "./emulator.js";
 import { fixFor, sayRule, sayStricter, type Hole } from "./fixes.js";
 import { withoutSecrets } from "./hidden.js";
 import { aboutCaller, envOf, fieldsIn, fillIn, rulesFor, singular, type Collection, type Fact, type Kind, type Model, type Part } from "./model.js";
-import { neverTrue, type Allow, type Op } from "./rules.js";
+import { neverTrue, OPS, type Allow, type Op } from "./rules.js";
 import { stricterThan, type Locked } from "./stricter.js";
 import { copyData, holds, isData, other, refOf, sameValue, solve, Time, valueAt, waysOf, type Data, type Leaf, type Me, type Ref, type State, type V, type Wishes } from "./solve.js";
 
@@ -649,14 +649,60 @@ export class RulesRun {
     if (this.go.staff.includes(caller.role)) return;
     for (const key of this.go.model.doors) {
       const c = this.go.model.collections.find((x) => x.key === key);
-      const parent = this.go.model.collections.find((x) => x.key === c?.names.slice(0, -1).join("/{}/"));
-      const to = parent && this.targets(caller, parent).find((t) => t.target !== "own")?.owner;
-      if (!c || !parent || !to || !this.wants(`POST ${c.shownList}`)) continue;
-      const path = `${this.pathFor(parent, to)}/${c.names.at(-1)}/${caller.me.uid}`;
+      // What it's in may have no rules of its own, so that's not looked for: a team can be only its members.
+      const to = c && this.targets(caller, c).find((t) => t.target !== "own")?.owner;
+      if (!c || !to || !this.wants(`POST ${c.shownList}`)) continue;
+      const path = [...segments(this.pathFor(c, to)).slice(0, -1), caller.me.uid].join("/");
+      const into = singular(c.names.at(-2)!);
       if (this.db[path]) continue;
-      const st = this.state("create", path, caller, { old: null, fresh: copyData(this.records.get(`${key}|${caller.label}`)!.sent) });
-      await this.trySticking(c, "joins", `POST ${c.shownList}`, "create", caller, path, st, [singular(parent.names.at(-1)!)], { op: "create", join: singular(parent.names.at(-1)!) }, () => true);
+      const { sent } = this.records.get(`${key}|${caller.label}`)!;
+      const wanted = this.wantedOf(caller, to, path);
+      // As the app makes one, and then with what the other rules look for in it.
+      for (const fresh of [sent, ...wanted.map((w) => ({ ...sent, ...w }))]) {
+        const st = this.state("create", path, caller, { old: null, fresh: copyData(fresh) });
+        if (await this.trySticking(c, "joins", `POST ${c.shownList}`, "create", caller, path, st, [into], { op: "create", join: into }, (s) => !wanted.length || this.letsInto(caller, to, path, s.fresh!, wanted))) break;
+      }
     }
+  }
+
+  /** What people do with the other person's records, and who the caller would be doing it. */
+  private *theirThings(caller: Person, to: Person): Generator<{ c: Collection; op: Op; at: string[]; now: State }> {
+    for (const c of this.go.model.collections) {
+      const theirs = this.records.get(`${c.key}|${to.label}`);
+      if (!theirs) continue;
+      for (const op of OPS) {
+        const sent = op === "create" ? { old: null, fresh: copyData(theirs.sent) } : op === "update" ? { fresh: copyData(this.db[theirs.path] ?? theirs.sent) } : {};
+        yield { c, op, at: segments(theirs.path), now: this.state(op, theirs.path, caller, sent) };
+      }
+    }
+  }
+
+  /** What the rules look for in this document before they let the caller into anything of the other person's. */
+  private wantedOf(caller: Person, to: Person, path: string): Data[] {
+    const out = new Map<string, Data>();
+    for (const { c, op, now } of this.theirThings(caller, to)) {
+      for (const { state } of this.attempts(op, now, c, true)) {
+        const doc = state.docs[path];
+        if (doc && doc !== this.db[path]) out.set(JSON.stringify(doc), doc);
+      }
+    }
+    return [...out.values()].slice(0, 6);
+  }
+
+  /** Does having this document let them into anything? Asking to be let in, with a role that opens nothing, doesn't. */
+  private letsInto(caller: Person, to: Person, path: string, fresh: Data, wanted: Data[]): boolean {
+    const docs = { ...this.db, [path]: fresh };
+    for (const { op, at, now } of this.theirThings(caller, to)) {
+      for (const { allow, vars } of rulesFor(this.go.model.rules, op, at)) {
+        const yes = (d: State["docs"]) => holds(allow.condition, envOf(allow), { ...now, vars, docs: d });
+        if (yes(this.db) === false && yes(docs) !== false) return true;
+      }
+    }
+    // Not with this, but they may change it into what's asked for afterwards.
+    return wanted.some((w) => {
+      const after = this.state("update", path, caller, { old: fresh, fresh: { ...fresh, ...w }, docs });
+      return rulesFor(this.go.model.rules, "update", segments(path)).some(({ allow, vars }) => holds(allow.condition, envOf(allow), { ...after, vars }) !== false);
+    });
   }
 
   /** Only what's different, for the report. */
@@ -735,6 +781,7 @@ export class RulesRun {
       else await this.restore([path]);
     };
     const ways = this.attempts(op, st, c, true).filter((w) => still(w.state) && !this.changedDocs(w.state, path).length && (op === "create" || sameValue(w.state.old!, st.old!)));
+    if (!ways.length && !still(st)) return false;
     try {
       let answer: Answer | undefined;
       let last = st;

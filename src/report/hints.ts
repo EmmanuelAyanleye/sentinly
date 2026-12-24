@@ -75,7 +75,7 @@ const ruleNoun = (action: string): string => {
   // One document by its own id: settings/global.
   if (parts.length % 2 === 0 && !parts.at(-1)!.startsWith("{")) return `${parts.slice(-2).join("/")} document`;
   const names = parts.filter((s) => !s.startsWith("{"));
-  return single(names.at(-1) ?? "record").replace(/^(user|person|people|member|account)$/, "$1 record");
+  return single(names.at(-1) ?? "record").replace(/^people$/, "person").replace(/^(user|person|member|account)$/, "$1 record");
 };
 
 /** "any setting and the settings/stripe document" */

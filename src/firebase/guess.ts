@@ -6,6 +6,7 @@ import { readFileSync } from "node:fs";
 import { relative, sep } from "node:path";
 import { ABOUT_WRONGS, CLOSED_WORD, commentSign, decide, filesIn, OWN_WORD, SENT_WORD, wordsAbout, type PublicGuess, type Sign } from "../copy/public.js";
 import { describesSecret } from "./hidden.js";
+import { NOT, plainly, READING } from "./plain.js";
 import type { RuleRef } from "../run/results.js";
 import { ruleKey, type Tries } from "./run.js";
 import type { Decision } from "../config/assumptions.js";
@@ -23,7 +24,6 @@ const READ = /\b(read|see|view|look|browse|list|visible|shown?)\b/i;
 const WRITE = /\b(write|send|add|create|post|submit|leave|place|contact|sign ?up|register|join|change|edit|update|delete|remove|publish|upload|vote|reply|comment on|can (?:only |also )?(?:comment|like))\b/i;
 /** Changing it, where another part of the comment is about reading. */
 const MANAGE = /\bmanage\b/i;
-const SIGNED_IN = /\b(any|every)(one|body)?( who['’]?s| who is| that['’]?s)? (signed|logged)[- ]?in\b|\b(all|any|every) (signed[- ]in |logged[- ]in |authenticated |registered )(users?|members?|people|accounts?)\b|\b(shared|visible|open) (with|to|for|between) (all |every )?(users|members|everyone|everybody)\b/i;
 
 /** Only what's theirs: "their own notes", "the notes they wrote", "notes that belong to them", "shared with them". */
 const THEIRS = /\b(their|his|her|its|your|my|one['’]s) own\b|\bown (ones?|records?|data|documents?|docs?)\b|\b(they|he|she|you|who|that user)(['’]ve| have| has)? (\w+ly )?(wrote|written|made|created|added|owns?|owned|posted|sent|saved|uploaded|submitted|placed|started|received)\b|\bbelong(s|ing)? to (them|him|her|you|the (user|caller|owner|author))\b|\b(to|by|for|with|about) (them|him|her|you)(sel(f|ves))?\b|\b(theirs|hers|yours|mine)\b/i;
@@ -36,26 +36,17 @@ const NEXT = new RegExp(String.raw`(?:\s*,\s*(?:(?:and|but|while|though|whereas|
 /** Something to do before the rest goes: "users must register first". That's about reading and writing. */
 const FIRST = /\b(must|needs?|have to|has to|requires?|required|should|only (after|once|when|if)|unless|before|first)\b/i;
 
-/** A "not", or something else that takes back what stands beside it. */
-const NOT = /\b(not|never|cannot|no|none|nobody|nothing|neither|nor|without|except|unless|instead of|rather than|hidden|forbid\w*|den(y|ies|ied)|disallow\w*|avoid\w*|refus\w*|stopped|blocked|prevent(s|ed|ing)?|wrong(ly)?|mistakes?)\b|n['’]t\b|\b(ca|do|does|is|are|wo|should|must|could)nt\b|\b(stop|block|keep)s? (any|every|all|other|people|users|members|signed)|\b(read|see|view|browse|list) only (the|what|those|some|ones|a few)\b|\bprivate\b|\?/i;
-/** One that's about nothing being needed, or says it's meant. */
-const FINE = /\bnot an? (hole|bug|mistake|oversight|accident|secret)\b|\b(no|without( an?| any)?) ([\w-]+ ){0,2}(sign(ing)?[- ]?(in|up)|log(ging)?[- ]?in|accounts?|roles?|permissions?|registration)( (is |are )?(needed|required|necessary))?\b/gi;
 const CAN_NOT = String.raw`(?:\b(?:but|and|or)\s+)?\b(?:(?:can|do(?:es)?|may|must|should|will)(?:\s+(?:not|never)|n?['’]t|not)|not|never|nobody can|no one can)\s+(?:(?:be|to|ever|allowed|able)\s+)*`;
 /** "but not change them", in a comment that's read for who may see it, and the other way round. */
 const CANT_CHANGE = new RegExp(String.raw`,?\s*${CAN_NOT}(?:${CHANGES}|changed|edited|updated|deleted|removed|written)\b.*$`, "i");
 const CANT_READ = new RegExp(String.raw`,?\s*${CAN_NOT}(?:read|see|view|browse|list)\b.*$`, "i");
-/** Words about who something is for. */
-const FOR_WHOM = /\b(every\w*|any(one|body)?|all|users?|members?|people|public|shar(e|es|ed|ing)|open|access\w*|others?|else|visible|staff|admins?)\b/i;
-const READS = /\b(read(s|ing|able)?|see(s|n|ing)?|view(s|ed|ing|able)?|look(s|ing)?|brows(e|es|ing)|visible)\b/i;
 
 export interface FirestoreGuesser {
   (action: string, rule: RuleRef | undefined, signedIn: boolean): PublicGuess;
 }
 
 /** The parts of a comment about reading, or about sending. One that says neither is about both. */
-export const partsAbout = (comment: string, reading: boolean): string => partList(comment, reading).join(" ").trim();
-
-function partList(comment: string, reading: boolean): string[] {
+export function partsAbout(comment: string, reading: boolean): string {
   const [mine, others] = reading ? [READ, WRITE] : [WRITE, READ];
   const parts = comment.split(/(?<=[.;!])\s+/).flatMap((part) => part.split(NEXT));
   return parts
@@ -64,13 +55,11 @@ function partList(comment: string, reading: boolean): string[] {
     .map((part) => {
       // What they can't do to it besides says nothing about this, as long as nothing after it does.
       const tail = (reading ? CANT_CHANGE : CANT_READ).exec(part);
-      return tail && tail.index > 0 && !mine.test(tail[0]) && !(reading && READS.test(tail[0])) ? part.slice(0, tail.index) : part;
-    });
+      return tail && tail.index > 0 && !mine.test(tail[0]) && !(reading && READING.test(tail[0])) ? part.slice(0, tail.index) : part;
+    })
+    .join(" ")
+    .trim();
 }
-
-/** Does it say, about reading or about sending, that something isn't so? Then it's no yes, whatever words are beside it. */
-export const saysNot = (comment: string, reading: boolean): boolean =>
-  partList(comment, reading).some((part) => NOT.test(part.replace(FINE, " ")) && ((reading ? READS : WRITE).test(part) || FOR_WHOM.test(part)));
 
 export function firestoreGuesser(dir: string, { about, wild, locked }: Pick<Tries, "about" | "wild" | "locked">): FirestoreGuesser {
   const docs = filesIn(dir, /\.(md|mdx|markdown)$/i, 80)
@@ -95,12 +84,16 @@ export function firestoreGuesser(dir: string, { about, wild, locked }: Pick<Trie
     const comments = collection?.comments.get(reading ? "get" : "create") ?? [];
     const parts = comments.map((c) => partsAbout(c, reading)).filter(Boolean);
     if (parts.some((c) => THEIRS.test(c))) sign("private", "doubts", "a comment in your rules is about what's their own, and this lets them reach other people's too");
-    else if (comments.some((c) => saysNot(c, reading))) sign("private", "doubts", `a comment in your rules has a "not" or the like in it, so it may not be meant for ${signedIn ? "everyone signed in" : "everyone"}`);
-    else if (signedIn && parts.some((c) => SIGNED_IN.test(c) && !/\bonly\b.{0,20}\b(admins?|staff|owners?)\b|\bTODO\b|\bFIXME\b/i.test(c))) sign("public", "says", "a comment in your rules says it's for everyone signed in");
-    else if (parts.length) {
-      const said = commentSign({ file: rule?.file ?? "your rules", handler: "", comments: parts.map((text) => ({ file: rule?.file ?? "your rules", text })), inside: [] }, { method, path });
+    else {
+      const said = parts.length ? commentSign({ file: rule?.file ?? "your rules", handler: "", comments: parts.map((text) => ({ file: rule?.file ?? "your rules", text })), inside: [] }, { method, path }) : undefined;
+      const plain = comments.map((c) => plainly(c, { reading, signedIn, name }));
+      const yes = plain.includes("yes") && !plain.includes("unsure");
+      // It says itself that a check is missing: that's settled. That it's public isn't, while something in it is unclear.
+      if (said?.side === "private" && said.weight === "says") signs.push(said);
+      else if (signedIn && yes) sign("public", "says", "a comment in your rules says it's for everyone signed in");
+      else if (plain.some((p, i) => p === "unsure" && (reading || NOT.test(comments[i]!)))) sign("private", "doubts", `a comment in your rules says something about who it's for, and not plainly that it's ${signedIn ? "everyone signed in" : "everyone"}`);
       // "Only members can read" limits it to who's signed in, and that's all that's asked here.
-      if (said && !(signedIn && said.weight === "doubts" && parts.every((c) => !/\b(TODO|FIXME|admins?|staff|owners?|own)\b/i.test(c)))) signs.push(said);
+      else if (said && !(signedIn && said.weight === "doubts" && parts.every((c) => !/\b(TODO|FIXME|admins?|staff|owners?|own)\b/i.test(c)))) signs.push(said);
     }
 
     const saidOpen = signs.some((x) => x.side === "public");

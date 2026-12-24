@@ -8,6 +8,7 @@ import { formatAuto, runAuto } from "../src/commands/auto.js";
 import { loadConfig } from "../src/config/load.js";
 import { readProject } from "../src/firebase/check.js";
 import { isSecretName, withoutSecrets } from "../src/firebase/hidden.js";
+import { plainly } from "../src/firebase/plain.js";
 import { oneFix } from "../src/firebase/instead.js";
 import { groupFindings, together } from "../src/report/findings.js";
 import { ruleSentence } from "../src/report/hints.js";
@@ -456,5 +457,180 @@ describe("a fix can be pasted over the line", () => {
     expect(lines(fixes[0]!)).toBe("allow read: if request.auth != null; allow write: if false;");
     const staff = await run("match /admins/{uid} { allow read, write: if request.auth != null; }\nmatch /orders/{o} { allow read: if exists(/databases/$(database)/documents/admins/$(request.auth.uid)); }");
     expect(staff.fixes.find((f) => f.includes("nobody may put themselves there"))).toContain("Instead of this line, write: allow read: if request.auth != null; allow write: if ");
+  });
+});
+
+describe("letting oneself into a team whose collection has no rules", () => {
+  const DOC = "/databases/$(database)/documents";
+  const member = (t: string) => `${DOC}/teams/$(${t})/members/$(request.auth.uid)`;
+  const JOINS = "A user can let themselves into somebody else's team, by adding a member record for themselves.";
+  const TASKS = `allow read, write: if exists(${member("t")});`;
+  it.each([
+    ["nested", `match /teams/{t} { match /members/{m} { allow read, write: if request.auth.uid == m; } match /tasks/{k} { ${TASKS} } }`],
+    ["nested, with a role", `match /teams/{t} { match /members/{m} { allow read, create: if request.auth.uid == m; } match /tasks/{k} { allow read: if get(${member("t")}).data.role in ['editor', 'viewer']; } }`],
+    ["flat", `match /teams/{t}/members/{m} { allow read, write: if request.auth.uid == m; } match /teams/{t}/tasks/{k} { ${TASKS} }`],
+    ["flat, open to anyone signed in", `match /teams/{t}/members/{m} { allow read, write: if request.auth != null; } match /teams/{t}/tasks/{k} { ${TASKS} }`],
+    ["with a rule that's always false on the team", `match /teams/{t} { allow read: if false; match /members/{m} { allow read, write: if request.auth.uid == m; } match /tasks/{k} { ${TASKS} } }`],
+    ["pending first, and then made a member by oneself", `match /teams/{t} { match /members/{m} { allow read: if request.auth.uid == m; allow create: if request.auth.uid == m && request.resource.data.role == 'pending'; allow update: if request.auth.uid == m; } match /tasks/{k} { allow read: if get(${member("t")}).data.role == 'member'; } }`],
+    ["only half of what they write is checked", `match /teams/{t} { allow read: if get(${member("t")}).data.role == 'member'; match /members/{m} { allow create: if request.auth.uid == m && request.resource.data.approved == false; } match /tasks/{k} { allow read: if get(${member("t")}).data.approved == true; } }`],
+    ["two levels down", `match /orgs/{o}/teams/{t}/members/{m} { allow read, write: if request.auth.uid == m; } match /orgs/{o}/teams/{t}/tasks/{k} { allow read: if exists(${DOC}/orgs/$(o)/teams/$(t)/members/$(request.auth.uid)); }`],
+  ])("%s: is found", async (_, body) => {
+    const { found, entries } = await run(body);
+    expect(found).toContain(JOINS);
+    // Into a team only somebody else is in.
+    const t = entries.find((e) => e.pass === "joins" && e.colour === "red")!;
+    expect(t.action).toMatch(/^POST .*\/teams\/\{\w+\}\/members$/);
+  });
+  it("says person for a collection of people", async () => {
+    const { found } = await run(`match /clubs/{t}/people/{m} { allow read, write: if request.auth.uid == m; } match /clubs/{t}/plans/{k} { allow read: if exists(${DOC}/clubs/$(t)/people/$(request.auth.uid)); }`);
+    expect(found).toEqual(["A user can let themselves into somebody else's club, by adding a person record for themselves."]);
+  });
+  it("is found when something else about them has to be right too", async () => {
+    const { found } = await run(`match /teams/{t} { match /members/{m} { allow read, write: if request.auth.uid == m; } match /tasks/{k} { allow read: if exists(${member("t")}) && request.auth.token.plan == 'pro'; } }`);
+    expect(found).toEqual([JOINS.replace("A user", "A user or pro")]);
+  });
+  it("is found when it can't be seen what being in it opens yet", async () => {
+    const { found } = await run(`match /teams/{t} { match /members/{m} { allow read, write: if request.auth.uid == m; } match /tasks/{k} { allow read: if exists(${member("t")}) && request.time > timestamp.date(2199, 1, 1); } }`);
+    expect(found).toEqual([JOINS]);
+  });
+  it.each([
+    ["nobody may write there, nested", `match /teams/{t} { match /members/{m} { allow read: if request.auth.uid == m; allow write: if false; } match /tasks/{k} { ${TASKS} } }`],
+    ["nobody may write there, flat", `match /teams/{t}/members/{m} { allow read: if request.auth.uid == m; } match /teams/{t}/tasks/{k} { ${TASKS} }`],
+    ["people may only ask to be let in", `match /teams/{t} { match /members/{m} { allow read, delete: if request.auth.uid == m; allow create: if request.auth.uid == m && request.resource.data.role == 'pending'; } match /tasks/{k} { allow read: if get(${member("t")}).data.role == 'member'; } }`],
+    ["people may only ask, and the team has rules", `match /teams/{t} { allow read: if get(${member("t")}).data.approved == true; match /members/{m} { allow create: if request.auth.uid == m && request.resource.data.approved == false; } match /tasks/{k} { allow read: if get(${member("t")}).data.approved == true; } }`],
+    ["members have no rules at all", `match /teams/{t}/tasks/{k} { ${TASKS} }`],
+    ["only somebody who's in may add people", `match /teams/{t}/members/{m} { allow read, create: if exists(${member("t")}); } match /teams/{t}/tasks/{k} { ${TASKS} }`],
+  ])("%s: stays clean", async (_, body) => {
+    expect((await run(body)).found).toEqual([]);
+  });
+});
+
+describe("a comment only counts as a yes when it's a plain one", () => {
+  const settled = async (comment: string, name = "notes", read = "request.auth != null") => {
+    const asked: string[] = [];
+    const { found, config } = await run(`// ${comment}\nmatch /${name}/{a} {\nallow read: if ${read};\nallow create: if request.resource.data.userId == request.auth.uid;\n}`, {}, async (q) => (asked.push(q), ""));
+    const a = config.assumptions!;
+    const s = a.shared?.[`GET /${name}`];
+    return { found: found.length, asked: asked.length, yes: s ? s.shared : a.public[`GET /${name}`]!.public };
+  };
+  it.each([
+    "Any signed-in user can read these if they are the author",
+    "Any signed-in user can read, provided they are on the team",
+    "Previously any signed-in user could read these, now it is the owner",
+    "Any signed-in user can edit notes, read is for the owner",
+    "Any signed-in user can read these as long as they wrote it",
+    "Any signed-in user can read these, once they join the team",
+    "Any signed-in user can read these when the author agrees",
+    "Any signed-in user can read these, on the same team",
+    "Any signed-in user can read these. Applies to people on the team.",
+    "Any signed-in user can read these. The author decides who.",
+    "Any signed-in user can read these. Will change to the owner soon.",
+    "Any signed-in user can read published notes",
+    "Any signed-in user can read these (author)",
+    "Any signed-in user can read these or edit if on the team",
+    "Any signed-in user can read these, pending approval",
+    "Any signed-in user can read these. Pending approval.",
+    "Any signed-in user can read these and share them with their team",
+    "Any signed-in user can read these. Edit only if they may see it.",
+    "Any signed-in user can read these. Editing will be for the owner soon.",
+    "On the team, any signed-in user can read these",
+    "Notes are on the team's page, for everyone.",
+    "Notes are on the front page once approved, for everyone.",
+    "Any signed-in user can read these after review",
+    "Any signed-in user with a plan can read these",
+    "Any signed-in user could read these",
+    "Any signed-in user might read these",
+    "Every signed-in user on the team can read these",
+    "Shared with everyone on the team",
+    "Shared with everyone the author picks",
+    "Shared with all users in the same company",
+    "Was shared with everyone",
+    "Shared with everyone for now",
+    "Until May any signed-in user can read these",
+    "Any signed-in user can edit notes. Reading is for the owner.",
+    "Any signed-in user can edit notes. The owner reads them.",
+    "Any signed-in user can add one, the author sees it",
+    "Any signed-in user can read the title",
+    "Ask before any signed-in user can read these",
+    "Signed-in users can read these if they are the author",
+    "Anyone can read these if they are the author",
+    "Everyone can read these, provided they are on the team",
+  ])("%s: stays red and gets asked", async (comment) => {
+    expect(await settled(comment)).toEqual({ found: 1, asked: 1, yes: false });
+    // Neither a name for things put up to be seen nor an open rule turns it into one.
+    for (const read of ["request.auth != null", "true"]) expect([read, (await settled(comment, "posts", read)).yes]).toEqual([read, false]);
+  });
+  it.each([
+    "Any signed-in user can read these. Do not remove this rule.",
+    "Shared with everyone signed in, but never with guests",
+    "Any signed-in user can read these",
+    "Any signed-in user can read these.",
+    "any logged in user may read these!",
+    "Every signed-in user can see all notes",
+    "Every signed-in user can read every note.",
+    "All signed-in users can view these notes",
+    "All authenticated users can read notes",
+    "Everyone who's signed in can read them",
+    "Anyone signed in can read other people's notes",
+    "Any signed-in user can read and edit notes",
+    "Any signed-in user can create and read notes",
+    "Any signed-in user can create notes and read them all",
+    "Any signed-in user can read these, only the owner can change them",
+    "Any signed-in user can read these, but edit only their own",
+    "Any signed-in user can read these. Only the author may edit.",
+    "Any signed-in user can read these, on purpose",
+    "Shared with everyone",
+    "Shared with everyone.",
+    "Notes are shared with all users",
+    "These are visible to every signed-in user",
+    "Notes: shared with everyone",
+    "Read: any signed-in user. Write: the owner.",
+    "Readable by any signed-in user, writable by the owner",
+    "The notes board. Any signed-in user can read these.",
+    "Notes are on the front page, for everyone.",
+    "Any signed-in user can read these. Users can edit theirs if they are signed in.",
+    "Any signed-in user can read these, you must be signed in",
+    "Any signed-in user can read other people’s notes",
+  ])("%s: is shared", async (comment) => {
+    expect(await settled(comment)).toEqual({ found: 0, asked: 0, yes: true });
+  });
+  it.each(["Anyone can look.", "Public read, owner write", "Publicly readable", "Visitors can browse posts", "What we post. Anyone can read posts."])("%s: is public", async (comment) => {
+    expect(await settled(comment, "posts", "true")).toEqual({ found: 0, asked: 0, yes: true });
+  });
+  it("a not counts for a name too, for reading and for adding", async () => {
+    const of = async (comment: string, body: string) => (await run(`// ${comment}\n${body}`)).config.assumptions!;
+    // Nobody's, and called what people put up to be seen.
+    const posts = "match /posts/{p} { allow read: if request.auth != null; allow write: if request.auth.uid != null; }";
+    expect((await of("What we post.", posts)).shared!["GET /posts"]!.shared).toBe(true);
+    for (const c of ["Never shared.", "These aren't public.", "Read by the owner", "Shared with everyone the author picks", "Can users see these?", "Should these be visible?"]) expect([c, (await of(c, posts)).shared!["GET /posts"]!.shared]).toEqual([c, false]);
+    const letters = "match /newsletter/{m} { allow create: if true; }";
+    expect((await of("What people send us.", letters)).public["POST /newsletter"]!.public).toBe(true);
+    expect((await of("The contact form: anyone can write to us.", letters)).public["POST /newsletter"]!.public).toBe(true);
+    for (const c of ["Not everyone may add one.", "Don't let anyone send these"]) expect([c, (await of(c, letters)).public["POST /newsletter"]!.public]).toEqual([c, false]);
+  });
+  it("two comments count together", async () => {
+    const of = async (above: string, inside: string) => (await run(`// ${above}\nmatch /notes/{a} {\n// ${inside}\nallow read: if request.auth != null;\nallow create: if request.resource.data.userId == request.auth.uid;\n}`)).config.assumptions!.shared!["GET /notes"]!.shared;
+    expect(await of("Any signed-in user can read these.", "They never change.")).toBe(true);
+    expect(await of("What people jot down.", "Any signed-in user can read these.")).toBe(true);
+    expect(await of("Any signed-in user can read these.", "Read by the author until it's published.")).toBe(false);
+    expect(await of("Read by the author until it's published.", "Any signed-in user can read these.")).toBe(false);
+  });
+  it("what stands before a yes counts too, and guests only when they aren't who's asked about", () => {
+    const says = (comment: string, signedIn: boolean) => plainly(comment, { reading: true, signedIn, name: "notes" });
+    expect(says("For the team. Any signed-in user can read these.", true)).toBe("unsure");
+    expect(says("Anyone can read these, but never guests", true)).toBe("yes");
+    expect(says("Anyone can read these, but never guests", false)).toBe("unsure");
+  });
+  it("calls the records what the collection is called", () => {
+    const says = (comment: string, name: string) => plainly(comment, { reading: true, signedIn: true, name });
+    for (const [thing, name] of [["team notes", "teamNotes"], ["notes", "team_notes"], ["every category", "categories"], ["any box", "boxes"], ["all classes", "classes"], ["a team-note", "team-notes"]]) expect([thing, says(`Any signed-in user can read ${thing}`, name!)]).toEqual([thing, "yes"]);
+    expect(says("Any signed-in user can read invoices", "notes")).toBe("unsure");
+    // What says nothing about who may read them is neither.
+    for (const c of ["The team's notes.", "Blog posts, shown on the home page", "Only signed-in users can read these", "Signing in is needed to read these", "Only the owner can change it."]) expect([c, says(c, "notes")]).toEqual([c, undefined]);
+    // For adding one it's the other way round.
+    const adding = (comment: string) => plainly(comment, { reading: false, signedIn: true, name: "notes" });
+    expect(adding("Any signed-in user can add notes but not read other people's")).toBe("yes");
+    expect(adding("Any signed-in user can add notes if they are on the team")).toBe("unsure");
+    expect(adding("Read: any signed-in user.")).toBe(undefined);
   });
 });

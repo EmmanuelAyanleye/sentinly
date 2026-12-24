@@ -104,6 +104,31 @@ const SHAPES = {
     match /counters/total { allow write: if false; }`,
     ["A user can read, change and delete any counter and the counters/total document."],
   ],
+  "letting oneself into a team that has no rules of its own": [
+    `match /teams/{t} {
+      match /members/{m} { allow read, write: if request.auth.uid == m; }
+      match /tasks/{k} { allow read, write: if exists(${DOC}/teams/$(t)/members/$(request.auth.uid)); }
+    }
+    match /clubs/{t}/people/{m} { allow read, create: if request.auth.uid == m; }
+    match /clubs/{t}/plans/{k} { allow read: if get(${DOC}/clubs/$(t)/people/$(request.auth.uid)).data.role in ['editor', 'viewer']; }`,
+    ["A user can let themselves into somebody else's team, by adding a member record for themselves.", "A user can let themselves into somebody else's club, by adding a person record for themselves."],
+  ],
+  "a team nobody can let themselves into": [
+    `match /teams/{t} {
+      match /members/{m} { allow read: if request.auth.uid == m; allow write: if false; }
+      match /tasks/{k} { allow read, write: if exists(${DOC}/teams/$(t)/members/$(request.auth.uid)); }
+    }
+    match /clubs/{t}/people/{m} { allow read: if request.auth.uid == m; }
+    match /clubs/{t}/plans/{k} { allow read, write: if exists(${DOC}/clubs/$(t)/people/$(request.auth.uid)); }`,
+    [],
+  ],
+  "a comment that sets a condition": [
+    `// Any signed-in user can read these if they are the author
+    match /notes/{a} { allow read: if request.auth != null; allow create: if request.resource.data.userId == request.auth.uid; }
+    // Any signed-in user can read these. Do not remove this rule.
+    match /posts/{a} { allow read: if request.auth != null; allow create: if request.resource.data.userId == request.auth.uid; }`,
+    ["A user can read other people's notes."],
+  ],
   // Under {document=**}, in a document of their own, and added while they have none.
   "ways to make oneself an admin": [
     `function role(path) { return get(path).data.role == 'admin'; }
