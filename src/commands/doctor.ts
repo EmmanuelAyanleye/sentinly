@@ -237,7 +237,7 @@ async function checkFirebase(loaded: LoadedConfig, env: NodeJS.ProcessEnv, check
   try {
     read = readProject(loaded.dir, file);
     const { collections, kinds } = read.model;
-    checks.push({ name: "Rules can be read", ok: true, detail: `${file}: ${collections.filter((c) => !c.probe).map((c) => c.shownList).join(", ") || "no collections"}, as ${kinds.map((k) => k.name).join(", ")}` });
+    checks.push({ name: "Rules can be read", ok: true, detail: `${file}: ${collections.filter((c) => !c.probe).map((c) => (c.ids.at(-1) ? c.shown : c.shownList)).join(", ") || "no collections"}, as ${kinds.map((k) => k.name).join(", ")}` });
   } catch (err) {
     return failed("Rules can be read", err);
   }

@@ -3,6 +3,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import type { Data, V } from "./solve.js";
+import { madeUpSecrets } from "./hidden.js";
 import { sample } from "./solve.js";
 
 export interface CodeCollection {
@@ -232,7 +233,7 @@ export function readCode(files: Map<string, string>): CodeCollection[] {
       if (c && !c.owners.includes(m[2]!)) c.owners.push(m[2]!);
     }
   }
-  return [...all.found.values()].sort((a, b) => (a.path < b.path ? -1 : 1));
+  return [...all.found.values()].map((c) => ({ ...c, fields: madeUpSecrets(c.fields) })).sort((a, b) => (a.path < b.path ? -1 : 1));
 }
 
 const pathOf = (all: Files, path: string[]): CodeCollection | undefined => all.found.get((path.length % 2 ? path : path.slice(0, -1)).map((p, i) => (i % 2 ? "{}" : p)).join("/"));

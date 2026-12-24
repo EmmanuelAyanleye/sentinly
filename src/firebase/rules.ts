@@ -43,6 +43,8 @@ export interface Allow {
   line: number;
   /** The statement on one line. */
   text: string;
+  /** Where it is in the file. */
+  span: [number, number];
   /** Comments right above it, on it, and above the match block it's in, nearest first. */
   comments: string[];
 }
@@ -55,7 +57,12 @@ export interface Scope {
 export interface Rules {
   text: string;
   allows: Allow[];
+  /** A part of the file on one line, without its comments, and with other words in some places. */
+  quote: (at: number, end: number, instead?: Instead[]) => string;
+  /** Passwords and keys written in the rules, longest first. */
+  secrets: string[];
 }
+type Instead = { at: number; end: number; as: string };
 
 /** The rules can't be read. The message says where. */
 export class RulesError extends Error {
@@ -80,8 +87,12 @@ interface Comment {
 export const lineAt = (text: string, at: number): number => text.slice(0, at).split("\n").length;
 export const sayPath = (path: Segment[]): string => `/${path.map((s) => ("lit" in s ? s.lit : `{${s.name}${s.rest ? "=**" : ""}}`)).join("/")}`;
 
+/** How many brackets in brackets a file may have. More than anybody writes, and few enough to read. */
+const DEEPEST = 150;
+
 class Reader {
   at = 0;
+  private depth = 0;
   comments: Comment[] = [];
   allows: Allow[] = [];
 
@@ -132,6 +143,14 @@ class Reader {
     return m[0];
   }
 
+  /** One level further in, unless that's too far. */
+  private inside<T>(read: () => T): T {
+    if (++this.depth > DEEPEST) this.fail(`brackets are nested more than ${DEEPEST} deep here, which is more than Sentinly can follow`);
+    const out = read();
+    this.depth--;
+    return out;
+  }
+
   // ---------- blocks ----------
 
   file(): void {
@@ -166,7 +185,7 @@ class Reader {
         this.need("{");
         // Above the block around everything, a comment is about the whole file.
         const said = inner.length > 3 || !("lit" in inner[0]!) || inner[0].lit !== "databases" ? this.commentsAt(start, this.at) : [];
-        this.block(inner, scope, said, ours);
+        this.inside(() => this.block(inner, scope, said, ours));
       } else if (this.eat("allow")) {
         const found = this.allow(start, path, scope, above);
         if (ours) this.allows.push(found);
@@ -235,8 +254,12 @@ class Reader {
     const end = this.at;
     // What's left of the line may hold a comment about it.
     const comments = [...this.commentsAt(start, end), ...above];
-    const text = this.text.slice(start, last).replace(/\/\/.*$/gm, " ").replace(/\/\*[\s\S]*?\*\//g, " ").replace(/\s+/g, " ").trim();
-    return { ops: OPS.filter((o) => ops.includes(o)), said: said.join(", "), ...(condition ? { condition } : {}), path, scope, line: lineAt(this.text, start), text, comments };
+    return { ops: OPS.filter((o) => ops.includes(o)), said: said.join(", "), ...(condition ? { condition } : {}), path, scope, line: lineAt(this.text, start), text: this.quote(start, last), span: [start, last], comments };
+  }
+
+  quote(at: number, end: number, instead: Instead[] = []): string {
+    const out = [...this.comments.map((c) => ({ at: c.at, end: c.end, as: " " })), ...instead].filter((x) => x.at >= at && x.end <= end).sort((a, b) => b.at - a.at);
+    return out.reduce((s, x) => s.slice(0, x.at - at) + x.as + s.slice(x.end - at), this.text.slice(at, end)).replace(/\s+/g, " ").trim();
   }
 
   /** Comments in a run of lines right above here, inside it, or at the end of its last line. */
@@ -265,6 +288,10 @@ class Reader {
   // ---------- expressions ----------
 
   expr(): Expr {
+    return this.inside(() => this.choice());
+  }
+
+  private choice(): Expr {
     const c = this.binary(0);
     if (!this.eat("?")) return c;
     const t = this.expr();
@@ -296,11 +323,11 @@ class Reader {
     const at = this.at;
     if (this.text[at] === "!" && this.text[at + 1] !== "=") {
       this.at++;
-      const e = this.unary();
+      const e = this.inside(() => this.unary());
       return { k: "un", op: "!", e, at, end: e.end };
     }
     if (this.eat("-")) {
-      const e = this.unary();
+      const e = this.inside(() => this.unary());
       return { k: "un", op: "-", e, at, end: e.end };
     }
     return this.postfix(this.primary());
@@ -438,7 +465,7 @@ export function readRules(text: string): Rules {
     const path = inside ? a.path.slice(3) : a.path.length === 1 && "rest" in a.path[0]! ? a.path : undefined;
     return path?.length ? [{ ...a, path }] : [];
   });
-  return { text, allows };
+  return { text, allows, quote: (at, end, instead) => r.quote(at, end, instead), secrets: [] };
 }
 
 export const alwaysTrue = (a: Allow): boolean => !a.condition || (a.condition.k === "lit" && a.condition.v === true);

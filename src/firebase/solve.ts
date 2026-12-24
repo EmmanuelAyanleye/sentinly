@@ -145,7 +145,7 @@ function pattern(re: string): RegExp | undefined {
 const isName = (e: Expr, name: string, env: Env): boolean => e.k === "id" && e.name === name && !env.bound?.has(name);
 
 /** The function an expression calls, when it's one of the file's own. */
-function callsOwn(e: Expr, env: Env): { env: Env; result: Expr } | undefined {
+export function callsOwn(e: Expr, env: Env): { env: Env; result: Expr } | undefined {
   if (e.k !== "call" || e.fn.k !== "id") return undefined;
   const found = functionNamed(env.scope, e.fn.name);
   if (!found) return undefined;
@@ -447,7 +447,7 @@ function reached(e: Expr, env: Env, st: State): Val {
   throw new Odd(e.k);
 }
 
-const isMine = (st: State, doc: string): boolean => Boolean(st.me && doc.split("/").includes(st.me.uid));
+const isMine = (st: State, doc: string): boolean => Boolean(st.me && doc.split("/").some((p) => p === st.me!.uid || p === st.me!.token.email));
 
 function docAt(st: State, ref: Ref): Doc | null {
   const data = baseOf(st, ref);

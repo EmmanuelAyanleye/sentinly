@@ -17,15 +17,16 @@ import { actionsOf, RulesRun } from "./run.js";
 export function readProject(dir: string, rulesPath: string): { rules: Rules; model: Model } {
   const path = join(dir, rulesPath);
   if (!statSync(path, { throwIfNoEntry: false })?.isFile()) throw new NoRulesError(`There's no ${rulesPath} here. firebase.rules in sentinly.yml says where your Firestore rules are.`);
-  let rules: Rules;
+  const files = codeIn(dir);
   try {
-    rules = readRules(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
+    const rules = readRules(readFileSync(path, "utf8").replace(/^\uFEFF/, ""));
+    return { rules, model: modelOf(rules, readCode(files), files) };
   } catch (err) {
     if (err instanceof RulesError) throw new EmulatorError(`Sentinly can't read ${rulesPath}: line ${err.line}: ${err.message}. Nothing was started or changed.`);
+    // Out of room: one condition so long that following it takes more than there is.
+    if (err instanceof RangeError) throw new EmulatorError(`Sentinly can't read ${rulesPath}: a condition in it is too long or too deeply nested to follow. Splitting it into functions helps. Nothing was started or changed.`);
     throw err;
   }
-  const files = codeIn(dir);
-  return { rules, model: modelOf(rules, readCode(files), files) };
 }
 
 /** What a run on the rules leaves out, in sentences. */
@@ -44,6 +45,7 @@ export function leftOut(dir: string, rulesPath: string, model: Model, roles: str
   if (more.length) out.push(`${more.join(" and ")}: Sentinly tests one set of rules at a time, and this time it was ${basename(rulesPath)}`);
   const api = findApi(dir);
   if (api) out.push(`Your API${api.folder === "." ? "" : ` in ${api.folder}/`}, which goes by its own checks and not by these rules. ${api.folder === "." ? "To test that instead, remove sentinly.yml and run: sentinly --folder ." : `To test that too, run sentinly inside ${api.folder}/`}`);
+  if (model.innerRoles.length) out.push(`Roles inside one record or team, in ${model.innerRoles.slice(0, 3).join(", ")}${model.innerRoles.length > 3 ? " and others" : ""}: whether somebody with a small role there, like a viewer, can give themselves a bigger one. Check who may write where those roles are kept`);
   const names = [...model.kinds.map((k) => k.name), ...model.moreKinds];
   const missing = names.filter((n) => !roles.includes(n));
   if (missing.length) out.push(`Everything as ${missing.join(" or ")}: your rules name ${missing.length === 1 ? "this kind" : "these kinds"} of user. To try ${missing.length === 1 ? "it" : "them"}, add ${missing.length === 1 ? "it" : "them"} to roles in sentinly.yml`);

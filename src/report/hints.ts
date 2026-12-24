@@ -71,7 +71,10 @@ const plural = (word: string) => (/[^aeiou]y$/.test(word) ? `${word.slice(0, -1)
 
 /** What a rule's records are called: the last collection in the path. People have records, they aren't ones. */
 const ruleNoun = (action: string): string => {
-  const names = splitAction(action).path.split("/").filter((s) => s && !s.startsWith("{"));
+  const parts = splitAction(action).path.split("/").filter(Boolean);
+  // One document by its own id: settings/global.
+  if (parts.length % 2 === 0 && !parts.at(-1)!.startsWith("{")) return `${parts.slice(-2).join("/")} document`;
+  const names = parts.filter((s) => !s.startsWith("{"));
   return single(names.at(-1) ?? "record").replace(/^(user|person|people|member|account)$/, "$1 record");
 };
 
@@ -96,7 +99,7 @@ export function ruleSentence(list: LockEntry[]): string {
 
   if (e.pass.startsWith("new_role:")) {
     const kind = role(e.pass.slice(9));
-    return `${who} ${can} make themselves ${article(kind)} ${kind}${e.stuck?.length && through && !e.stuck.includes(e.pass.slice(9)) ? `: they may write ${listed(e.stuck)} in their own ${one.replace(/ record$/, "")} record` : `, by adding ${article(one)} ${one} record for themselves`}.`;
+    return `${who} ${can} make themselves ${article(kind)} ${kind}${e.stuck?.length && through && !e.stuck.includes(e.pass.slice(9)) ? `: they may write ${listed(e.stuck)} in ${e.unowned ? `the ${one.replace(/ (record|document)$/, "")} document that says who ${article(kind)} ${kind} is` : `their own ${one.replace(/ (record|document)$/, "")} record`}` : `, by adding ${article(one)} ${one} record for themselves`}.`;
   }
   if (e.pass.startsWith("moves:")) return `${who} ${can} move themselves into somebody else's group: they may write ${listed(e.stuck?.length ? e.stuck : [e.pass.slice(6)])} in their own ${one.replace(/ record$/, "")} record.`;
   if (e.pass === "joins") return `${who} ${can} let themselves into somebody else's ${e.stuck?.[0] ?? "record"}, by adding ${article(one)} ${one.replace(/ record$/, "")} record for themselves.`;
@@ -107,14 +110,14 @@ export function ruleSentence(list: LockEntry[]): string {
   const owned = !e.unowned;
   if (many || wild) {
     const [adds, rest] = [verbs.includes("add"), verbs.filter((v) => v !== "add")];
-    const things = wild ? "anything, in any collection" : nouns.length > 3 ? `anything in ${nouns.slice(0, 3).map(plural).join(", ")} and ${nouns.length - 3} more collections` : mixed ? `anything in ${listed(nouns.map(plural))}` : owned ? `other people's ${listed(nouns.map(plural))}` : `any ${nouns.join(" or ")}`;
+    const things = wild ? "anything, in any collection" : nouns.length > 3 ? `anything in ${nouns.slice(0, 3).map(plural).join(", ")} and ${nouns.length - 3} more collections` : mixed ? `anything in ${listed(nouns.map(plural))}` : owned ? `other people's ${listed(nouns.map(plural))}` : `${nouns.every((n) => n.endsWith(" document")) ? "the" : "any"} ${nouns.join(" or ")}`;
     if (!adds || wild || !owned || mixed || nouns.length > 3) return `${who} ${can} ${listed(verbs)} ${things}${when}.`;
     const own = `add ${listed(nouns.map(plural))} in other people's names`;
     return `${who} ${can} ${rest.length ? `${listed(rest)} ${things}, and ${own}` : own}${when}.`;
   }
   const [owner] = whose(e);
   if (e.op === "create") return `${who} ${can} add ${e.target === "own" && owned ? "their own" : article(one)} ${one}${owned && e.target.startsWith("other") ? ` in ${owner.replace(/^a /, e.target === "other" ? "another " : "a ")} name` : ""}${when}.`;
-  const what = !owned ? `any ${one}` : e.op === "list" ? `${owner.replace(/^a /, e.target === "other" ? "another " : "a ")} ${plural(one)}` : `${owner.replace(/^a /, e.target === "other" ? "another " : "a ")} ${one}`;
+  const what = !owned ? `${one.endsWith(" document") ? "the" : "any"} ${one}` : e.op === "list" ? `${owner.replace(/^a /, e.target === "other" ? "another " : "a ")} ${plural(one)}` : `${owner.replace(/^a /, e.target === "other" ? "another " : "a ")} ${one}`;
   return `${who} ${can} ${DOES[e.op!]} ${what}${when}.`;
 }
 

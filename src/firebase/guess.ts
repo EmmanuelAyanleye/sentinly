@@ -20,6 +20,9 @@ const READ = /\b(read|see|view|look|browse|list|visible|shown?)\b/i;
 const WRITE = /\b(write|send|add|create|post|submit|leave|place|contact|sign ?up|register|join|change|edit|update|delete|remove)\b/i;
 const SIGNED_IN = /\b(any|every)(one|body)?( who['’]?s| who is| that['’]?s)? (signed|logged)[- ]?in\b|\b(all|any|every) (signed[- ]in |logged[- ]in |authenticated |registered )(users?|members?|people|accounts?)\b|\b(shared|visible|open) (with|to|for|between) (all |every )?(users|members|everyone|everybody)\b/i;
 
+/** Only what's theirs: "their own notes", "the notes they wrote", "notes that belong to them", "shared with them". */
+const THEIRS = /\b(their|his|her|its|your|my|one['’]s) own\b|\bown (ones?|records?|data|documents?|docs?)\b|\b(they|he|she|you|who|that user)(['’]ve| have| has)? (\w+ly )?(wrote|written|made|created|added|owns?|owned|posted|sent|saved|uploaded|submitted|placed|started|received)\b|\bbelong(s|ing)? to (them|him|her|you|the (user|caller|owner|author))\b|\b(to|by|for|with|about) (them|him|her|you)(sel(f|ves))?\b|\b(theirs|hers|yours|mine)\b/i;
+
 export interface FirestoreGuesser {
   (action: string, rule: RuleRef | undefined, signedIn: boolean): PublicGuess;
 }
@@ -55,13 +58,15 @@ export function firestoreGuesser(dir: string, { about, wild }: Pick<Tries, "abou
     if (!names.length || path.startsWith("/{collection}") || (rule && wild.includes(rule.line))) sign("private", "says", "the rule is for every collection at once, not about this one");
 
     const parts = (collection?.comments.get(reading ? "get" : "create") ?? []).map((c) => partsAbout(c, reading)).filter(Boolean);
-    if (signedIn && parts.some((c) => SIGNED_IN.test(c) && !/\bonly\b.{0,20}\b(admins?|staff|owners?)\b|\bTODO\b|\bFIXME\b/i.test(c))) sign("public", "says", "a comment in your rules says it's for everyone signed in");
+    if (parts.some((c) => THEIRS.test(c))) sign("private", "doubts", "a comment in your rules is about what's their own, and this lets them reach other people's too");
+    else if (signedIn && parts.some((c) => SIGNED_IN.test(c) && !/\bonly\b.{0,20}\b(admins?|staff|owners?)\b|\bTODO\b|\bFIXME\b/i.test(c))) sign("public", "says", "a comment in your rules says it's for everyone signed in");
     else if (parts.length) {
       const said = commentSign({ file: rule?.file ?? "your rules", handler: "", comments: parts.map((text) => ({ file: rule?.file ?? "your rules", text })), inside: [] }, { method, path });
       // "Only members can read" limits it to who's signed in, and that's all that's asked here.
       if (said && !(signedIn && said.weight === "doubts" && parts.every((c) => !/\b(TODO|FIXME|admins?|staff|owners?|own)\b/i.test(c)))) signs.push(said);
     }
 
+    const saidOpen = signs.some((x) => x.side === "public");
     const privates = (collection?.fields ?? []).filter((f) => PRIVATE_FIELD.test(f));
     if (reading && privates.length) sign("private", "says", `its records have ${privates.slice(0, 2).join(" and ")} in them`);
     const closed = names.find((n) => CLOSED_WORD.test(n));
@@ -74,8 +79,9 @@ export function firestoreGuesser(dir: string, { about, wild }: Pick<Tries, "abou
       if (collection.staffWrites) sign("public", "says", "only staff can write these, they belong to nobody, and nothing in them looks private");
       else sign("public", "suggests", "they belong to nobody, and nothing in them looks private");
     }
-    // Written out: true is a decision, where a route without a check may be a slip.
-    if (reading && SEEN_WORD.test(name)) sign("public", condition === "true" || signedIn ? "named" : "suggests", `${name} are usually there to be seen`);
+    // Written out: true is a decision, where a route without a check may be a slip. What belongs to
+    // somebody may still be theirs alone, whatever it's called: without a comment to go with it, that has to be asked.
+    if (reading && SEEN_WORD.test(name)) sign("public", (condition === "true" || signedIn) && collection && (!collection.owned || saidOpen) ? "named" : "suggests", `${name} are usually there to be seen`);
     if (reading && condition === "true") sign("public", "suggests", "the rule says true");
     if (collection && !reading) {
       if (collection.owned) sign("private", "says", "it can be made in somebody's name");

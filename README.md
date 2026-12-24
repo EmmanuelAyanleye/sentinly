@@ -59,7 +59,7 @@ It needs two free programs, and says how to install whichever is missing: Java 2
 
 **Your real Firebase project isn't used.** The emulator runs under a made-up project name, without your sign-in or keys, so it can't reach your data.
 
-Only Firestore's rules are tested so far. If your project also uses Storage, Realtime Database or Cloud Functions, the report says they weren't checked. An API in the same project isn't tested in that run either, and Sentinly says how to test it.
+Only Firestore's rules are tested so far. If your project also uses Storage, Realtime Database or Cloud Functions, the report says they weren't checked. The same goes for roles inside one record or team, like a viewer who could make themselves that team's admin. An API in the same project isn't tested in that run either, and Sentinly says how to test it.
 
 Rules can ask for things Sentinly can't work out. When your rules let somebody do something and nobody it tried got through, it says so instead of calling that rule safe.
 

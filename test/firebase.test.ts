@@ -233,7 +233,7 @@ describe("what counts as risky", () => {
 
   it("says in which state others can change or read it", async () => {
     const open = (op: string, test: string) => `match /lists/{l} { allow ${op}: if ${test} || resource.data.userId == request.auth.uid; ${MINE} }`;
-    expect(await found(open("update", "resource.data.visibility == 'public'"))).toContain("Someone signed out can change a user's list when visibility is public.");
+    expect(await found(open("update", "resource.data.visibility == 'public'"))).toContain("Anyone, even signed out, can change other people's lists when visibility is public.");
     // What's published is meant to be seen. A level could mean anything.
     const published = (await entries(open("get", "resource.data.visibility == 'public'"))).all;
     expect(published.filter((e) => e.colour === "yellow")).toEqual([]);

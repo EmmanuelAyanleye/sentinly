@@ -61,6 +61,7 @@ const HOLES = [
   "A customer can change and delete any setting.",
 ];
 const MEMBER = "function member(p) { return exists(/databases/$(database)/documents/teams/$(p)/members/$(request.auth.uid)); }";
+const DOC = "/databases/$(database)/documents";
 const SHAPES = {
   "test mode": ["match /{document=**} { allow read, write: if request.time < timestamp.date(2100, 1, 1); }", ["Anyone, even signed out, can read, add, change and delete anything, in any collection."]],
   "an organisation in the sign-in": ["match /orgs/{org}/files/{f} { allow read, write: if request.auth.token.orgId == org; }", []],
@@ -69,6 +70,32 @@ const SHAPES = {
     `match /todos/{id} { allow read, delete: if request.auth.uid == resource.data.ownerId;
       allow create: if request.resource.data.keys().hasOnly(['ownerId', 'title', 'createdAt', 'rank']) && request.resource.data.title.matches('^[A-Z].*') && request.resource.data.rank is int && request.resource.data.rank in [1, 2, 3] && request.resource.data.ownerId == request.auth.uid && request.resource.data.createdAt == request.time;
       allow update: if resource.data.ownerId == request.auth.uid && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'rank']); }`,
+    [],
+  ],
+  "holes that are easy to miss": [
+    `match /projects/{id} { allow read: if request.auth != null; allow create: if request.resource.data.ownerId == request.auth.uid; }
+    match /listings/{id} { allow create: if request.resource.data.sellerId == request.auth.uid; allow update: if resource.data.status == 'active' && request.auth != null; }
+    match /settings/global { allow read: if request.auth.token.admin == true; allow write: if request.auth != null; }`,
+    ["A user can read other people's projects.", "A user can change other people's listings when status is active.", "A user can change and delete the settings/global document."],
+  ],
+  // Under {document=**}, in a document of their own, and added while they have none.
+  "ways to make oneself an admin": [
+    `function role(path) { return get(path).data.role == 'admin'; }
+    match /users/{uid}/{document=**} { allow read, write: if request.auth.uid == uid; }
+    match /profiles/{uid}/private/{d} { allow read, write: if request.auth.uid == uid; }
+    match /accounts/{uid} { allow read: if request.auth.uid == uid; allow create: if request.auth.uid == uid && !('role' in request.resource.data);
+      allow update: if request.auth.uid == uid && !request.resource.data.diff(resource.data).changedKeys().hasAny(['role']); }
+    match /orders/{o} { allow read: if role(${DOC}/users/$(request.auth.uid)) || role(${DOC}/profiles/$(request.auth.uid)/private/access) || role(${DOC}/accounts/$(request.auth.uid)); }`,
+    ["user", "private", "account"].map((n) => `A user can make themselves an admin: they may write role in their own ${n} record.`),
+  ],
+  "safe ways to keep a list of admins": [
+    [
+      `request.auth.uid in get(${DOC}/config/access).data.admins`,
+      `get(${DOC}/roles/admins).data.uids.hasAny([request.auth.uid])`,
+      `get(${DOC}/config/more).data.admins[request.auth.uid] == true`,
+      `exists(${DOC}/admins/$(request.auth.token.email))`,
+      `get(${DOC}/users/$(request.auth.uid)/private/access).data.admin == true`,
+    ].map((test, i) => `match /orders${i}/{o} { allow read, write: if ${test}; }`).join("\n    "),
     [],
   ],
 };

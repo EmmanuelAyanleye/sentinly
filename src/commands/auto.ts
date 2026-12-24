@@ -290,7 +290,7 @@ async function startFirebase(dir: string, project: FirebaseProject, options: Aut
   // Before anything is written: what's missing on this computer is the first thing to say.
   findTools(dir, options.env ?? process.env);
   const roles = model.kinds.map((k) => k.name);
-  log(`Found your Firestore rules in ${project.rules}: ${many(model.collections.filter((c) => !c.probe).length, "collection")}, and ${many(roles.length, "kind")} of user (${roles.join(", ")})`);
+  log(`Found your Firestore rules in ${project.rules}: ${many(new Set(model.collections.filter((c) => !c.probe).map((c) => c.names.join("/"))).size, "collection")}, and ${many(roles.length, "kind")} of user (${roles.join(", ")})`);
   log("Testing them in Firebase's local emulator, on an empty database. Your real Firebase project and its data aren't used");
   const guesses = namedAccounts(model, guessRoles(roles));
   ensureGitignore(dir);

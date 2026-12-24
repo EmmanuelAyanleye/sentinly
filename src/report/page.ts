@@ -27,6 +27,7 @@ export const FIREBASE_BLIND_SPOTS = [
   "Your own servers and functions: the Admin SDK goes around the rules, so what they let people do isn't in here.",
   "Collections that neither your rules nor your code name. Firestore refuses those, unless a rule is for every collection.",
   "Which fields somebody sees: rules can't hide a field, so whoever may read a record reads all of it.",
+  "Roles inside one record or team, like an admin of one team: whether a viewer there can make themselves its admin.",
   "How the app is set up in the Firebase console, like App Check, sign-up and quotas.",
 ];
 

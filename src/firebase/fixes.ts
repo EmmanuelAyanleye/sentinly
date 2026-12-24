@@ -1,7 +1,8 @@
 // What to write in the rules instead, in the rules' own language and with the project's own names.
+import { HIDDEN } from "./hidden.js";
 import { sayPath, type Allow, type Op } from "./rules.js";
 import { waysOf } from "./solve.js";
-import { envOf, singular, type Collection, type Kind, type Model, type OwnerField, type Part } from "./model.js";
+import { aboutCaller, envOf, singular, type Collection, type Kind, type Model, type OwnerField, type Part } from "./model.js";
 
 export type Hole = { op: Op } | { op: Op; owner: string } | { op: Op; raise: string; doc: string; field?: string } | { op: Op; take: string } | { op: Op; join: string } | { op: Op; move: string };
 
@@ -10,7 +11,7 @@ const at = (base: string, path: string[]) => path.reduce((s, p) => (/^[A-Za-z_]\
 
 /** The caller's side of it: request.auth.uid, or where their organisation is written down. */
 const sayPart = (p: Part): string =>
-  p.in === "uid" ? "request.auth.uid" : p.in === "email" ? "request.auth.token.email" : p.in === "token" ? at("request.auth.token", p.path) : at(`get(/databases/$(database)/documents/${p.doc.replaceAll("{uid}", "$(request.auth.uid)")}).data`, p.path);
+  p.in === "uid" ? "request.auth.uid" : p.in === "email" ? "request.auth.token.email" : p.in === "token" ? at("request.auth.token", p.path) : at(`get(/databases/$(database)/documents/${p.doc.replaceAll("{uid}", "$(request.auth.uid)").replaceAll("{email}", "$(request.auth.token.email)")}).data`, p.path);
 const same = (p: Part, what: string): string => ("list" in p && p.list ? `${what} in ${sayPart(p)}` : p.in === "uid" || p.in === "email" ? `${what} == ${sayPart(p)}` : `${sayPart(p)} == ${what}`);
 
 const compared = (o: OwnerField, data: string): string => {
@@ -72,18 +73,25 @@ export function staffTest(kinds: Kind[], staff: string[]): string | undefined {
 
 /** What a new user may write there: nothing, or what makes them an ordinary user, as many apps do when somebody signs up. */
 function plainly(field: string, doc: string, raise: string, kinds: Kind[]): string {
-  const fact = (k: Kind | undefined) => k?.facts.find((f) => f.in === "doc" && f.doc === `${doc}/{uid}` && f.path.join(".") === field)?.value;
+  const fact = (k: Kind | undefined) => k?.facts.find((f) => f.in === "doc" && f.doc === doc && f.path.join(".") === field)?.value;
   const [base, raised] = [fact(kinds[0]), fact(kinds.find((k) => k.name.replace(/_/g, " ") === raise))];
   const plain = typeof base === "string" ? `'${base}'` : typeof raised === "boolean" ? String(!raised) : undefined;
   return plain === undefined || field.includes(".") ? unsaid(field) : `request.resource.data.get('${field}', ${plain}) == ${plain}`;
 }
 
 export function fixFor(hole: Hole, allow: Allow, c: Collection, model: Model, staff: string[]): string {
+  const fix = fixOf(hole, allow, c, model, staff);
+  return fix.includes(HIDDEN) ? `${fix} Your own value goes where this says ${HIDDEN}.` : fix;
+}
+
+function fixOf(hole: Hole, allow: Allow, c: Collection, model: Model, staff: string[]): string {
   const test = staffTest(model.kinds, staff);
   const what = c.probe ? "record" : singular(c.names.at(-1)!).replace(/[-_]/g, " ");
   if ("move" in hole) return `Whoever writes this document decides their own ${hole.move}, and other rules go by it. Set it from your own server. ${asking(allow, { create: unsaid(hole.move), update: untouched(hole.move) })}`;
   if ("raise" in hole) {
-    if (!hole.field) return `Being in /${hole.doc} is what makes somebody ${hole.raise}, so nobody may put themselves there. Only let ${test ? `staff write in it: allow write: if ${test};` : "your own server write in it: allow write: if false;"}`;
+    if (!hole.field) return `Being in /${hole.doc.slice(0, hole.doc.lastIndexOf("/")).replace(/\{(uid|email)\}/g, "{their own id}")} is what makes somebody ${hole.raise}, so nobody may put themselves there. Only let ${test ? `staff write in it: allow write: if ${test};` : "your own server write in it: allow write: if false;"}`;
+    const reads: Op[] = allow.ops.filter((o) => o === "get" || o === "list");
+    if (!aboutCaller(hole.doc)) return `Whoever may write in /${hole.doc} decides who's ${article(hole.raise)} ${hole.raise}. Only let your own server write in it${test ? ", or staff" : ""}. Instead of this line, write: ${[...(reads.length ? [`allow ${saidOps(reads)}: if ${conditionOf(allow) || "true"};`] : []), `allow ${saidOps(allow.ops.filter((o) => !reads.includes(o)))}: if ${test ?? "false"};`].join(" ")}`;
     return `Whoever writes this document decides their own ${hole.field}. Set it from your own server, or let only staff do it. ${asking(allow, { create: plainly(hole.field, hole.doc, hole.raise, model.kinds), update: untouched(hole.field) })}`;
   }
   if ("take" in hole) {
@@ -108,7 +116,7 @@ export function fixFor(hole: Hole, allow: Allow, c: Collection, model: Model, st
     const line = (list: Op[], test: string, before: string) => (list.length ? [`allow ${saidOps(list)}: if ${both(before, test)};`] : []);
     const who = `${owned}${or}`;
     if (!now && reads.length) rest.unshift(...reads.splice(0));
-    return [...line(reads, who, ""), ...line(rest, who, now), ...(apart ? line(["update"], both(who, unchanged(kept)), now) : []), ...(ops.includes("create") && make ? line(["create"], make, now) : [])];
+    return [...line(reads, who, ""), ...line(rest, who, now), ...(apart ? line(["update"], now.split(" && ").includes(unchanged(kept)) ? who : both(who, unchanged(kept)), now) : []), ...(ops.includes("create") && make ? line(["create"], make, now) : [])];
   };
   if (wide) {
     const own = owned ? `, like match ${c.shown} { ${lines(["get", "list", "update", "delete", "create"]).join(" ")} }` : "";
@@ -117,6 +125,8 @@ export function fixFor(hole: Hole, allow: Allow, c: Collection, model: Model, st
   const writes = allow.ops.filter((o) => o !== "get" && o !== "list");
   if (owned && checks && (hole.op === "get" || hole.op === "list")) return `Some part of this rule lets in people the ${what} doesn't belong to. In place of that part, write what only its owner passes: ${owned}`;
   if (owned) return `Compare the owner with whoever asks. Instead of this line, write: ${lines(allow.ops, checks ? conditionOf(allow) : "").join(" ")}`;
+  const asksWho = waysOf(allow.condition, envOf(allow)).some((w) => w.some((l) => /request\.auth\b/.test(model.rules.text.slice(l.expr.at, l.expr.end))));
+  if ((hole.op === "get" || hole.op === "list") && !test && asksWho) return `Nothing in ${article(what)} ${what} says whose it is, so everybody this lets in can read all of them. If that isn't meant, keep the owner's id in each one and compare it with request.auth.uid, or read them only from your own server: allow ${saidOps(allow.ops.filter((o) => o === "get" || o === "list"))}: if false;`;
   if (hole.op === "get" || hole.op === "list") return `If these aren't for everyone, say who they're for: allow ${saidOps(allow.ops.filter((o) => o === "get" || o === "list"))}: if ${test ?? "request.auth != null"};`;
   return `Nothing in ${article(what)} ${what} says whose it is, so everybody this lets in can write in all of them. ${test ? `Let only staff do it: allow ${saidOps(writes)}: if ${test};` : `Keep the owner's id in each one and compare it with request.auth.uid, or write them only from your own server: allow ${saidOps(writes)}: if false;`}`;
 }

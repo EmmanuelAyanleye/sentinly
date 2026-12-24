@@ -49,14 +49,37 @@ function firebaseIn(dir: string, path: string): string | undefined {
 }
 
 const quoted = (s: string) => `"${s}"`;
-const runTool = (command: string, args: string[], env: NodeJS.ProcessEnv) =>
-  WINDOWS ? spawnSync([quoted(command), ...args].join(" "), { encoding: "utf8", shell: true, env, timeout: 60_000 }) : spawnSync(command, args, { encoding: "utf8", env, timeout: 60_000 });
+const runTool = (command: string, args: string[], env: NodeJS.ProcessEnv, cwd?: string) =>
+  WINDOWS ? spawnSync([quoted(command), ...args].join(" "), { encoding: "utf8", shell: true, env, cwd, timeout: 60_000 }) : spawnSync(command, args, { encoding: "utf8", env, cwd, timeout: 60_000 });
+
+/**
+ * What the Firebase CLI gets to see: none of the developer's keys or tokens, and an empty settings folder
+ * instead of the one their Firebase sign-in is in. It writes to that folder even to say its version.
+ */
+function cliEnv(env: NodeJS.ProcessEnv, dir: string, javaFolder?: string): NodeJS.ProcessEnv {
+  const [settings, temp] = [join(dir, "settings"), join(dir, "temp")];
+  mkdirSync(settings);
+  mkdirSync(temp);
+  const kept = Object.fromEntries(Object.entries(env).filter(([k]) => PASSED_ON.test(k) || /^(JAVA_HOME|FIREBASE_EMULATORS_PATH|https?_proxy|no_proxy)$/i.test(k)));
+  const pathKey = Object.keys(kept).find((k) => /^path$/i.test(k)) ?? "PATH";
+  if (javaFolder) kept[pathKey] = `${javaFolder}${delimiter}${kept[pathKey] ?? ""}`;
+  return { ...kept, XDG_CONFIG_HOME: settings, TMPDIR: temp, TEMP: temp, TMP: temp, CI: "1", NO_UPDATE_NOTIFIER: "1" };
+}
+
+function versionOf(firebase: string, env: NodeJS.ProcessEnv): string {
+  const dir = mkdtempSync(join(tmpdir(), "sentinly-firebase-"));
+  try {
+    return /\d+\.\d+\.\d+/.exec(runTool(firebase, ["--version"], cliEnv(env, dir), dir).stdout ?? "")?.[0] ?? "";
+  } finally {
+    rmSync(dir, { recursive: true, force: true, maxRetries: 5 });
+  }
+}
 
 /** Both programs the emulator needs, or what to install, in one message. */
 export function findTools(dir: string, env: NodeJS.ProcessEnv = process.env): Tools {
   const path = env.PATH ?? env.Path ?? "";
   const firebase = firebaseIn(dir, path);
-  const version = firebase ? (/\d+\.\d+\.\d+/.exec(runTool(firebase, ["--version"], env).stdout ?? "")?.[0] ?? "") : "";
+  const version = firebase ? versionOf(firebase, env) : "";
   // Newer versions of the CLI want a newer Java.
   const least = !version || Number(version.split(".")[0]) >= 15 ? 21 : 11;
   let java: number | undefined;
@@ -256,15 +279,7 @@ async function startOnce(rules: string, tools: Tools, log: (line: string) => voi
   const on = (p: number) => ({ host: "127.0.0.1", port: p });
   writeFileSync(join(dir, "firestore.rules"), rules);
   writeFileSync(join(dir, "firebase.json"), JSON.stringify({ firestore: { rules: "firestore.rules" }, emulators: { singleProjectMode: true, firestore: { ...on(port), websocketPort }, hub: on(hub), logging: on(logging), ui: { enabled: false } } }));
-  // The CLI keeps its sign-in in its settings folder: here it gets an empty one.
-  const settings = join(dir, "settings");
-  mkdirSync(settings);
-  const temp = join(dir, "temp");
-  mkdirSync(temp);
-  const kept = Object.fromEntries(Object.entries(env).filter(([k]) => PASSED_ON.test(k) || /^(JAVA_HOME|FIREBASE_EMULATORS_PATH|https?_proxy|no_proxy)$/i.test(k)));
-  const pathKey = Object.keys(kept).find((k) => /^path$/i.test(k)) ?? "PATH";
-  if (tools.javaFolder) kept[pathKey] = `${tools.javaFolder}${delimiter}${kept[pathKey] ?? ""}`;
-  const childEnv = { ...kept, XDG_CONFIG_HOME: settings, TMPDIR: temp, TEMP: temp, TMP: temp, CI: "1", NO_UPDATE_NOTIFIER: "1" };
+  const childEnv = cliEnv(env, dir, tools.javaFolder);
 
   const args = ["emulators:start", "--only", "firestore", "--project", project];
   const child: ChildProcess = WINDOWS

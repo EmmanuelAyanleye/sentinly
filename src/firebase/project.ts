@@ -1,6 +1,6 @@
 // Where a project keeps its Firestore rules, and what else of Firebase it uses.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
-import { dirname, join, relative, sep } from "node:path";
+import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 
 export interface FirebaseProject {
   /** The rules file, from the project's folder. */
@@ -45,6 +45,13 @@ const NAMES: Array<[string, string]> = [
   ["functions", "Cloud Functions"],
 ];
 
+/** The nearest folder above this one that a file is in. */
+function commonFolder(dir: string, file: string): string {
+  let at = dir;
+  while (at !== dirname(at) && relative(at, file).split(sep)[0] === "..") at = dirname(at);
+  return at;
+}
+
 /** The nearest Firestore rules to a folder. Undefined when it has none, or doesn't use Firestore. */
 export function findFirebase(dir: string, folder = "."): FirebaseProject | undefined {
   const from = join(dir, folder);
@@ -67,11 +74,15 @@ export function findFirebase(dir: string, folder = "."): FirebaseProject | undef
   for (const rules of find(from, "firestore.rules").sort(near)) if (!found.some((f) => f.rules === rules)) found.push({ rules, at: rules });
   if (existsSync(join(from, "storage.rules"))) uses.add("Cloud Storage");
   if (existsSync(join(from, "database.rules.json"))) uses.add("Realtime Database");
-  const first = found.find((f) => !f.missing);
+  // From a folder beside or above this one. The run goes by the folder it's started in, and so does sentinly.yml.
+  const outside = (f: { rules: string }) => said(f.rules).startsWith("../") || isAbsolute(relative(dir, f.rules));
+  const first = found.find((f) => !f.missing && !outside(f));
   if (!first) {
+    const away = found.find((f) => !f.missing);
+    if (away) throw new NoRulesError(`${said(away.at)} says your Firestore rules are in ${said(away.rules)}, outside this folder. Nothing was started or changed. Run sentinly in ${commonFolder(resolve(dir), resolve(away.rules))} instead, the folder that has both.`);
     if (found[0]) throw new NoRulesError(`${said(found[0].at)} says your Firestore rules are in ${said(found[0].rules)}, and there's no such file. Nothing was started or changed. If the rules are only in the Firebase console, copy them into that file, then run sentinly again.`);
     return undefined;
   }
-  const others = [...new Set(found.filter((f) => f.rules !== first.rules && !f.missing).map((f) => said(f.rules)))];
+  const others = [...new Set(found.filter((f) => f.rules !== first.rules && !f.missing && !outside(f)).map((f) => said(f.rules)))];
   return { rules: said(first.rules), others, uses: [...uses].sort() };
 }

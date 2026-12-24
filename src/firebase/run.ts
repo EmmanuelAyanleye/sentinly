@@ -9,9 +9,10 @@ import { SHARED_WORD } from "../lock/entries.js";
 import { actionInScope, type Scope } from "../lock/scope.js";
 import type { Emulator, Answer, Filter, Write } from "./emulator.js";
 import { fixFor, sayRule, type Hole } from "./fixes.js";
-import { envOf, fieldsIn, rulesFor, singular, type Collection, type Fact, type Kind, type Model, type Part } from "./model.js";
+import { withoutSecrets } from "./hidden.js";
+import { aboutCaller, envOf, fieldsIn, fillIn, rulesFor, singular, type Collection, type Fact, type Kind, type Model, type Part } from "./model.js";
 import { neverTrue, type Allow, type Op } from "./rules.js";
-import { copyData, holds, isData, other, refOf, sameValue, solve, Time, valueAt, waysOf, type Data, type Me, type Ref, type State, type V, type Wishes } from "./solve.js";
+import { copyData, holds, isData, other, refOf, sameValue, solve, Time, valueAt, waysOf, type Data, type Leaf, type Me, type Ref, type State, type V, type Wishes } from "./solve.js";
 
 export interface Person {
   label: string;
@@ -42,17 +43,26 @@ const segments = (path: string) => path.split("/");
 const parentOf = (path: string) => path.slice(0, path.lastIndexOf("/"));
 
 export const actionsOf = (c: Collection): Array<{ op: Op; action: string }> => [
-  { op: "list", action: `GET ${c.shownList}` },
-  { op: "create", action: `POST ${c.shownList}` },
+  // One document by its own id isn't something to list.
+  ...(c.ids.at(-1) ? [] : [{ op: "list" as const, action: `GET ${c.shownList}` }]),
+  { op: "create", action: `POST ${c.ids.at(-1) ? c.shown : c.shownList}` },
   { op: "get", action: `GET ${c.shown}` },
   { op: "update", action: `PATCH ${c.shown}` },
   { op: "delete", action: `DELETE ${c.shown}` },
 ];
 
+const valueIn = (d: Data | null | undefined, path: string[]): V | undefined => path.reduce<V | undefined>((v, k) => (isData(v) ? v[k] : undefined), d ?? undefined);
+/** Write in a document what makes this caller somebody of a kind. In a list for everybody, they join who's there. */
+function factIn(doc: Data, f: Fact, me: Me): void {
+  if (f.in !== "doc") return;
+  const [path, v] = [f.path.map((p) => fillIn(p, me)), typeof f.value === "string" ? fillIn(f.value, me) : f.value];
+  const now = aboutCaller(f.doc) ? undefined : valueIn(doc, path);
+  setIn(doc, path, !f.list ? v : Array.isArray(now) ? (now.some((x) => sameValue(x, v)) ? now : [...now, v]) : [v]);
+}
+
 /** Two accounts of a kind, or as many as the rules name when it's about certain accounts. */
-export function peopleOf(role: string, kind: Kind | undefined, common: Fact[], groups: Model["groups"] = []): { people: Person[]; docs: Record<string, Data> } {
+export function peopleOf(role: string, kind: Kind | undefined, common: Fact[], groups: Model["groups"] = [], docs: Record<string, Data> = {}): { people: Person[]; docs: Record<string, Data> } {
   const people: Person[] = [];
-  const docs: Record<string, Data> = {};
   const named = [...(kind?.uids ?? []).map((uid) => ({ uid })), ...(kind?.emails ?? []).map((email) => ({ email }))] as Array<{ uid?: string; email?: string }>;
   for (let i = 1; i <= 2; i++) {
     const as = named[i - 1];
@@ -60,19 +70,18 @@ export function peopleOf(role: string, kind: Kind | undefined, common: Fact[], g
     const label = `${role} ${i}`;
     const uid = as?.uid ?? `sentinly-${slug(label)}`;
     const token: Data = { email: as?.email ?? `sentinly-${slug(label)}@${TEST_EMAIL_DOMAIN}`, email_verified: true, name: `Sentinly ${label}`, firebase: { sign_in_provider: "password" } };
+    const me = { uid, token };
     for (const f of [...common, ...(kind?.facts ?? [])]) {
       if (f.in === "token") setIn(token, f.path, f.list ? [f.value] : f.value);
-      if (f.in !== "doc" && f.in !== "exists") continue;
-      const doc = (docs[f.doc.replaceAll("{uid}", uid)] ??= {});
-      if (f.in === "doc") setIn(doc, f.path, f.list ? [f.value] : f.value);
+      if (f.in === "doc" || f.in === "exists") factIn((docs[fillIn(f.doc, me)] ??= {}), f, me);
     }
     // One name for all of theirs: rules may look for the same group in two places.
     const mine = `sentinly-group-${slug(label)}`;
     for (const g of groups) {
-      if (g.in === "doc") setIn((docs[g.doc.replaceAll("{uid}", uid)] ??= {}), g.path, g.list ? [mine] : mine);
+      if (g.in === "doc") setIn((docs[fillIn(g.doc, me)] ??= {}), g.path, g.list ? [mine] : mine);
       else setIn(token, g.path, g.list ? [mine] : mine);
     }
-    people.push({ label, role, me: { uid, token } });
+    people.push({ label, role, me });
   }
   return { people, docs };
 }
@@ -110,24 +119,28 @@ export class RulesRun {
   private readonly db: Record<string, Data | null> = {};
   private readonly records = new Map<string, Found>();
   private readonly factPlaces = new Set<string>();
-  private readonly groupDocs = new Map<Person, Record<string, Data>>();
+  /** The documents that say who everybody is, as they were made. */
+  private readonly made: Record<string, Data> = {};
 
   constructor(private readonly go: Going) {
     for (const role of go.roles) {
-      const { people, docs } = peopleOf(role, go.model.kinds.find((k) => k.name === role), go.model.common, go.model.groups);
-      for (const p of people) this.groupDocs.set(p, docs);
+      const { people } = peopleOf(role, go.model.kinds.find((k) => k.name === role), go.model.common, go.model.groups, this.made);
       this.people.push(...people);
-      Object.assign(this.db, docs);
     }
-    for (const f of go.model.kinds.flatMap((k) => k.facts)) if (f.in === "doc") this.factPlaces.add(`${f.doc}|${f.path[0]}`);
-    for (const g of go.model.groups) if (g.in === "doc") this.factPlaces.add(`${g.doc}|${g.path[0]}`);
+    Object.assign(this.db, this.made);
+    for (const { me } of this.people) {
+      for (const f of [...go.model.facts, ...go.model.groups]) {
+        if (f.in === "doc") this.factPlaces.add(`${fillIn(f.doc, me)}|${fillIn(f.path[0]!, me)}`);
+        else if (f.in === "exists") this.factPlaces.add(`${fillIn(f.doc, me)}|`);
+      }
+    }
   }
 
   /** What a record of this person's holds, where the rules compare it with something about them. */
   private partOf(of: Part, p: Person): string {
     if (of.in === "uid") return p.me.uid;
     if (of.in === "email") return String(p.me.token.email);
-    const from = of.in === "token" ? p.me.token : this.groupDocs.get(p)?.[of.doc.replaceAll("{uid}", p.me.uid)];
+    const from = of.in === "token" ? p.me.token : this.made[fillIn(of.doc, p.me)];
     const v = of.path.reduce<V | undefined>((d, k) => (isData(d) ? d[k] : undefined), from);
     return String(Array.isArray(v) ? v[0] : v);
   }
@@ -155,11 +168,12 @@ export class RulesRun {
   // ---------- whose is whose ----------
 
   private idFor(c: Collection, i: number, p: Person): string {
+    if (c.ids[i]) return c.ids[i];
     return c.byUser[i] ? this.partOf(c.byUser[i], p) : `sentinly-${c.names[i]!.replace(/_/g, "-")}-${slug(p.label)}`;
   }
   private pathFor(c: Collection, p: Person): string {
     // A record's parents are the ones its owner has already.
-    return c.names.flatMap((n, i) => [n, this.idFor(this.go.model.collections.find((x) => x.key === c.names.slice(0, i + 1).join("/{}/")) ?? c, i, p)]).join("/");
+    return c.names.flatMap((n, i) => [n, this.idFor((c.ids[i] ? undefined : this.go.model.collections.find((x) => x.key === c.names.slice(0, i + 1).join("/{}/"))) ?? c, i, p)]).join("/");
   }
   private ownerValue(c: Collection, p: Person): Data {
     const out: Data = {};
@@ -190,8 +204,7 @@ export class RulesRun {
       if ((ref.in === "old" || ref.in === "fresh") && roots.has(ref.path[0] ?? "")) return true;
       if (ref.in !== "doc") return false;
       // What makes somebody the kind of user they are stays as it is.
-      const [name, id] = segments(ref.doc!);
-      return this.people.some((p) => p.me.uid === id) && this.factPlaces.has(`${name}/{uid}|${ref.path[0]}`);
+      return this.factPlaces.has(`${ref.doc}|${ref.path[0] ?? ""}`);
     };
   }
 
@@ -205,7 +218,22 @@ export class RulesRun {
     return rulesFor(this.go.model.rules, op, segments(st.path))
       .filter(({ allow }) => !neverTrue(allow))
       .flatMap(({ allow, vars }) => solve(allow.condition, envOf(allow), { ...st, vars }, wish).map((s) => ({ ...s, allow })))
+      .filter(({ state }) => !this.writesIn(state, st.path))
       .sort((a, b) => Number(b.sure) - Number(a.sure));
+  }
+
+  /**
+   * Does this put the caller in a document that's the same for everybody, like a list of admins? Nobody
+   * is let in there by Sentinly: only the rules can say whether they may write in it themselves.
+   */
+  private writesIn({ me, docs }: State, path: string): boolean {
+    if (!me) return false;
+    const has = (d: Data | null | undefined) => [me.uid, String(me.token.email)].map((s) => JSON.stringify(d ?? null).includes(JSON.stringify(s)));
+    return [...this.go.model.shared].some((k) => {
+      if (k === path || docs[k] === this.db[k]) return false;
+      const [now, was] = [has(docs[k]), has(this.db[k])];
+      return now.some((x, i) => x && !was[i]);
+    });
   }
 
   // ---------- making records ----------
@@ -213,8 +241,8 @@ export class RulesRun {
   /** Being in this collection is what makes somebody staff, and this person isn't. */
   private outside(c: Collection, p: Person): boolean {
     const mine = this.go.model.kinds.find((k) => k.name === p.role)?.facts ?? [];
-    const lists = this.go.model.kinds.flatMap((k) => k.facts).filter((f) => f.in === "exists" && f.doc === `${c.key}/{uid}`);
-    return lists.length > 0 && !mine.some((f) => f.in === "exists" && f.doc === `${c.key}/{uid}`);
+    const lists = this.go.model.kinds.flatMap((k) => k.facts).filter((f) => f.in === "exists" && f.doc.replace("{email}", "{uid}") === `${c.key}/{uid}`);
+    return lists.length > 0 && !mine.some((f) => f.in === "exists" && lists.some((l) => l.in === "exists" && l.doc === f.doc));
   }
 
   private async makeRecord(c: Collection, p: Person): Promise<void> {
@@ -246,7 +274,7 @@ export class RulesRun {
     // Nothing the app fills in may make them another kind of user by accident.
     for (const k of this.go.model.kinds) {
       if (k.name === p.role) continue;
-      for (const f of k.facts) if (f.in === "doc" && f.doc.replaceAll("{uid}", p.me.uid) === path && f.path.length === 1 && !(identity && f.path[0]! in identity) && merged[f.path[0]!] !== undefined && sameValue(merged[f.path[0]!]!, f.value)) merged[f.path[0]!] = typeof f.value === "boolean" ? !f.value : "sentinly";
+      for (const f of k.facts) if (f.in === "doc" && fillIn(f.doc, p.me) === path && f.path.length === 1 && !(identity && f.path[0]! in identity) && merged[f.path[0]!] !== undefined && sameValue(merged[f.path[0]!]!, f.value)) merged[f.path[0]!] = typeof f.value === "boolean" ? !f.value : "sentinly";
     }
     await this.keep(path, merged);
     // What the other rules look at beside the record itself, like a list of members under it.
@@ -324,7 +352,10 @@ export class RulesRun {
       const first = role === caller?.role ? undefined : this.people.find((p) => p.role === role);
       if (first) out.push({ target: `other:${role}`, owner: first });
     }
-    return c ? out.filter((t) => !this.outside(c, t.owner)) : out;
+    if (!c) return out;
+    const all = out.filter((t) => !this.outside(c, t.owner));
+    // The same document whoever asks: once is enough.
+    return c.names.every((_, i) => c.ids[i]) ? [all.find((t) => t.target !== "own") ?? all[0]!].filter(Boolean) : all;
   }
 
   private note(c: Collection, op: Op, action: string, pass: string, caller: Person | undefined, target: string, owner: Person | undefined, path: string, answer: Answer, through: boolean): Try {
@@ -356,7 +387,7 @@ export class RulesRun {
       for (const k of new Set([...Object.keys(now ?? {}), ...Object.keys(was ?? {})])) {
         const [a, b] = [now?.[k], was?.[k]];
         if (a !== undefined && b !== undefined && sameValue(a, b)) continue;
-        said.push(`${name}${k}=${a === undefined ? "none" : typeof a === "object" && a !== null ? (a instanceof Time ? "another time" : "set") : String(a).slice(0, 30)}`);
+        said.push(`${name}${k}=${a === undefined ? "none" : typeof a === "object" && a !== null ? (a instanceof Time ? "another time" : "set") : String(withoutSecrets(a, this.go.model.rules.secrets, k)).slice(0, 30)}`);
       }
     };
     say("", state.old, this.db[path] ?? null);
@@ -488,8 +519,7 @@ export class RulesRun {
   /** Fields to change, the ones a rule names among them. Not whose it is, or what makes somebody staff: those are tried by themselves. */
   private changeable(c: Collection, path: string): string[] {
     const apart = new Set(c.owners.map((o) => o.path[0]!));
-    const [name] = segments(path);
-    for (const f of this.factPlaces) if (f.startsWith(`${name}/{uid}|`)) apart.add(f.split("|")[1]!);
+    for (const f of this.factPlaces) if (f.startsWith(`${path}|`)) apart.add(f.slice(path.length + 1));
     const now = Object.keys(this.db[path] ?? {});
     const plain = now.filter((k) => ["string", "number", "boolean"].includes(typeof this.db[path]![k]));
     return [...new Set([...plain, ...now, ...fieldsIn(this.go.model.rules, segments(path)), "sentinlyNote"])].filter((k) => !apart.has(k)).slice(0, 10);
@@ -529,7 +559,9 @@ export class RulesRun {
       return this.restore([path]);
     }
     this.note(c, "update", action, "main", caller, target, owner, path, answer!, false).request.body = sentAs(plain[0]!.state);
-    if (!own && caller && (await this.tryTaking(c, action, caller, target, owner, path))) return;
+    const taken = !own && caller ? await this.tryTaking(c, action, caller, target, owner, path) : undefined;
+    // Anybody may make it theirs: nothing's worse. When that only goes for some records, a plain change of them may be.
+    if (taken?.pass === "takes") return;
     const states = new Set<string>();
     for (const { state } of later) {
       const when = this.changes(state, path);
@@ -542,6 +574,7 @@ export class RulesRun {
         t.request.body = sentAs(state);
         await this.admin([{ set: path, data: state.old! }]);
         await this.blame(t, "update", path, state, () => send(state), c, { op: "update" });
+        if (taken) this.tries.splice(this.tries.indexOf(taken), 1);
         return true;
       });
       await this.restore([path]);
@@ -550,8 +583,8 @@ export class RulesRun {
   }
 
   /** Making somebody else's record one's own: a rule that looks at the new owner, and not at the old one, lets anybody. */
-  private async tryTaking(c: Collection, action: string, caller: Person, target: string, owner: Person, path: string): Promise<boolean> {
-    if (this.go.staff.includes(caller.role)) return false;
+  private async tryTaking(c: Collection, action: string, caller: Person, target: string, owner: Person, path: string): Promise<Try | undefined> {
+    if (this.go.staff.includes(caller.role)) return undefined;
     const old = this.db[path]!;
     for (const o of c.owners) {
       const me = this.partOf(o.of, caller);
@@ -566,30 +599,38 @@ export class RulesRun {
         const send = () => this.go.emulator.write([{ set: path, data: state.fresh!, when: "there" }], caller.me);
         const got = await this.within(state, path, async () => {
           const a = await send();
-          if (a.status !== 200) return false;
+          if (a.status !== 200) return undefined;
           // What the rule looks at in the record as it was, besides whose it is.
           const vars = rulesFor(this.go.model.rules, "update", segments(path)).find((r) => r.allow === allow)?.vars ?? {};
           const roots = new Set(c.owners.map((x) => x.path[0]));
-          const looks = new Set<string>();
-          for (const l of waysOf(allow.condition, envOf(allow)).flat()) {
-            if (l.expr.k !== "bin" || !["==", "in", "!="].includes(l.expr.op)) continue;
-            const refs = [l.expr.a, l.expr.b].map((e) => refOf(e, l.env, { ...state, vars }));
-            const oldOne = refs.find((r) => r?.in === "old" && r.path[0] && !roots.has(r.path[0]));
-            // Compared with what's sent, it only says the field stays as it is.
-            if (oldOne && !refs.some((r) => r?.in === "fresh")) looks.add(oldOne.path[0]!);
-          }
+          const at = { ...state, vars };
+          const looksOf = (way: Leaf[]): Set<string> => {
+            const looks = new Set<string>();
+            for (const l of way) {
+              if (l.expr.k !== "bin" || !["==", "in", "!="].includes(l.expr.op)) continue;
+              const refs = [l.expr.a, l.expr.b].map((e) => refOf(e, l.env, at));
+              const oldOne = refs.find((r) => r?.in === "old" && r.path[0] && !roots.has(r.path[0]));
+              // Compared with what's sent, it only says the field stays as it is.
+              if (oldOne && !refs.some((r) => r?.in === "fresh")) looks.add(oldOne.path[0]!);
+            }
+            return looks;
+          };
+          // Of a rule with an "or" in it, only the part that let this through counts, and the one that asks least.
+          const ways = waysOf(allow.condition, envOf(allow));
+          const passed = ways.filter((way) => way.every((l) => holds(l.expr, l.env, at) === !l.not));
+          const looks = (passed.length ? passed : [ways.flat()]).map(looksOf).sort((x, y) => x.size - y.size)[0]!;
           const t = this.note(c, "update", action, looks.size ? `takes:${[...looks].sort().join(",")}` : "takes", caller, target, owner, path, a, true);
           t.request.body = this.shownChange(state.old!, state.fresh!);
           t.stuck = [o.path.join(".")];
           await this.admin([{ set: path, data: state.old! }]);
           await this.blame(t, "update", path, state, send, c, { op: "update", take: o.path.join(".") });
-          return true;
+          return t;
         });
         await this.restore([path]);
-        if (got) return true;
+        if (got) return got;
       }
     }
-    return false;
+    return undefined;
   }
 
   /** Letting oneself into somebody else's record, by making the document the rules look for. */
@@ -610,14 +651,20 @@ export class RulesRun {
   /** Only what's different, for the report. */
   private shownChange(old: Data, fresh: Data): Record<string, unknown> {
     const out: Record<string, unknown> = {};
-    for (const k of new Set([...Object.keys(old), ...Object.keys(fresh)])) if (!(k in old && k in fresh && sameValue(old[k]!, fresh[k]!))) out[k] = this.shown(fresh[k]);
-    return out;
+    for (const k of new Set([...Object.keys(old), ...Object.keys(fresh)])) if (!(k in old && k in fresh && sameValue(old[k]!, fresh[k]!))) out[k] = this.plain(fresh[k]);
+    return this.quiet(out) as Record<string, unknown>;
+  }
+  private quiet(v: unknown): unknown {
+    return withoutSecrets(v, this.go.model.rules.secrets);
   }
   private shown(v: V | undefined): unknown {
+    return this.quiet(this.plain(v));
+  }
+  private plain(v: V | undefined): unknown {
     if (v === undefined) return "(removed)";
     if (v instanceof Time) return v.now ? "(the time it's sent)" : new Date(v.ms).toISOString();
-    if (Array.isArray(v)) return v.map((x) => this.shown(x));
-    if (isData(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, this.shown(x)]));
+    if (Array.isArray(v)) return v.map((x) => this.plain(x));
+    if (isData(v)) return Object.fromEntries(Object.entries(v).map(([k, x]) => [k, this.plain(x)]));
     return typeof v === "object" && v !== null ? String((v as { path?: string }).path ?? "") : v;
   }
 
@@ -625,7 +672,7 @@ export class RulesRun {
   private async tryCreate(c: Collection, action: string, caller: Person | undefined, target: string, owner: Person | undefined): Promise<void> {
     const from = this.records.get(`${c.key}|${(owner ?? this.people[0]!).label}`)!;
     const own = caller !== undefined && caller === owner;
-    const named = c.byUser.at(-1);
+    const named = c.byUser.at(-1) ?? c.ids.at(-1);
     const path = named ? from.path : `${from.path}-new`;
     const st = this.state("create", path, caller, { old: null, fresh: copyData(from.sent) });
     const ways = this.attempts("create", st, c, own);
@@ -702,32 +749,64 @@ export class RulesRun {
   /** Making oneself another kind of user, by writing the document the rules look it up in. */
   private async tryRising(caller: Person): Promise<void> {
     if (this.go.staff.includes(caller.role)) return;
-    const { kinds, collections, selfServed } = this.go.model;
-    for (const c of collections.filter((x) => x.names.length === 1 && !x.probe)) {
-      const [name] = c.names;
+    const { kinds, selfServed } = this.go.model;
+    const others = kinds.filter((k) => k.name !== caller.role && !selfServed.includes(k.name) && (k !== kinds[0] || k.test));
+    const docOf = (f: Fact) => (f.in === "doc" || f.in === "exists" ? f.doc : undefined);
+    for (const doc of new Set(others.flatMap((k) => k.facts.flatMap((f) => docOf(f) ?? [])))) {
+      const path = fillIn(doc, caller.me);
+      const c = this.collectionOf(path);
+      if (!c) continue;
+      // The same document for everybody, with the people in it.
+      const everyones = !aboutCaller(doc);
       for (const op of ["update", "create"] as const) {
-        const action = `${op === "update" ? "PATCH" : "POST"} ${op === "update" ? c.shown : c.shownList}`;
+        const action = `${op === "update" ? "PATCH" : "POST"} ${op === "update" || c.ids.at(-1) ? c.shown : c.shownList}`;
         if (!this.wants(action)) continue;
-        for (const kind of kinds) {
-          if (kind.name === caller.role || selfServed.includes(kind.name)) continue;
-          const facts = kind.facts.filter((f) => (f.in === "doc" || f.in === "exists") && f.doc === `${name}/{uid}`);
-          if (!facts.length || (kind === kinds[0] && !kind.test)) continue;
-          const path = `${name}/${caller.me.uid}`;
+        for (const kind of others) {
+          const facts = kind.facts.filter((f) => docOf(f) === doc);
+          if (!facts.length) continue;
           const listed = facts.every((f) => f.in === "exists");
-          // There's nothing to change in a document that isn't there: being in the list is the whole of it.
-          if (listed && op === "update") continue;
           const old = this.db[path];
-          const start: Data = op === "update" ? copyData(old ?? {}) : copyData(this.records.get(`${c.key}|${caller.label}`)!.sent);
-          if (op === "update" && !old) continue;
-          for (const f of facts) if (f.in === "doc") setIn(start, f.path, f.list ? [f.value] : f.value);
-          const fields = facts.flatMap((f) => (f.in === "doc" ? [f.path.join(".")] : []));
-          const st = this.state(op, path, caller, { old: op === "update" ? old! : null, fresh: start });
-          const stuck = listed ? [kind.name] : fields;
-          const keeps = (s: State) => facts.every((f) => f.in !== "doc" || sameValue(valueAt(s, { in: "fresh", path: f.path }) ?? null, f.list ? [f.value] : f.value));
-          if (await this.trySticking(c, `new_role:${kind.name}`, action, op, caller, path, st, stuck, { op, raise: kind.name.replace(/_/g, " "), doc: name!, ...(listed ? {} : { field: fields[0]! }) }, keeps)) break;
+          // There's nothing to change in a document that isn't there: being in the list is the whole of it.
+          if ((listed && op === "update") || (everyones && op === "create" && old)) continue;
+          const fields = [...new Set(facts.flatMap((f) => (f.in === "doc" ? [f.path.filter((p) => !aboutCaller(p)).join(".") || "their own id"] : [])))];
+          const holeAt: Hole = { op, raise: kind.name.replace(/_/g, " "), doc, ...(listed ? {} : { field: fields[0]! }) };
+          const attempt = async (from: Data | null | undefined): Promise<Try | undefined> => {
+            const start: Data = copyData(from ?? this.records.get(`${c.key}|${caller.label}`)!.sent);
+            for (const f of facts) factIn(start, f, caller.me);
+            const wanted = facts.flatMap((f) => (f.in === "doc" ? [f.path.map((p) => fillIn(p, caller.me))] : [])).map((p) => [p, valueIn(start, p)!] as const);
+            const st = this.state(op, path, caller, { old: op === "update" ? from! : null, fresh: start });
+            const keeps = (s: State) => wanted.every(([p, v]) => sameValue(valueIn(s.fresh, p) ?? null, v));
+            await this.trySticking(c, `new_role:${kind.name}`, action, op, caller, path, st, listed ? [kind.name] : fields, holeAt, keeps);
+            return this.tries.at(-1);
+          };
+          const first = op === "create" || old ? await attempt(op === "update" ? old : undefined) : undefined;
+          if (first?.result === "allowed") break;
+          if (op === "create" || everyones) continue;
+          // Somebody whose record doesn't say yet what they are: a rule may only look at what's changed.
+          const bare = copyData(old ?? this.records.get(`${c.key}|${caller.label}`)!.sent);
+          for (const f of facts) if (f.in === "doc") delete bare[f.path[0]!];
+          if (old && sameValue(old, bare)) continue;
+          if (!Object.keys(bare).length) bare.sentinlyNote = "sentinly";
+          this.db[path] = bare;
+          await this.restore([path]);
+          const again = await attempt(bare);
+          this.db[path] = old ?? null;
+          await this.restore([path]);
+          const through = again?.result === "allowed";
+          // One line for the two of them: the one that got through, if any.
+          const spare = through ? first : first && again;
+          if (spare) this.tries.splice(this.tries.indexOf(spare), 1);
+          if (through) break;
         }
       }
     }
+  }
+
+  /** The collection a document is in: the one about this very document first. */
+  private collectionOf(path: string): Collection | undefined {
+    const parts = segments(path);
+    const fits = this.go.model.collections.filter((c) => !c.probe && c.names.length * 2 === parts.length && c.names.every((n, i) => n === parts[i * 2] && (!c.ids[i] || c.ids[i] === parts[i * 2 + 1])));
+    return fits.sort((a, b) => b.ids.filter(Boolean).length - a.ids.filter(Boolean).length)[0];
   }
 
   /** Moving oneself into somebody else's group, by writing the document the rules look it up in. */
@@ -735,14 +814,14 @@ export class RulesRun {
     if (this.go.staff.includes(caller.role)) return;
     for (const g of this.go.model.groups) {
       if (g.in !== "doc") continue;
-      const c = this.go.model.collections.find((x) => x.names.length === 1 && g.doc === `${x.key}/{uid}`);
+      const c = segments(g.doc).length === 2 ? this.collectionOf(fillIn(g.doc, caller.me)) : undefined;
       const to = this.targets(caller).find((t) => t.target !== "own")?.owner;
       if (!c || !to) continue;
       const field = g.path.join(".");
       const theirs = this.partOf(g, to);
       for (const op of ["update", "create"] as const) {
         const action = op === "update" ? `PATCH ${c.shown}` : `POST ${c.shownList}`;
-        const path = `${c.key}/${caller.me.uid}`;
+        const path = fillIn(g.doc, caller.me);
         const old = this.db[path];
         if (!this.wants(action) || !old) continue;
         const fresh = copyData(op === "update" ? old : { ...this.records.get(`${c.key}|${caller.label}`)!.sent });
