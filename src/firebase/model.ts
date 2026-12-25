@@ -87,7 +87,7 @@ export interface Tie {
   allow: Allow;
   /** The field, or the name in the path: "projectId". */
   by: string;
-  /** The field, when it's part of the path of a document that's looked up. */
+  /** The field, when something is looked up by it: a document it's in the path of, or an entry in a map or a list. */
   field?: string[];
   /** The collection it leads to, when it's the whole id of a document there. */
   key?: string;
@@ -639,11 +639,17 @@ function mentioned(l: Leaf, st: State): { caller: boolean; ties: Array<Pick<Tie,
       if (mine) next(mine.result, inPath, mine.env, key);
       else if (bound) next(bound.expr, inPath, bound.env, key);
       else if (e.k === "get") e.of.k === "id" && e.of.name === "request" && e.name === "auth" ? (caller = true) : next(e.of);
-      else if (e.k === "idx") [e.of, e.i].forEach((x) => next(x));
+      else if (e.k === "idx") {
+        next(e.of);
+        // The caller's teams may be a map as well as documents: roles[resource.data.teamId].
+        next(e.i, true);
+      }
       else if (e.k === "slice") next(e.of);
       else if (e.k === "un" || e.k === "is") next(e.e);
-      else if (e.k === "bin") [e.a, e.b].forEach((x) => next(x));
-      else if (e.k === "if") [e.c, e.t, e.e].forEach((x) => next(x));
+      else if (e.k === "bin") {
+        next(e.a, inPath || e.op === "in");
+        next(e.b);
+      } else if (e.k === "if") [e.c, e.t, e.e].forEach((x) => next(x));
       else if (e.k === "list") e.items.forEach((x) => next(x));
       else if (e.k === "map") e.entries.forEach((x) => next(x.value));
       else if (e.k === "call") {

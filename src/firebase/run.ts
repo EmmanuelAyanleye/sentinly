@@ -320,9 +320,22 @@ export class RulesRun {
 
   /** Would Sentinly itself be letting the caller in for this, like putting them among the other team's members? */
   private letIn(state: State, path: string, caller: Person): boolean {
-    const ids = [caller.me.uid, String(caller.me.token.email)];
+    // Who they are, and the groups they're in: another team's project made one of theirs lets them in as well.
+    const ids = [caller.me.uid, String(caller.me.token.email), ...this.go.model.groups.map((g) => this.partOf(g, caller))];
     const has = (d: Data | null | undefined, id: string) => JSON.stringify(d ?? null).includes(JSON.stringify(id));
-    return this.changedDocs(state, path).some(([doc, d]) => d && ids.some((id) => (segments(doc).includes(id) ? !this.db[doc] : has(d, id) && !has(this.db[doc], id))));
+    // A document may be named after the caller and a team together: "uid_teamId".
+    return this.changedDocs(state, path).some(([doc, d]) => d && ids.some((id) => (doc.includes(id) ? !this.db[doc] : has(d, id) && !has(this.db[doc], id))));
+  }
+  /** Does this change nothing beside the record, but for the caller's own place in what's theirs, like their role in their team? */
+  private onlyTheirs(state: State, path: string, caller: Person): boolean {
+    // Their records' names, and what those go by.
+    const theirs = this.go.model.collections
+      .flatMap((c): Array<V | undefined> => {
+        const r = this.records.get(`${c.key}|${caller.label}`);
+        return r ? [segments(r.path).at(-1)!, ...[...c.owners.map((o) => o.path), ...this.tied(c).map((t) => t.field)].map((f) => valueIn(this.db[r.path] ?? r.sent, f))] : [];
+      })
+      .filter((id): id is string => typeof id === "string" && id !== "" && id !== caller.me.uid);
+    return this.changedDocs(state, path).every(([doc]) => this.db[doc] && doc.includes(caller.me.uid) && theirs.some((id) => doc.includes(id)));
   }
 
   private changedDocs(state: State, path: string): Array<[string, Data | null]> {
@@ -560,8 +573,8 @@ export class RulesRun {
   }
 
   /** Fields to change, the ones a rule names among them. Not whose it is, or what makes somebody staff: those are tried by themselves. */
-  private changeable(c: Collection, path: string): string[] {
-    const apart = new Set(c.owners.map((o) => o.path[0]!));
+  private changeable(c: Collection, path: string, taking: boolean): string[] {
+    const apart = new Set([...c.owners.map((o) => o.path[0]!), ...(taking ? this.tied(c).map((t) => t.field[0]!) : [])]);
     for (const f of this.factPlaces) if (f.startsWith(`${path}|`)) apart.add(f.slice(path.length + 1));
     const now = Object.keys(this.db[path] ?? {});
     const plain = now.filter((k) => ["string", "number", "boolean"].includes(typeof this.db[path]![k]));
@@ -574,7 +587,7 @@ export class RulesRun {
     const old = this.db[path]!;
     const ways: Attempt[] = [];
     let first: State | undefined;
-    for (const field of this.changeable(c, path)) {
+    for (const field of this.changeable(c, path, !own && caller !== undefined && !this.go.staff.includes(caller.role))) {
       const st = this.state("update", path, caller, { fresh: { ...copyData(old), [field]: other(old[field], field) } });
       first ??= st;
       ways.push(...this.attempts("update", st, c, own).filter((w) => w.state.fresh && w.state.old && !sameValue(w.state.fresh, w.state.old)));
@@ -625,27 +638,44 @@ export class RulesRun {
     }
   }
 
+  /** What makes this record the caller's: whose it is, and what the rules go by to tell who may get in. One at a time, then all at once. */
+  private takings(c: Collection, caller: Person, path: string): Array<Array<{ path: string[]; value: V; tied: boolean }>> {
+    const old = this.db[path]!;
+    const each = c.owners.map((o) => {
+      const me = this.partOf(o.of, caller);
+      const was = valueIn(old, o.path);
+      return { path: o.path, value: (o.how === "list" ? [...(Array.isArray(was) ? was : []), me] : o.how === "map" ? { ...(isData(was) ? was : {}), [me]: o.value ?? true } : me) as V, tied: false };
+    });
+    const mine = this.records.get(`${c.key}|${caller.label}`)!;
+    for (const { field } of this.tied(c)) {
+      // The one in a record of their own, which they get to.
+      const value = valueIn(this.db[mine.path] ?? mine.sent, field);
+      if (value === undefined || each.some((x) => x.path[0] === field[0]) || sameValue(value, valueIn(old, field) ?? null)) continue;
+      each.push({ path: field, value, tied: true });
+    }
+    return [...each.map((x) => [x]), ...(each.length > 1 ? [each] : [])];
+  }
+
   /** Making somebody else's record one's own: a rule that looks at the new owner, and not at the old one, lets anybody. */
   private async tryTaking(c: Collection, action: string, caller: Person, target: string, owner: Person, path: string): Promise<Try | undefined> {
     if (this.go.staff.includes(caller.role)) return undefined;
     const old = this.db[path]!;
-    for (const o of c.owners) {
-      const me = this.partOf(o.of, caller);
-      const was = valueAt({ ...this.state("update", path, caller), old }, { in: "old", path: o.path });
+    // One that only goes for some records. Another way to take any of them is worse.
+    let some: Try | undefined;
+    for (const parts of this.takings(c, caller, path)) {
       const fresh = copyData(old);
-      setIn(fresh, o.path, o.how === "list" ? [...(Array.isArray(was) ? was : []), me] : o.how === "map" ? { ...(isData(was) ? was : {}), [me]: o.value ?? true } : me);
-      const mine = valueAt({ ...this.state("update", path, caller), old: fresh }, { in: "old", path: o.path })!;
+      for (const x of parts) setIn(fresh, x.path, x.value);
       const st = this.state("update", path, caller, { fresh });
       for (const { state, allow, sure } of this.attempts("update", st, c, true).slice(0, 6)) {
-        const now = valueAt(state, { in: "fresh", path: o.path });
-        if (!sure || !allow || now === undefined || !sameValue(now, mine) || this.letIn(state, path, caller)) continue;
+        const still = parts.every((x) => sameValue(valueIn(state.fresh, x.path) ?? null, x.value));
+        if (!sure || !allow || !still || this.letIn(state, path, caller) || (parts.some((x) => x.tied) && !this.onlyTheirs(state, path, caller))) continue;
         const send = () => this.go.emulator.write([{ set: path, data: state.fresh!, when: "there" }], caller.me);
         const got = await this.within(state, path, async () => {
           const a = await send();
           if (a.status !== 200) return undefined;
           // What the rule looks at in the record as it was, besides whose it is.
           const vars = rulesFor(this.go.model.rules, "update", segments(path)).find((r) => r.allow === allow)?.vars ?? {};
-          const roots = new Set(c.owners.map((x) => x.path[0]));
+          const roots = new Set([...c.owners.map((x) => x.path[0]), ...this.tied(c).map((x) => x.field[0])]);
           const at = { ...state, vars };
           const looksOf = (way: Leaf[]): Set<string> => {
             const looks = new Set<string>();
@@ -662,18 +692,24 @@ export class RulesRun {
           const ways = waysOf(allow.condition, envOf(allow));
           const passed = ways.filter((way) => way.every((l) => holds(l.expr, l.env, at) === !l.not));
           const looks = (passed.length ? passed : [ways.flat()]).map(looksOf).sort((x, y) => x.size - y.size)[0]!;
+          if (looks.size && some) return undefined;
+          const fields = parts.map((x) => x.path.join("."));
           const t = this.note(c, "update", action, looks.size ? `takes:${[...looks].sort().join(",")}` : "takes", caller, target, owner, path, a, true);
           t.request.body = this.shownChange(state.old!, state.fresh!);
-          t.stuck = [o.path.join(".")];
+          t.stuck = fields;
           await this.admin([{ set: path, data: state.old! }]);
-          await this.blame(t, "update", path, state, send, c, { op: "update", take: o.path.join(".") });
+          await this.blame(t, "update", path, state, send, c, { op: "update", take: fields });
           return t;
         });
         await this.restore([path]);
-        if (got) return got;
+        if (got?.pass === "takes") {
+          if (some) this.tries.splice(this.tries.indexOf(some), 1);
+          return got;
+        }
+        some ??= got;
       }
     }
-    return undefined;
+    return some;
   }
 
   /** Letting oneself into somebody else's record, by making the document the rules look for. */

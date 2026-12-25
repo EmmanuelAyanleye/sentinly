@@ -6,7 +6,7 @@ import { waysOf } from "./solve.js";
 import type { Locked } from "./stricter.js";
 import { aboutCaller, envOf, singular, tiesAt, type Collection, type Kind, type Model, type OwnerField, type Part, type Through, type Tie } from "./model.js";
 
-export type Hole = { op: Op } | { op: Op; owner: string } | { op: Op; raise: string; doc: string; field?: string } | { op: Op; take: string } | { op: Op; join: string } | { op: Op; move: string };
+export type Hole = { op: Op } | { op: Op; owner: string } | { op: Op; raise: string; doc: string; field?: string } | { op: Op; take: string[] } | { op: Op; join: string } | { op: Op; move: string };
 
 const article = (word: string) => (/^[aeiou]/i.test(word) && !/^(us|uni|eu|one)/i.test(word) ? "an" : "a");
 const at = (base: string, path: string[]) => path.reduce((s, p) => (/^[A-Za-z_]\w*$/.test(p) ? `${s}.${p}` : `${s}['${p}']`), base);
@@ -168,7 +168,14 @@ function fixOf(hole: Hole, allow: Allow, c: Collection, model: Model, staff: str
     return `Whoever writes this document decides their own ${hole.field}. Set it from your own server, or let only staff do it. ${asking(allow, { create: plainly(hole.field, hole.doc, hole.raise, model.kinds), update: untouched(hole.field) })}`;
   }
   if ("take" in hole) {
-    const o = c.owners.find((x) => x.path.join(".") === hole.take)!;
+    const main = mainOwner(c);
+    const o = [...(main ? [main] : []), ...c.owners].find((x) => hole.take.includes(x.path.join(".")));
+    if (!o) {
+      // It asks this about the new one. The old one is right too once they're the same, however it's asked.
+      const asked = hole.take.flatMap((f) => c.ties.filter((t) => t.allow === allow && t.by === f).flatMap((t) => askedAgain(t, allow, false) ?? []));
+      const by = hole.take.join(" and ");
+      return `The rule looks at the ${by} the ${what} will have, and not at what it has now. ${asked.length ? "Check the old record too, and keep" : "Keep"} ${by} the same. ${asking(allow, { update: [...new Set([...asked, ...hole.take.map(unchanged)])].join(" && ") })}`;
+    }
     return `The rule looks at who the ${what} will belong to, and not at who it belongs to now. ${asking(allow, { update: compared(o, "resource.data") })}`;
   }
   if ("join" in hole) return `Being in /${c.shownList.split("/").slice(1).join("/")} is what lets somebody into a ${hole.join}, so nobody may put themselves there. Let whoever runs the ${hole.join} add people, or do it from your own server. ${instead(allow, ["create"], "false")}`;

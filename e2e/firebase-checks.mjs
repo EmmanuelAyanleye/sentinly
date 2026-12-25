@@ -169,6 +169,36 @@ const SHAPES = {
     }`,
     [],
   ],
+  "taking over another team's records, by a rule that only looks at the new team": [
+    `match /teams/{t}/members/{m} { allow read: if request.auth.uid == m; }
+    match /projects/{p} { allow read: if exists(${DOC}/teams/$(resource.data.teamId)/members/$(request.auth.uid)); }
+    match /tasks/{k} {
+      allow read, delete: if exists(${DOC}/teams/$(get(${DOC}/projects/$(resource.data.projectId)).data.teamId)/members/$(request.auth.uid));
+      allow create: if exists(${DOC}/teams/$(get(${DOC}/projects/$(request.resource.data.projectId)).data.teamId)/members/$(request.auth.uid));
+      allow update: if exists(${DOC}/teams/$(get(${DOC}/projects/$(request.resource.data.projectId)).data.teamId)/members/$(request.auth.uid));
+    }
+    match /boards/{b} {
+      allow read, delete: if exists(${DOC}/memberships/$(request.auth.uid + '_' + resource.data.teamId));
+      allow create: if exists(${DOC}/memberships/$(request.auth.uid + '_' + request.resource.data.teamId));
+      allow update: if exists(${DOC}/memberships/$(request.auth.uid + '_' + request.resource.data.teamId));
+    }`,
+    ["A user can make somebody else's task their own, by putting themselves in projectId.", "A user can make somebody else's board their own, by putting themselves in teamId."],
+  ],
+  "the same, looking at the old team too": [
+    `match /teams/{t}/members/{m} { allow read: if request.auth.uid == m; }
+    match /projects/{p} { allow read: if exists(${DOC}/teams/$(resource.data.teamId)/members/$(request.auth.uid)); }
+    match /tasks/{k} {
+      allow read, delete: if exists(${DOC}/teams/$(get(${DOC}/projects/$(resource.data.projectId)).data.teamId)/members/$(request.auth.uid));
+      allow create: if exists(${DOC}/teams/$(get(${DOC}/projects/$(request.resource.data.projectId)).data.teamId)/members/$(request.auth.uid));
+      allow update: if exists(${DOC}/teams/$(get(${DOC}/projects/$(resource.data.projectId)).data.teamId)/members/$(request.auth.uid)) && request.resource.data.projectId == resource.data.projectId;
+    }
+    match /boards/{b} {
+      allow read, delete: if exists(${DOC}/memberships/$(request.auth.uid + '_' + resource.data.teamId));
+      allow create: if exists(${DOC}/memberships/$(request.auth.uid + '_' + request.resource.data.teamId)) && request.resource.data.createdBy == request.auth.uid;
+      allow update: if exists(${DOC}/memberships/$(request.auth.uid + '_' + resource.data.teamId)) && request.resource.data.createdBy == request.auth.uid && request.resource.data.teamId == resource.data.teamId;
+    }`,
+    [],
+  ],
   "letting oneself into a team that records name": [
     `match /teams/{t} {
       match /members/{m} { allow read, write: if request.auth.uid == m; }

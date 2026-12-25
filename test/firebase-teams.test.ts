@@ -341,3 +341,113 @@ describe("records tied to the caller in a way Sentinly doesn't work out", () => 
     expect(config.assumptions!.shared!["GET /news"]!.reason).toContain("only staff can write these, they belong to nobody");
   });
 });
+
+// The rule only looks at the team the record will be in: anybody can move one from another team into theirs.
+describe("taking another team's record, however the team is looked up", () => {
+  const code = (name: string, fields: string) => ({ "app.js": `import { addDoc, collection } from "firebase/firestore";\nexport const add = (db, user, teamId, projectId, name) => addDoc(collection(db, "${name}"), { ${fields} });\n` });
+  const [SENT, THERE] = ["request.resource.data", "resource.data"];
+  const PROJECTS = `match /teams/{t}/members/{m} { allow read: if request.auth.uid == m; }\nmatch /projects/{p} { allow read: if ${member(OLD)}; }\n`;
+  const far = (d: string) => `exists(${DOC}/teams/$(get(${DOC}/projects/$(${d}.projectId)).data.teamId)/members/$(request.auth.uid))`;
+  const pair = (d: string) => `exists(${DOC}/memberships/$(request.auth.uid + '_' + ${d}.teamId))`;
+  const access = (d: string) => `exists(${DOC}/access/$(${d}.teamId + ':' + request.auth.uid))`;
+  const number = (d: string) => `exists(${DOC}/memberships/$(request.auth.uid + '_' + string(${d}.teamNo)))`;
+  const both = (d: string) => `exists(${DOC}/access/$(${d}.orgId + '_' + ${d}.teamId + '_' + request.auth.uid))`;
+  const token = (d: string) => `get(${DOC}/projects/$(${d}.projectId)).data.teamId == request.auth.token.teamId`;
+  const role = (d: string) => `get(${DOC}/memberships/$(request.auth.uid + '_' + ${d}.teamId)).data.role`;
+  const same = (field: string) => `${SENT}.${field} == ${THERE}.${field}`;
+  type Test = (d: string) => string;
+  const rules = (name: string, test: Test, update: string, rest = "") => `${rest}match /${name}/{p} { allow read, delete: if ${test(THERE)}; allow create: if ${test(SENT)}; allow update: if ${update}; }`;
+  const TAKES = (name: string, by: string) => `A user can make somebody else's ${name} their own, by putting themselves in ${by}.`;
+  const line = (fix: string) => fix.split("Instead of this line, write: ")[1];
+
+  const LAYOUTS: Array<[string, string, string, string, string, Test]> = [
+    ["a membership named after the user and the team", "", "files", "teamId", "teamId, name", pair],
+    ["the team first, in a collection with another name", "", "files", "teamId", "teamId, name", access],
+    ["the project it names", PROJECTS, "tasks", "projectId", "projectId, name", far],
+    ["the project it names, and the sign-in token", "", "tasks", "projectId", "projectId, name", token],
+    ["a team with a number", "", "files", "teamNo", "teamNo: 7, name", number],
+  ];
+  it.each(LAYOUTS)("%s: only looking at the new one is a hole, and nothing else is", async (_, rest, name, field, fields, test) => {
+    const { found, fixes, entries } = await run(rules(name, test, test(SENT), rest), code(name, fields));
+    expect(found).toEqual([TAKES(name.slice(0, -1), field)]);
+    expect(entries.find((e) => e.pass === "takes")).toMatchObject({ result: "allowed", colour: "red", stuck: [field] });
+    // The fix keeps the rule, and closes it.
+    const fixed = line(fixes[0]!)!;
+    expect(fixed).toContain(`allow update: if ${test(SENT)} && `);
+    expect((await run(`${rest}match /${name}/{p} { allow read, delete: if ${test(THERE)}; allow create: if ${test(SENT)}; ${fixed} }`, code(name, fields))).found).toEqual([]);
+  });
+
+  it("says to look at the old one too, and to keep it", async () => {
+    const { fixes } = await run(`match /files/{p} { allow read, delete: if ${pair(THERE)}; allow create, update: if ${pair(SENT)}; }`, code("files", "teamId, name"));
+    expect(fixes[0]).toBe(`The rule looks at the teamId the file will have, and not at what it has now. Check the old record too, and keep teamId the same. Instead of this line, write: allow create: if ${pair(SENT)}; allow update: if ${pair(SENT)} && ${pair(THERE)} && ${same("teamId")};`);
+    // This function always looks at what's sent: keeping the field the same is enough.
+    const fixed = await run(`function mine() { return ${pair(SENT)}; }\nmatch /files/{p} { allow read: if ${pair(THERE)}; allow create: if mine(); allow update: if mine(); }`, code("files", "teamId, name"));
+    expect(fixed.fixes[0]).toBe(`The rule looks at the teamId the file will have, and not at what it has now. Keep teamId the same. Instead of this line, write: allow update: if mine() && ${same("teamId")};`);
+  });
+
+  it.each(LAYOUTS)("%s: clean when the old one is looked at", async (_, rest, name, field, fields, test) => {
+    for (const update of [`${test(THERE)} && ${same(field)}`, `${test(THERE)} && ${test(SENT)}`, `${test(SENT)} && ${same(field)}`, `${test(SENT)} && ${SENT}.diff(${THERE}).affectedKeys().hasOnly(['name'])`]) {
+      const { found, entries } = await run(rules(name, test, update, rest), code(name, fields));
+      expect([update, found]).toEqual([update, []]);
+      const got = (target: string) => entries.find((e) => e.action === `PATCH /${name}/{p}` && e.target === target && e.role === "user")!.result;
+      expect([got("own"), got("other")]).toEqual(["allowed", "denied"]);
+    }
+  });
+
+  const BY_USER = "teamId, name, createdBy: user.uid";
+  const MINE = `${SENT}.createdBy == request.auth.uid`;
+  it("finds it when two fields have to change at once", async () => {
+    const two = await run(rules("files", both, both(SENT)), code("files", "orgId: teamId, teamId, name"));
+    expect(two.found).toEqual([TAKES("file", "orgId and teamId")]);
+    expect(line(two.fixes[0]!)).toBe(`allow update: if ${both(SENT)} && ${both(THERE)} && ${same("orgId")} && ${same("teamId")};`);
+    const by = await run(`match /files/{p} { allow read, delete: if ${pair(THERE)}; allow create, update: if ${pair(SENT)} && ${MINE}; }`, code("files", BY_USER));
+    expect(by.found).toEqual([TAKES("file", "createdBy and teamId")]);
+    expect(line(by.fixes[0]!)).toContain(`allow update: if ${pair(SENT)} && ${MINE} && resource.data.createdBy == request.auth.uid;`);
+  });
+
+  it("doesn't count what Sentinly itself lets them into", async () => {
+    const team = await run(`match /files/{p} { allow read, delete: if ${pair(THERE)}; allow create: if ${pair(SENT)} && ${MINE}; allow update: if ${pair(THERE)} && ${MINE} && ${same("teamId")}; }`, code("files", BY_USER));
+    expect(team.found).toEqual([]);
+    const project = await run(`match /tasks/{p} { allow read, delete: if ${token(THERE)}; allow create: if ${token(SENT)} && ${MINE}; allow update: if ${token(THERE)} && ${MINE} && ${same("projectId")}; }`, code("tasks", "projectId, name, createdBy: user.uid"));
+    expect(project.found).toEqual([]);
+  });
+
+  it.each([
+    ["a list of teams in their own document", (d: string) => `get(${DOC}/projects/$(${d}.projectId)).data.teamId in get(${DOC}/users/$(request.auth.uid)).data.teams`],
+    ["a map of projects in their own document", (d: string) => `${d}.projectId in get(${DOC}/people/$(request.auth.uid)).data.projects.keys()`],
+    ["their own entry about a project", (d: string) => `get(${DOC}/profiles/$(request.auth.uid)).data.access[${d}.projectId] == 'write'`],
+  ])("doesn't put another team in %s", async (_, test) => {
+    const { found, entries } = await run(rules("files", test, `${test(THERE)} && ${test(SENT)}`), code("files", "projectId, name"));
+    expect(entries.filter((e) => e.pass.startsWith("takes"))).toEqual([]);
+    expect(found).toEqual([]);
+  });
+
+  it("doesn't count a level Sentinly gives them itself", async () => {
+    const level = (d: string) => `get(${DOC}/users/$(request.auth.uid)).data.level >= ${d}.level`;
+    const { entries } = await run(rules("files", level, `${level(THERE)} && ${level(SENT)}`), code("files", "level: 3, name"));
+    expect(entries.filter((e) => e.pass.startsWith("takes"))).toEqual([]);
+  });
+
+  it("goes for all of them when the rule only leaves one team out", async () => {
+    const { found } = await run(rules("files", pair, `resource.data.teamId != 'closed' && ${pair(SENT)}`), code("files", "teamId, name"));
+    expect(found).toEqual([TAKES("file", "teamId")]);
+  });
+
+  it("finds it when changing one takes another role than deleting it", async () => {
+    const files = (update: string) => `match /files/{p} { allow read: if ${pair(THERE)}; allow create: if ${role(SENT)} in ['editor', 'admin']; allow update: if ${update}; allow delete: if ${role(THERE)} == 'admin'; }`;
+    expect((await run(files(`${role(SENT)} == 'editor'`), code("files", "teamId, name"))).found).toEqual([TAKES("file", "teamId")]);
+    expect((await run(files(`${role(THERE)} == 'editor' && ${same("teamId")}`), code("files", "teamId, name"))).found).toEqual([]);
+  });
+
+  it("is worth a look when it only goes for some records", async () => {
+    const { found, entries } = await run(rules("files", pair, `resource.data.status == 'open' && ${pair(SENT)}`), code("files", "teamId, name, status: 'draft'"));
+    expect(found).toEqual([]);
+    expect(entries.find((e) => e.pass.startsWith("takes"))).toMatchObject({ pass: "takes:status", colour: "yellow" });
+  });
+
+  it("says the worse one, when one way goes for all of them and another for some", async () => {
+    const { found, entries } = await run(`match /files/{p} { allow read: if ${pair(THERE)}; allow create: if ${pair(SENT)} && ${MINE}; allow update: if resource.data.status == 'open' && ${MINE}; allow update: if ${pair(SENT)}; }`, code("files", `${BY_USER}, status: 'draft'`));
+    expect(found).toEqual([TAKES("file", "teamId"), "A user can give their own file to somebody else, by changing createdBy."]);
+    expect(entries.filter((e) => e.pass.startsWith("takes")).map((e) => e.pass)).toEqual(["takes"]);
+  });
+});
