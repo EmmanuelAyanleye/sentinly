@@ -105,7 +105,8 @@ export function firestoreGuesser(dir: string, { about, wild, locked }: Pick<Trie
     // A message is private to read, and there to be sent.
     if (own && (reading || collection?.owned || !SENDS.test(name))) sign("private", reading && collection?.owned ? "says" : "suggests", `${reading && collection?.owned ? "each record belongs to somebody, and " : ""}it's about ${own.toLowerCase()}`);
 
-    if (collection && reading && !collection.owned) {
+    if (collection?.tiedBy) sign("private", "suggests", `your rules go by the ${collection.tiedBy} in each one to tell who may get in, so they may not be for everyone`);
+    else if (collection && reading && !collection.owned) {
       if (collection.staffWrites) sign("public", "says", "only staff can write these, they belong to nobody, and nothing in them looks private");
       else sign("public", "suggests", "they belong to nobody, and nothing in them looks private");
     }

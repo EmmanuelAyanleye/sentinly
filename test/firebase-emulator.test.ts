@@ -68,7 +68,9 @@ describe.skipIf(process.platform === "win32")("starting the emulator", () => {
       const emulator = await startEmulator("rules", tools);
       await emulator.stop();
     } finally {
-      process.env.TMPDIR = before;
+      // Linux may have none, and putting nothing back would store the word "undefined".
+      if (before === undefined) delete process.env.TMPDIR;
+      else process.env.TMPDIR = before;
     }
     expect(starts()).toHaveLength(1);
     expect(readdirSync(temp)).toEqual([]);

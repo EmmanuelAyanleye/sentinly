@@ -4,7 +4,7 @@ import { INSTEAD, saidOps, sayLines, type Conditions } from "./instead.js";
 import { sayPath, type Allow, type Op } from "./rules.js";
 import { waysOf } from "./solve.js";
 import type { Locked } from "./stricter.js";
-import { aboutCaller, envOf, singular, type Collection, type Kind, type Model, type OwnerField, type Part, type Through } from "./model.js";
+import { aboutCaller, envOf, singular, tiesAt, type Collection, type Kind, type Model, type OwnerField, type Part, type Through, type Tie } from "./model.js";
 
 export type Hole = { op: Op } | { op: Op; owner: string } | { op: Op; raise: string; doc: string; field?: string } | { op: Op; take: string } | { op: Op; join: string } | { op: Op; move: string };
 
@@ -123,6 +123,33 @@ function unlocking({ by, ids, name }: Locked, allow: Allow, rest: () => string):
   return `${why} ${rest()}`;
 }
 
+/** What another rule asks about the record and the caller, for the record as it is, or as it's sent. Only when it can be said again here. */
+function askedAgain(tie: Tie, allow: Allow, creating: boolean): string | undefined {
+  const { ask } = tie;
+  if (!ask || tie.allow.scope !== allow.scope || sayPath(tie.allow.path) !== sayPath(allow.path)) return undefined;
+  const [sent, there] = [/\brequest\.resource\b/.test(ask), /(?<![.\w/])resource\b/.test(ask)];
+  // It has to be there to be read, unless it's a name in the path.
+  if (sent && there) return undefined;
+  if (!sent && !there) return tie.field || !allow.path.some((s) => "name" in s && s.name === tie.by) || !new RegExp(`\\b${tie.by}\\b`).test(ask) ? undefined : ask;
+  return creating ? ask.replace(/(?<![.\w/])resource\b/g, "request.resource") : ask.replace(/\brequest\.resource\b/g, "resource");
+}
+
+/** Records that aren't nobody's, though it takes a person to say whose: go by what the other rules ask. */
+function tiedFix(ties: Tie[], allow: Allow, checks: boolean): string {
+  const others = ties.filter((t) => t.allow !== allow);
+  const best = (list: Tie[]) => list.find((t) => askedAgain(t, allow, false)) ?? list[0];
+  const tie = best(others) ?? best(ties)!;
+  const all: Conditions = {};
+  for (const op of allow.ops) {
+    const asked = askedAgain(tie, allow, op === "create");
+    const kept = asked && op === "update" && tie.field ? `${asked} && ${unchanged(tie.field.join("."))}` : asked;
+    all[op] = !kept ? "false" : checks && tie.allow !== allow ? both(conditionOf(allow), kept) : kept;
+  }
+  if (tie.allow === allow) return `${tie.ask ? `Some part of this rule lets in more people than its ${tie.by} does. If that isn't meant, take that part out.` : `This rule goes by ${tie.by}, and still lets in everybody who passes the rest of it. If these aren't for everyone, say who they're for.`} ${INSTEAD}${sayLines(all)}`;
+  const same = askedAgain(tie, allow, false) ? "ask the same here" : "ask the same here, or do it only from your own server";
+  return `Line ${tie.allow.line} goes by ${tie.by} to tell who may get in, and this one doesn't. If these aren't for everyone, ${same}. ${INSTEAD}${sayLines(all)}`;
+}
+
 export function fixFor(hole: Hole, allow: Allow, c: Collection, model: Model, staff: string[], locked?: Locked): string {
   const plain = () => fixOf(hole, allow, c, model, staff);
   const fix = withoutSecrets(locked ? unlocking(locked, allow, plain) : plain(), model.rules.secrets);
@@ -171,6 +198,8 @@ function fixOf(hole: Hole, allow: Allow, c: Collection, model: Model, staff: str
   }
   if (owned && checks && (hole.op === "get" || hole.op === "list")) return `Some part of this rule lets in people the ${what} doesn't belong to. In place of that part, write what only its owner passes: ${owned}`;
   if (owned) return `Compare the owner with whoever asks. ${INSTEAD}${lines(allow.ops, checks ? conditionOf(allow) : "").join(" ")}`;
+  const ties = tiesAt(c, model.collections);
+  if (ties.length) return tiedFix(ties, allow, checks);
   const asksWho = waysOf(allow.condition, envOf(allow)).some((w) => w.some((l) => /request\.auth\b/.test(model.rules.text.slice(l.expr.at, l.expr.end))));
   if ((hole.op === "get" || hole.op === "list") && !test && asksWho) return `Nothing in ${article(what)} ${what} says whose it is, so everybody this lets in can read all of them. If that isn't meant, keep the owner's id in each one and compare it with request.auth.uid, or read them only from your own server. ${instead(allow, reads, "false")}`;
   if (hole.op === "get" || hole.op === "list") return `If these aren't for everyone, say who they're for. ${instead(allow, reads, test ?? "request.auth != null")}`;

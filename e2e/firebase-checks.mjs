@@ -147,6 +147,28 @@ const SHAPES = {
     }`,
     [],
   ],
+  "records tied to a team in a roundabout way, open to everyone": [
+    `match /teams/{t}/members/{m} { allow read: if request.auth.uid == m; }
+    match /projects/{p} { allow read: if exists(${DOC}/teams/$(resource.data.teamId)/members/$(request.auth.uid)); }
+    match /tasks/{k} {
+      allow read: if request.auth != null;
+      allow create: if exists(${DOC}/teams/$(get(${DOC}/projects/$(request.resource.data.projectId)).data.teamId)/members/$(request.auth.uid));
+    }
+    match /memberships/{m} { allow read: if resource.data.userId == request.auth.uid; }
+    match /boards/{b} {
+      allow read: if request.auth != null;
+      allow create: if exists(${DOC}/memberships/$(request.auth.uid + '_' + request.resource.data.teamId));
+    }`,
+    ["A user can read any task.", "A user can read any board."],
+  ],
+  "the same, only for the team": [
+    `match /memberships/{m} { allow read: if resource.data.userId == request.auth.uid; }
+    match /boards/{b} {
+      allow read: if exists(${DOC}/memberships/$(request.auth.uid + '_' + resource.data.teamId));
+      allow create: if exists(${DOC}/memberships/$(request.auth.uid + '_' + request.resource.data.teamId));
+    }`,
+    [],
+  ],
   "letting oneself into a team that records name": [
     `match /teams/{t} {
       match /members/{m} { allow read, write: if request.auth.uid == m; }

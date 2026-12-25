@@ -10,7 +10,7 @@ import { actionInScope, type Scope } from "../lock/scope.js";
 import type { Emulator, Answer, Filter, Write } from "./emulator.js";
 import { fixFor, sayRule, sayStricter, type Hole } from "./fixes.js";
 import { withoutSecrets } from "./hidden.js";
-import { aboutCaller, envOf, fieldsIn, fillIn, rulesFor, singular, type Collection, type Fact, type Kind, type Model, type Part } from "./model.js";
+import { aboutCaller, envOf, fieldsIn, fillIn, rulesFor, singular, tiesAt, type Collection, type Fact, type Kind, type Model, type Part, type Tie } from "./model.js";
 import { neverTrue, OPS, type Allow, type Op } from "./rules.js";
 import { stricterThan, type Locked } from "./stricter.js";
 import { copyData, holds, isData, other, refOf, sameValue, solve, Time, valueAt, waysOf, type Data, type Leaf, type Me, type Ref, type State, type V, type Wishes } from "./solve.js";
@@ -30,7 +30,7 @@ export interface Tries {
   /** What a stricter rule is about too, by action: "line 8 is stricter about /settings/stripe". */
   locked: Map<string, string>;
   /** Which fields each collection's records have, and whether they belong to anybody, by its shown path. */
-  about: Map<string, { fields: string[]; owned: boolean; checksWhatsSent: boolean; /** Nobody but staff got to write, or to read. */ staffWrites: boolean; staffReads: boolean; comments: Map<Op, string[]> }>;
+  about: Map<string, { fields: string[]; owned: boolean; /** What in them the rules tell by who may get in, when that doesn't say whose they are. */ tiedBy?: string; checksWhatsSent: boolean; /** Nobody but staff got to write, or to read. */ staffWrites: boolean; staffReads: boolean; comments: Map<Op, string[]> }>;
 }
 
 /** One rule, where two may be on the same line. */
@@ -198,6 +198,20 @@ export class RulesRun {
     }
     return out;
   }
+  /** Fields that lead to who may get in. */
+  private tied(c: Collection): Array<Tie & { field: string[] }> {
+    return c.ties.filter((t): t is Tie & { field: string[] } => t.field !== undefined);
+  }
+  /** Somebody's own value in each of them. With the same in everybody's records, they'd all be in one team. */
+  private tieValues(c: Collection, p: Person, known: Data): Data {
+    const out = copyData(known);
+    for (const t of new Map(this.tied(c).map((t) => [t.by, t])).values()) {
+      const now = t.field.reduce<V | undefined>((d, k) => (isData(d) ? d[k] : undefined), out);
+      if (typeof now === "number") setIn(out, t.field, now + this.people.indexOf(p));
+      else if (now === undefined || typeof now === "string") setIn(out, t.field, t.key ? this.partOf({ in: "record", key: t.key, doc: "" }, p) : plainId(t.field.at(-1)!, p));
+    }
+    return out;
+  }
   /** Do records of this kind belong to somebody? */
   owned(c: Collection): boolean {
     const under = (door: string) => `${c.key}/`.startsWith(`${door.slice(0, door.lastIndexOf("/{}/"))}/`);
@@ -213,7 +227,7 @@ export class RulesRun {
   }
 
   private frozen(c: Collection): (ref: Ref) => boolean {
-    const roots = new Set(c.owners.map((o) => o.path[0]!));
+    const roots = new Set([...c.owners.map((o) => o.path[0]!), ...this.tied(c).map((t) => t.field[0]!)]);
     return (ref) => {
       if (ref.in === "var") return true;
       if ((ref.in === "old" || ref.in === "fresh") && roots.has(ref.path[0] ?? "")) return true;
@@ -262,7 +276,7 @@ export class RulesRun {
 
   private async makeRecord(c: Collection, p: Person): Promise<void> {
     const path = this.pathFor(c, p);
-    const known: Data = c.probe ? { text: "sentinly" } : { ...(c.code ? copyData(c.code.fields) : {}), ...this.ownerValue(c, p) };
+    const known: Data = c.probe ? { text: "sentinly" } : { ...this.tieValues(c, p, c.code?.fields ?? {}), ...this.ownerValue(c, p) };
     for (const k of c.code?.owners ?? []) if (!c.owners.length) known[k] = p.me.uid;
     if (!Object.keys(known).length) known.text = "sentinly";
     const identity = this.db[path];
@@ -1000,14 +1014,20 @@ export class RulesRun {
   }
 
   private about(): Tries["about"] {
+    // Where the rules let somebody in and nobody Sentinly tried got there, it may not be only staff who do.
+    const unreached = new Set(this.partly().map((p) => p.action));
     return new Map(
       this.go.model.collections.map((c) => {
         const path = segments(this.pathFor(c, this.people[0]!));
         const comments = new Map<Op, string[]>();
         for (const op of ["get", "list", "create"] as const) comments.set(op, rulesFor(this.go.model.rules, op, path).flatMap(({ allow }) => allow.comments));
         const sent = rulesFor(this.go.model.rules, "create", path).some(({ allow }) => /request\.resource\.data|\.(size|keys|hasOnly|hasAll)\(/.test(allow.text) || waysOf(allow.condition, envOf(allow)).some((w) => w.some((l) => l.names.length && l.expr.k !== "lit" && /hasOnly|hasAll| is |size\(\)/.test(this.go.rulesText.slice(l.expr.at, l.expr.end)))));
-        const ordinary = (ops: Op[]) => this.tries.some((t) => t.result === "allowed" && ops.includes(t.op!) && !this.go.staff.includes(t.role) && (t.action.endsWith(` ${c.shown}`) || t.action.endsWith(` ${c.shownList}`)));
-        return [c.shown, { fields: [...new Set([...Object.keys(this.db[path.join("/")] ?? {}), ...fieldsIn(this.go.model.rules, path)])], owned: this.owned(c), checksWhatsSent: sent, staffWrites: !ordinary(["create", "update", "delete"]), staffReads: !ordinary(["get", "list"]), comments }];
+        const onlyStaff = (ops: Op[]) => {
+          const got = this.tries.filter((t) => t.result === "allowed" && ops.includes(t.op!) && (t.action.endsWith(` ${c.shown}`) || t.action.endsWith(` ${c.shownList}`)));
+          return got.length ? got.every((t) => this.go.staff.includes(t.role)) : !actionsOf(c).some(({ op, action }) => ops.includes(op) && unreached.has(action));
+        };
+        const tie = this.owned(c) ? undefined : tiesAt(c, this.go.model.collections)[0];
+        return [c.shown, { fields: [...new Set([...Object.keys(this.db[path.join("/")] ?? {}), ...fieldsIn(this.go.model.rules, path)])], owned: this.owned(c), ...(tie ? { tiedBy: tie.by } : {}), checksWhatsSent: sent, staffWrites: onlyStaff(["create", "update", "delete"]), staffReads: onlyStaff(["get", "list"]), comments }];
       }),
     );
   }

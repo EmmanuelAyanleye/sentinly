@@ -407,7 +407,8 @@ function reached(e: Expr, env: Env, st: State): Val {
     if (e.name === "path") return { v: new DocPath(st.path) };
     throw new Odd(`request.${e.name}`);
   }
-  const ref = findRef(e, env, st);
+  // string(x) reads from where x is, but isn't the same value.
+  const ref = e.k === "call" && e.fn.k === "id" ? undefined : findRef(e, env, st);
   if (ref && !(e.k === "call" && e.fn.k === "get")) {
     const v = valueAt(st, ref);
     if (v === undefined) {

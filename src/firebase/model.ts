@@ -2,8 +2,8 @@
 // what makes a record somebody's own. All of it from the rules and the app's code.
 import { looksOwned, PEOPLE, valuesOf, type CodeCollection } from "./code.js";
 import { hideSecrets, isSecretId, isSecretName, withoutSecrets } from "./hidden.js";
-import { alwaysTrue, covers, neverTrue, type Allow, type Op, type Rules, type Segment } from "./rules.js";
-import { read, refOf, textFor, waysOf, type Data, type Env, type Leaf, type Me, type Ref, type State, type V } from "./solve.js";
+import { alwaysTrue, covers, neverTrue, type Allow, type Expr, type Op, type Rules, type Segment } from "./rules.js";
+import { callsOwn, read, refOf, textFor, waysOf, type Data, type Env, type Leaf, type Me, type Ref, type State, type V } from "./solve.js";
 
 /** Stands for the caller while the rules are read, and for any record. */
 const UID = "\u0001uid";
@@ -79,6 +79,22 @@ export interface OwnerField {
   value?: V;
 }
 
+/**
+ * Some rule asks about the caller and the record together, like whether they're in the project a task names.
+ * How it does may be past what Sentinly works out, and then nothing says whose the record is. It isn't nobody's, though.
+ */
+export interface Tie {
+  allow: Allow;
+  /** The field, or the name in the path: "projectId". */
+  by: string;
+  /** The field, when it's part of the path of a document that's looked up. */
+  field?: string[];
+  /** The collection it leads to, when it's the whole id of a document there. */
+  key?: string;
+  /** What's asked, as the rule has it. Missing when that can't be repeated somewhere else. */
+  ask?: string;
+}
+
 export interface Collection {
   /** Every other part is a document's: "orders/{}/items". */
   key: string;
@@ -93,6 +109,7 @@ export interface Collection {
   owners: OwnerField[];
   /** For each document on the path: what about its user it's named after, if it is. */
   byUser: Array<Part | undefined>;
+  ties: Tie[];
   /** Stands for every collection the rules don't name, under a rule for all of them. */
   probe?: true;
   code?: CodeCollection;
@@ -594,6 +611,98 @@ function ownersOf(rules: Rules, { names, ids }: Place, code: CodeCollection | un
   return { owners: ids.at(-1) && !byUser.some(Boolean) && names.every((_, i) => ids[i]) ? [] : [...owners.values()], byUser };
 }
 
+/** What one part of a rule is about: who's asking, and which fields and names in the path. */
+function mentioned(l: Leaf, st: State): { caller: boolean; ties: Array<Pick<Tie, "by" | "field" | "key">> } {
+  let caller = false;
+  const ties: Array<Pick<Tie, "by" | "field" | "key">> = [];
+  const look = (e: Expr, env: Env, inPath: boolean, key: string | undefined, deep: number): void => {
+    if (deep > 60) return;
+    const next = (x: Expr, path = inPath, to = env, at?: string) => look(x, to, path, at, deep + 1);
+    const ref = refOf(e, env, st);
+    if (ref?.in === "token") {
+      caller = true;
+      // token.teams[resource.data.teamId]
+      for (const p of ref.path) {
+        const by = p.startsWith(FIELD) ? p.slice(FIELD.length) : Object.keys(st.vars).find((v) => st.vars[v] === p);
+        if (by) ties.push({ by });
+      }
+    } else if (ref?.in === "var") ties.push({ by: ref.path[0]! });
+    else if ((ref?.in === "old" || ref?.in === "fresh") && ref.path.length) {
+      // Past a field with the caller in it, like members[request.auth.uid], it's the caller too.
+      const own = ref.path.findIndex((p) => isSelf(p) || p.startsWith(ANY));
+      if (ref.path.some(isSelf)) caller = true;
+      const field = own < 0 ? ref.path : ref.path.slice(0, own);
+      if (field.length) ties.push({ by: field.join("."), ...(inPath ? { field } : {}), ...(key ? { key } : {}) });
+    } else {
+      const mine = callsOwn(e, env);
+      const bound = e.k === "id" ? env.bound?.get(e.name) : undefined;
+      if (mine) next(mine.result, inPath, mine.env, key);
+      else if (bound) next(bound.expr, inPath, bound.env, key);
+      else if (e.k === "get") e.of.k === "id" && e.of.name === "request" && e.name === "auth" ? (caller = true) : next(e.of);
+      else if (e.k === "idx") [e.of, e.i].forEach((x) => next(x));
+      else if (e.k === "slice") next(e.of);
+      else if (e.k === "un" || e.k === "is") next(e.e);
+      else if (e.k === "bin") [e.a, e.b].forEach((x) => next(x));
+      else if (e.k === "if") [e.c, e.t, e.e].forEach((x) => next(x));
+      else if (e.k === "list") e.items.forEach((x) => next(x));
+      else if (e.k === "map") e.entries.forEach((x) => next(x.value));
+      else if (e.k === "call") {
+        if (e.fn.k === "get") next(e.fn.of);
+        const path = e.fn.k === "id" && e.fn.name === "path";
+        e.args.forEach((x) => next(x, inPath || path));
+      } else if (e.k === "path") {
+        const from = e.parts[0] === "databases" && e.parts[2] === "documents" ? 3 : 0;
+        const at = e.parts.slice(from);
+        at.forEach((p, i) => {
+          if (typeof p === "string") return;
+          const names = at.slice(0, i).filter((_, n) => n % 2 === 0);
+          next(p, true, env, i % 2 && names.every((n) => typeof n === "string") ? toKey(names as string[]) : undefined);
+        });
+      }
+    }
+  };
+  look(l.expr, l.env, false, undefined, 0);
+  return { caller, ties };
+}
+
+/** The parts of a condition that are joined with "and" and "or", as written. */
+const partsOf = (e: Expr | undefined): Expr[] => (!e ? [] : e.k === "bin" && (e.op === "&&" || e.op === "||") ? [...partsOf(e.a), ...partsOf(e.b)] : [e]);
+
+/** Every way the rules tie a record of this kind to who's asking. */
+function tiesOf(rules: Rules, { names, ids }: Place): Tie[] {
+  // One document for everybody isn't anybody's.
+  if (names.every((_, i) => ids[i])) return [];
+  const parts = names.flatMap((n, i) => [n, ids[i] ?? `${ANY}${i}`]);
+  const out = new Map<string, Tie>();
+  for (const op of ["get", "list", "create", "update", "delete"] as const) {
+    for (const { allow, vars } of rulesFor(rules, op, parts)) {
+      const st: State = { ...marked(blank(op, vars), rules.text), path: parts.join("/") };
+      for (const part of partsOf(allow.condition)) {
+        for (const l of waysOf(part, envOf(allow)).flat()) {
+          const { caller, ties } = mentioned(l, st);
+          if (!caller) continue;
+          for (const t of ties) {
+            const id = `${allow.span[0]}|${t.by}`;
+            const had = out.get(id);
+            const ask = l.not ? undefined : rules.text.slice(part.at, part.end).replace(/\s+/g, " ").trim();
+            out.set(id, { allow, ...had, ...t, ...(had?.ask || ask ? { ask: had?.ask ?? ask! } : {}) });
+          }
+        }
+      }
+    }
+  }
+  return [...out.values()];
+}
+
+/** The ties of these records, or else of the ones they're under. */
+export function tiesAt(c: Collection, all: Collection[]): Tie[] {
+  for (let i = c.names.length; i > 0; i--) {
+    const ties = i === c.names.length ? c.ties : (all.find((x) => x.key === toKey(c.names.slice(0, i)))?.ties ?? []);
+    if (ties.length) return ties;
+  }
+  return [];
+}
+
 /** Fields of a collection's records that its rules mention. */
 export function fieldsIn(rules: Rules, doc: string[]): string[] {
   const out = new Set<string>();
@@ -722,7 +831,7 @@ export function modelOf(read: Rules, code: CodeCollection[], files: Map<string, 
   const collections = [...collectionKeys(rules, code, special)].map(([key, place]): Collection => {
     const { names, ids, probe } = place;
     const known = code.find((c) => c.path === toKey(names));
-    return { key, names, ids, ...shownPath(rules, place), ...(probe ? { owners: [], byUser: names.map((n): Part | undefined => (PEOPLE.test(n) ? { in: "uid" } : undefined)), probe } : ownersOf(rules, place, known, facts)), ...(known ? { code: known } : {}) };
+    return { key, names, ids, ...shownPath(rules, place), ...(probe ? { owners: [], byUser: names.map((n): Part | undefined => (PEOPLE.test(n) ? { in: "uid" } : undefined)), probe, ties: [] } : { ...ownersOf(rules, place, known, facts), ties: tiesOf(rules, place) }), ...(known ? { code: known } : {}) };
   });
   // users/{email}: named by somebody's email, wherever that's said.
   for (const f of special) {
