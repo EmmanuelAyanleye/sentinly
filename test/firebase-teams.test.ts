@@ -402,7 +402,7 @@ describe("taking another team's record, however the team is looked up", () => {
     expect(line(two.fixes[0]!)).toBe(`allow update: if ${both(SENT)} && ${both(THERE)} && ${same("orgId")} && ${same("teamId")};`);
     const by = await run(`match /files/{p} { allow read, delete: if ${pair(THERE)}; allow create, update: if ${pair(SENT)} && ${MINE}; }`, code("files", BY_USER));
     expect(by.found).toEqual([TAKES("file", "createdBy and teamId")]);
-    expect(line(by.fixes[0]!)).toContain(`allow update: if ${pair(SENT)} && ${MINE} && resource.data.createdBy == request.auth.uid;`);
+    expect(line(by.fixes[0]!)).toContain(`allow update: if ${pair(SENT)} && ${MINE} && ${pair(THERE)} && ${same("teamId")};`);
   });
 
   it("doesn't count what Sentinly itself lets them into", async () => {
@@ -449,5 +449,89 @@ describe("taking another team's record, however the team is looked up", () => {
     const { found, entries } = await run(`match /files/{p} { allow read: if ${pair(THERE)}; allow create: if ${pair(SENT)} && ${MINE}; allow update: if resource.data.status == 'open' && ${MINE}; allow update: if ${pair(SENT)}; }`, code("files", `${BY_USER}, status: 'draft'`));
     expect(found).toEqual([TAKES("file", "teamId"), "A user can give their own file to somebody else, by changing createdBy."]);
     expect(entries.filter((e) => e.pass.startsWith("takes")).map((e) => e.pass)).toEqual(["takes"]);
+  });
+
+  // Whoever changed it last is in what's sent, and the rest of the team has to be able to change it after them.
+  const tokens = (d: string) => `${d}.teamId in request.auth.token.teamIds`;
+  const oneTeam = (d: string) => `${d}.teamId == request.auth.token.teamId`;
+  const ownDoc = (d: string) => `${d}.teamId == get(${DOC}/users/$(request.auth.uid)).data.teamId`;
+  const inTeam = (d: string) => member(`${d}.teamId`);
+  const WITH_EDITOR: Array<[string, string, string, Test]> = [
+    ["a membership named after the user and the team", "", "teamId", pair],
+    ["a list of teams in the sign-in token", "", "teamId", tokens],
+    ["one team in the sign-in token", "", "teamId", oneTeam],
+    ["a team in the user's own document", "", "teamId", ownDoc],
+    ["the project it names", PROJECTS, "projectId", far],
+    ["the members under a team", TEAMS, "teamId", inTeam],
+  ];
+  /** What the last editor, somebody else in the team, and somebody in another team get when they change a file. */
+  async function changing(body: string, by: string): Promise<number[]> {
+    const emulator = new FakeEmulator(inRules(body));
+    const [ONE, OTHER] = ["t1", "t2"];
+    const teams: Record<string, string> = { ann: ONE, ben: ONE, cat: OTHER };
+    for (const [uid, team] of Object.entries(teams)) Object.assign(emulator.docs, { [`memberships/${uid}_${team}`]: { x: 1 }, [`teams/${team}/members/${uid}`]: { x: 1 }, [`users/${uid}`]: { teamId: team }, [`projects/p-${team}`]: { teamId: team } });
+    const out: number[] = [];
+    for (const [uid, team] of Object.entries(teams)) {
+      emulator.docs["files/f"] = { teamId: ONE, projectId: `p-${ONE}`, name: "a", [by]: "ann" };
+      const now = { ...emulator.docs["files/f"], name: "b", [by]: uid };
+      const as = { uid, token: { email: `${uid}@example.com`, teamId: team, teamIds: [team] } };
+      const kept = (await emulator.write([{ set: "files/f", data: now, when: "there" }], as)).status;
+      // Bringing it into one's own team is no way in either.
+      const moved = (await emulator.write([{ set: "files/f", data: { ...now, teamId: team, projectId: `p-${team}` }, when: "there" }], as)).status;
+      out.push(Math.min(kept, moved));
+    }
+    return out;
+  }
+  const EDITOR = ["updatedBy", "lastEditedBy", "modified_by"].flatMap((by) => WITH_EDITOR.map((x) => [by, ...x] as const));
+
+  it.each(EDITOR)("with %s, and %s: the fix goes by the team, so a teammate can still change it", async (by, _, rest, field, test) => {
+    const app = code("files", `${field}, name, ${by}: user.uid`);
+    const files = (writes: string) => `${rest}match /files/{p} { allow read, delete: if ${test(THERE)}; ${writes} }`;
+    const hole = files(`allow create, update: if ${test(SENT)} && ${SENT}.${by} == request.auth.uid;`);
+    const { found, fixes } = await run(hole, app);
+    expect(found).toEqual([TAKES("file", [by, field].sort().join(" and "))]);
+    expect(fixes[0]).not.toContain(` ${THERE}.${by}`);
+    expect(await changing(hole, by)).toEqual([200, 200, 200]);
+    const fixed = files(line(fixes[0]!)!);
+    expect(await changing(fixed, by)).toEqual([200, 200, 403]);
+    expect((await run(fixed, app)).found).toEqual([]);
+  });
+
+  it.each(EDITOR)("with %s, and %s: nor does any other fix go by who changed it last", async (by, _, rest, field, test) => {
+    const app = code("files", `${field}, name, ${by}: user.uid`);
+    const mine = `${SENT}.${by} == request.auth.uid`;
+    const asked = { read: test(THERE), create: `${test(SENT)} && ${mine}`, update: `${test(THERE)} && ${mine} && ${same(field)}`, delete: test(THERE) };
+    const files = (all: Record<string, string>) => `${rest}match /files/{p} { ${Object.entries(all).map(([op, ask]) => (ask.startsWith("allow") ? ask : `allow ${op}: if ${ask};`)).join(" ")} }`;
+    expect((await run(files(asked), app)).found).toEqual([]);
+    for (const [op, open] of [["read", "request.auth != null"], ["delete", "request.auth != null"], ["update", `request.auth != null && ${mine}`]] as const) {
+      const { found, fixes } = await run(files({ ...asked, [op]: open }), app);
+      expect([op, found.length > 0]).toEqual([op, true]);
+      expect(fixes[0]).not.toContain(` ${THERE}.${by}`);
+      const fixed = files({ ...asked, [op]: line(fixes[0]!)! });
+      expect([op, await changing(fixed, by)]).toEqual([op, [200, 200, 403]]);
+      expect([op, (await run(fixed, app)).found]).toEqual([op, []]);
+    }
+  });
+
+  it("keeps the team the same when one function asks for the team and the editor together", async () => {
+    const files = (update: string) => `function ok(d) { return ${pair("d")} && d.updatedBy == request.auth.uid; }\nmatch /files/{p} { allow read, delete: if ${pair(THERE)}; allow create: if ok(${SENT}); ${update} }`;
+    const { fixes } = await run(files(`allow update: if ok(${SENT});`), code("files", "teamId, name, updatedBy: user.uid"));
+    expect(line(fixes[0]!)).toBe(`allow update: if ok(${SENT}) && ${same("teamId")};`);
+    expect(await changing(files(line(fixes[0]!)!), "updatedBy")).toEqual([200, 200, 403]);
+  });
+
+  it("still goes by the owner when only the owner may read it", async () => {
+    for (const test of [pair, tokens, inTeam]) {
+      const { found, fixes } = await run(`${test === inTeam ? TEAMS : ""}match /files/{p} { allow read, delete: if resource.data.createdBy == request.auth.uid; allow create, update: if ${test(SENT)} && ${MINE}; }`, code("files", BY_USER));
+      expect(found).toEqual([TAKES("file", "createdBy and teamId")]);
+      expect(line(fixes[0]!)).toContain(`&& ${MINE} && resource.data.createdBy == request.auth.uid;`);
+    }
+  });
+
+  it("goes by the writer when what's looked up is only asked of a new one", async () => {
+    // Everybody who booked the place could change everybody's review of it otherwise.
+    const booked = (d: string) => `exists(${DOC}/bookings/$(request.auth.uid + '_' + ${d}.placeId))`;
+    const { fixes } = await run(`match /reviews/{r} { allow read: if true; allow create, update: if ${booked(SENT)} && ${SENT}.authorId == request.auth.uid; }`, code("reviews", "placeId: teamId, name, authorId: user.uid"));
+    expect(line(fixes.at(-1)!)).toContain("&& resource.data.authorId == request.auth.uid;");
   });
 });

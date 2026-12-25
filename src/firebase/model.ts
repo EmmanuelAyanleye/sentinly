@@ -91,6 +91,8 @@ export interface Tie {
   field?: string[];
   /** The collection it leads to, when it's the whole id of a document there. */
   key?: string;
+  /** It's asked about the record as it is, and not only about what's sent. */
+  old?: true;
   /** What's asked, as the rule has it. Missing when that can't be repeated somewhere else. */
   ask?: string;
 }
@@ -612,9 +614,9 @@ function ownersOf(rules: Rules, { names, ids }: Place, code: CodeCollection | un
 }
 
 /** What one part of a rule is about: who's asking, and which fields and names in the path. */
-function mentioned(l: Leaf, st: State): { caller: boolean; ties: Array<Pick<Tie, "by" | "field" | "key">> } {
+function mentioned(l: Leaf, st: State): { caller: boolean; ties: Array<Pick<Tie, "by" | "field" | "key" | "old">> } {
   let caller = false;
-  const ties: Array<Pick<Tie, "by" | "field" | "key">> = [];
+  const ties: Array<Pick<Tie, "by" | "field" | "key" | "old">> = [];
   const look = (e: Expr, env: Env, inPath: boolean, key: string | undefined, deep: number): void => {
     if (deep > 60) return;
     const next = (x: Expr, path = inPath, to = env, at?: string) => look(x, to, path, at, deep + 1);
@@ -632,7 +634,7 @@ function mentioned(l: Leaf, st: State): { caller: boolean; ties: Array<Pick<Tie,
       const own = ref.path.findIndex((p) => isSelf(p) || p.startsWith(ANY));
       if (ref.path.some(isSelf)) caller = true;
       const field = own < 0 ? ref.path : ref.path.slice(0, own);
-      if (field.length) ties.push({ by: field.join("."), ...(inPath ? { field } : {}), ...(key ? { key } : {}) });
+      if (field.length) ties.push({ by: field.join("."), ...(inPath ? { field } : {}), ...(key ? { key } : {}), ...(ref.in === "old" && !l.not ? { old: true } : {}) });
     } else {
       const mine = callsOwn(e, env);
       const bound = e.k === "id" ? env.bound?.get(e.name) : undefined;

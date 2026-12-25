@@ -1,4 +1,5 @@
 // What to write in the rules instead, in the rules' own language and with the project's own names.
+import { looksTouched } from "./code.js";
 import { withoutSecrets } from "./hidden.js";
 import { INSTEAD, saidOps, sayLines, type Conditions } from "./instead.js";
 import { sayPath, type Allow, type Op } from "./rules.js";
@@ -31,8 +32,31 @@ const compared = (o: Pick<OwnerField, "path" | "how" | "of">, data: string): str
   return same(o.of, at(data, o.path));
 };
 
+/** Is this about which team somebody is in, and not about who they are? */
+const byTeam = (o: OwnerField): boolean => "path" in o.of || (o.of.in === "record" && o.of.field?.how !== "is");
+const named = (o: OwnerField): string => o.path.join(".");
+/** Fields that lead to who may get in, without being anybody's own. */
+const teamTies = (c: Collection): Tie[] => c.ties.filter((t) => t.field && !c.owners.some((o) => named(o) === t.by));
+
+/**
+ * A record can name a person and a team. Whose it is, is what the rules ask of the ones that are there already,
+ * and of those that are read first of all. What's only asked of what's sent may just say who sent it.
+ */
+function isTeams(c: Collection, person: string, teams: string[]): boolean {
+  if (!teams.length) return false;
+  const read = c.ties.filter((t) => t.allow.ops.some((o) => o === "get" || o === "list"));
+  for (const ties of [read, c.ties.filter((t) => t.old)]) {
+    if (ties.some((t) => teams.includes(t.by))) return true;
+    if (ties.some((t) => t.by === person)) return false;
+  }
+  return looksTouched(person);
+}
+
 /** Whose it is first of all. In a team that's the whole team, and not only whoever made it there. */
-const mainOwner = (c: Collection): OwnerField | undefined => c.owners.find((o) => o.of.in === "record" && o.of.field?.how !== "is") ?? c.owners[0];
+const mainOwner = (c: Collection): OwnerField | undefined => {
+  const [first, team] = [c.owners[0], c.owners.find(byTeam)];
+  return c.owners.find((o) => o.of.in === "record" && byTeam(o)) ?? (first && team && isTeams(c, named(first), [named(team)]) ? team : first);
+};
 
 /** The condition that's true only for a record's owner. Undefined when records of this kind belong to nobody. */
 export function ownerTest(c: Collection, { collections: all, doors }: Pick<Model, "collections" | "doors">, creating: boolean): string | undefined {
@@ -42,7 +66,7 @@ export function ownerTest(c: Collection, { collections: all, doors }: Pick<Model
   if (main && mine !== c.names.length - 1) {
     if (!creating) return compared(main, "resource.data");
     // A new one has to be in a team of theirs, and in their own name.
-    const all = main.of.in === "record" ? [main, ...c.owners.filter((o) => o !== main && o.how === "is" && o.of.in === "uid")] : [main];
+    const all = byTeam(main) ? [main, ...c.owners.filter((o) => o !== main && o.how === "is" && o.of.in === "uid")] : [main];
     return all.map((o) => compared(o, "request.resource.data")).join(" && ");
   }
   const by = c.byUser[mine];
@@ -150,6 +174,40 @@ function tiedFix(ties: Tie[], allow: Allow, checks: boolean): string {
   return `Line ${tie.allow.line} goes by ${tie.by} to tell who may get in, and this one doesn't. If these aren't for everyone, ${same}. ${INSTEAD}${sayLines(all)}`;
 }
 
+/**
+ * What an update has to ask about the record as it is. In a team that's the team: whoever changed it last, or
+ * even made it, often has to be in what's sent, and going by them would keep the rest of the team out.
+ */
+function takenFix(take: string[], allow: Allow, c: Collection, what: string): string {
+  const said = (o: OwnerField) => `The rule looks at who the ${what} will belong to, and not at who it belongs to now. ${asking(allow, { update: compared(o, "resource.data") })}`;
+  const person = c.owners.find((o) => !byTeam(o) && take.includes(named(o)));
+  const teams = [...new Set([...c.owners.filter(byTeam).map(named), ...teamTies(c).map((t) => t.by)])];
+  const taken = teams.filter((f) => take.includes(f));
+  const record = c.owners.find((o) => byTeam(o) && o.of.in === "record" && taken.includes(named(o)));
+  // Unless only its owner may even read it: then it isn't the team's.
+  if (record && !(person && c.ties.some((t) => t.by === named(person) && t.allow.ops.includes("get")) && !isTeams(c, named(person), taken))) return said(record);
+  if (person && !isTeams(c, named(person), taken.length ? taken : teams)) return said(person);
+  const [asked, kept]: [string[], string[]] = [[], []];
+  const fields = taken.length ? taken : teams;
+  for (const f of fields) {
+    const o = c.owners.find((x) => named(x) === f);
+    // Somebody in one team can only have sent that one.
+    if (!o || o.of.in === "record" || ("list" in o.of && o.of.list) || !taken.length) kept.push(f);
+    if (o) asked.push(compared(o, "resource.data"));
+    // The old one is right too once they're the same, however it's asked. Not when it asks for the person as well.
+    else for (const t of teamTies(c).filter((x) => x.by === f && (x.allow === allow || !taken.length))) {
+      const again = c.ties.some((x) => x.allow === t.allow && x.ask === t.ask && c.owners.some((y) => !byTeam(y) && named(y) === x.by)) ? undefined : askedAgain(t, allow, false);
+      if (again) asked.push(again);
+      if (again && !taken.length) break;
+    }
+  }
+  const [by, keep] = [fields.join(" and "), kept.join(" and ")];
+  const more = asking(allow, { update: [...new Set([...asked, ...kept.map(unchanged)])].join(" && ") });
+  if (taken.length) return `The rule looks at the ${by} the ${what} will have, and not at what it has now. ${asked.length ? `Check the old record too${keep && `, and keep ${keep} the same`}` : `Keep ${keep} the same`}. ${more}`;
+  if (!asked.length) return said(person!);
+  return `${named(person!)} only says who sent it: whose the ${what} is goes by its ${by}. Check that in the old record, and keep it the same. ${more}`;
+}
+
 export function fixFor(hole: Hole, allow: Allow, c: Collection, model: Model, staff: string[], locked?: Locked): string {
   const plain = () => fixOf(hole, allow, c, model, staff);
   const fix = withoutSecrets(locked ? unlocking(locked, allow, plain) : plain(), model.rules.secrets);
@@ -167,24 +225,17 @@ function fixOf(hole: Hole, allow: Allow, c: Collection, model: Model, staff: str
     if (!aboutCaller(hole.doc)) return `Whoever may write in /${hole.doc} decides who's ${article(hole.raise)} ${hole.raise}. Only let your own server write in it${test ? ", or staff" : ""}. ${instead(allow, writes, test ?? "false")}`;
     return `Whoever writes this document decides their own ${hole.field}. Set it from your own server, or let only staff do it. ${asking(allow, { create: plainly(hole.field, hole.doc, hole.raise, model.kinds), update: untouched(hole.field) })}`;
   }
-  if ("take" in hole) {
-    const main = mainOwner(c);
-    const o = [...(main ? [main] : []), ...c.owners].find((x) => hole.take.includes(x.path.join(".")));
-    if (!o) {
-      // It asks this about the new one. The old one is right too once they're the same, however it's asked.
-      const asked = hole.take.flatMap((f) => c.ties.filter((t) => t.allow === allow && t.by === f).flatMap((t) => askedAgain(t, allow, false) ?? []));
-      const by = hole.take.join(" and ");
-      return `The rule looks at the ${by} the ${what} will have, and not at what it has now. ${asked.length ? "Check the old record too, and keep" : "Keep"} ${by} the same. ${asking(allow, { update: [...new Set([...asked, ...hole.take.map(unchanged)])].join(" && ") })}`;
-    }
-    return `The rule looks at who the ${what} will belong to, and not at who it belongs to now. ${asking(allow, { update: compared(o, "resource.data") })}`;
-  }
+  if ("take" in hole) return takenFix(hole.take, allow, c, what);
   if ("join" in hole) return `Being in /${c.shownList.split("/").slice(1).join("/")} is what lets somebody into a ${hole.join}, so nobody may put themselves there. Let whoever runs the ${hole.join} add people, or do it from your own server. ${instead(allow, ["create"], "false")}`;
   if ("owner" in hole) return `${article(what).replace(/^a/, "A")} ${what} should stay with whoever it belongs to. ${asking(allow, { update: unchanged(hole.owner) })}`;
 
   const wide = allow.path.some((s) => "rest" in s && s.rest) || Boolean(c.probe);
-  const owned = ownerTest(c, model, false);
-  const or = test ? ` || ${test}` : "";
+  // What only says who sent it doesn't say whose it is, when the rules go by something else.
   const main = mainOwner(c);
+  const teams = teamTies(c);
+  const tied = main && !byTeam(main) && !c.byUser.at(-1) && isTeams(c, named(main), teams.map((t) => t.by));
+  const owned = tied ? undefined : ownerTest(c, model, false);
+  const or = test ? ` || ${test}` : "";
   const kept = main && !c.byUser.at(-1) && main.path.length === 1 ? main.path[0] : undefined;
   // What else the rule checks stays: only who it's for changes.
   const checks = waysOf(allow.condition, envOf(allow)).some((w) => w.some((l) => /\bresource\b/.test(model.rules.text.slice(l.expr.at, l.expr.end))));
@@ -205,7 +256,7 @@ function fixOf(hole: Hole, allow: Allow, c: Collection, model: Model, staff: str
   }
   if (owned && checks && (hole.op === "get" || hole.op === "list")) return `Some part of this rule lets in people the ${what} doesn't belong to. In place of that part, write what only its owner passes: ${owned}`;
   if (owned) return `Compare the owner with whoever asks. ${INSTEAD}${lines(allow.ops, checks ? conditionOf(allow) : "").join(" ")}`;
-  const ties = tiesAt(c, model.collections);
+  const ties = tied ? teams : tiesAt(c, model.collections);
   if (ties.length) return tiedFix(ties, allow, checks);
   const asksWho = waysOf(allow.condition, envOf(allow)).some((w) => w.some((l) => /request\.auth\b/.test(model.rules.text.slice(l.expr.at, l.expr.end))));
   if ((hole.op === "get" || hole.op === "list") && !test && asksWho) return `Nothing in ${article(what)} ${what} says whose it is, so everybody this lets in can read all of them. If that isn't meant, keep the owner's id in each one and compare it with request.auth.uid, or read them only from your own server. ${instead(allow, reads, "false")}`;

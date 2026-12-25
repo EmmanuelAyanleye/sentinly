@@ -67,6 +67,8 @@ const TEXT = /^(["'`])((?:(?!\1)[^\\]|\\.)*)\1$/s;
 /** The user's own id, as code writes it. */
 const USER_ID = /\b(uid|currentUser|auth\.user|user\??\.(id|uid)|userId|user_id|session\.user)\b/;
 const OWNER_NAME = /^((user|owner|author|creator|customer|seller|buyer|member|student|client|patient|driver|host|sender|poster)(_?(id|uid|ref))|uid|(created|posted|submitted|uploaded|added|owned|written)_?by(_?(id|uid))?|owner|author|creator|user)$/i;
+/** Whoever wrote in it last, which is anybody who may: updatedBy, lastEditedBy. */
+export const looksTouched = (field: string): boolean => /(updat|edit|modif|chang)\w*_?(by|user)(_?(id|uid))?$|^last/i.test(field.split(".").at(-1)!);
 export const looksOwned = (field: string): boolean => OWNER_NAME.test(field.split(".").at(-1)!);
 
 /** What somebody is called in a path: users/{uid}. */

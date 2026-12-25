@@ -4,6 +4,7 @@
 // Usage: node e2e/firebase-checks.mjs (after npm run build)
 import { spawn } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -50,6 +51,38 @@ const demo = (name, as = name) => {
 const risky = (out) => [...out.matchAll(/^ {2}✗ (.*) \(firestore\.rules line \d+\)$/gm)].map((m) => m[1]).sort();
 const same = (a, b) => JSON.stringify(a) === JSON.stringify([...b].sort());
 const rules = (body) => `rules_version = '2';\nservice cloud.firestore {\n  match /databases/{database}/documents {\n    ${body}\n  }\n}\n`;
+
+const freePort = () => new Promise((ok) => { const s = createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => ok(port)); }); });
+/** What three people get from these rules when they change a file of the first one's team: whoever changed it last, a teammate, and somebody in another team. */
+const changing = async (name, text) => {
+  const [port, hub, logging] = [await freePort(), await freePort(), await freePort()];
+  const dir = project(name, {
+    "firestore.rules": text,
+    "firebase.json": JSON.stringify({ firestore: { rules: "firestore.rules" }, emulators: { firestore: { port, host: "127.0.0.1" }, hub: { port: hub }, logging: { port: logging }, ui: { enabled: false } } }),
+    "change.mjs": `const at = "http://127.0.0.1:${port}/v1/projects/demo-editor/databases/(default)/documents/";
+const b = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+const now = Math.floor(Date.now() / 1000);
+const as = (uid, team) => b({ alg: "none", typ: "JWT" }) + "." + b({ iss: "https://securetoken.google.com/demo-editor", aud: "demo-editor", iat: now, exp: now + 3600, auth_time: now, sub: uid, user_id: uid, teamIds: [team], firebase: { sign_in_provider: "password", identities: {} } }) + ".";
+const put = async (path, data, who) => (await fetch(at + path, { method: "PATCH", headers: { authorization: "Bearer " + who, "content-type": "application/json" }, body: JSON.stringify({ fields: Object.fromEntries(Object.entries(data).map(([k, v]) => [k, { stringValue: v }])) }) })).status;
+const people = { ann: "t1", ben: "t1", cat: "t2" };
+for (const [uid, team] of Object.entries(people)) for (const [path, data] of [["memberships/" + uid + "_" + team, { x: "1" }], ["teams/" + team + "/members/" + uid, { x: "1" }], ["projects/p-" + team, { teamId: team }]]) await put(path, data, "owner");
+const got = [];
+for (const [uid, team] of Object.entries(people)) {
+  await put("files/f", { teamId: "t1", projectId: "p-t1", name: "a", updatedBy: "ann" }, "owner");
+  got.push(await put("files/f", { teamId: team, projectId: "p-" + team, name: "b", updatedBy: uid }, as(uid, team)));
+}
+console.log("GOT " + got.join(" "));
+`,
+  });
+  return new Promise((done) => {
+    const child = spawn("firebase", ["emulators:exec", "--only", "firestore", "--project", "demo-editor", "node change.mjs"], { cwd: dir, env: process.env, shell: process.platform === "win32" });
+    let out = "";
+    child.stdout.on("data", (c) => (out += c));
+    child.stderr.on("data", (c) => (out += c));
+    child.on("error", (e) => done({ out: String(e) }));
+    child.on("close", () => done({ out }));
+  });
+};
 
 const HOLES = [
   "A customer can make themselves an admin: they may write role in their own user record.",
@@ -266,6 +299,34 @@ const jobs = [
   ...Object.entries(SHAPES).map(([name, [body, sentences]], i) => async () => {
     const r = await run(project(`shape-${i}`, { "firestore.rules": rules(body) }), ["--yes", "--no-open"]);
     check(name, r.code === 0 && same(risky(r.out), sentences) && !r.out.includes("[hidden]") && !r.out.includes("Nobody got through"), r.out);
+  }),
+  // The fix, pasted in, on the emulator itself: whoever is in the team can still change it, whoever changed it last.
+  ...[
+    ["a membership for each team", "teamId", (d) => `exists(${DOC}/memberships/$(request.auth.uid + '_' + ${d}.teamId))`],
+    ["a list of teams in the sign-in", "teamId", (d) => `${d}.teamId in request.auth.token.teamIds`],
+    ["the project it names", "projectId", (d) => `exists(${DOC}/teams/$(get(${DOC}/projects/$(${d}.projectId)).data.teamId)/members/$(request.auth.uid))`],
+  ].map(([name, field, test], i) => async () => {
+    const files = (writes) => rules(`match /teams/{t}/members/{m} { allow read: if request.auth.uid == m; }
+    match /projects/{p} { allow read: if exists(${DOC}/teams/$(resource.data.teamId)/members/$(request.auth.uid)); }
+    match /files/{f} {
+      allow read, delete: if ${test("resource.data")};
+      ${writes}
+    }`);
+    const app = { "app.js": `import { addDoc, collection } from "firebase/firestore";\nexport const add = (db, user, ${field}, name) => addDoc(collection(db, "files"), { ${field}, name, updatedBy: user.uid });\n` };
+    const hole = files(`allow create, update: if ${test("request.resource.data")} && request.resource.data.updatedBy == request.auth.uid;`);
+    const dir = project(`editor-${i}`, { "firestore.rules": hole, ...app });
+    const r = await run(dir, ["--yes", "--no-open"]);
+    const lock = join(dir, "sentinly/sentinly.lock");
+    const fix = existsSync(lock) ? /Instead of this line, write: ((?:[^"\\]|\\.)*)"/.exec(readFileSync(lock, "utf8"))?.[1] : undefined;
+    check(`${name}: finds the takeover beside who changed it last`, risky(r.out).length === 1 && risky(r.out)[0].startsWith("A user can make somebody else's file their own") && Boolean(fix), r.out);
+    if (!fix) return;
+    const fixed = files(JSON.parse(`"${fix}"`));
+    const again = await run(project(`editor-${i}-fixed`, { "firestore.rules": fixed, ...app }), ["--yes", "--no-open"]);
+    check(`${name}: clean with the fix in it`, again.code === 0 && again.out.includes("Nothing looks risky"), again.out);
+    for (const [what, text, want] of [["without it", hole, "200 200 200"], ["with it", fixed, "200 200 403"]]) {
+      const said = await changing(`editor-${i}-${what.replace(" ", "-")}`, text);
+      check(`${name}: the last editor, a teammate and another team, ${what}`, said.out.includes(`GOT ${want}`), said.out);
+    }
   }),
   async () => {
     // Sentinly can read these. Firebase can't: there's no such type.
