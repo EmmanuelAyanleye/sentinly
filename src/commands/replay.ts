@@ -9,6 +9,7 @@ import { sentence } from "../report/hints.js";
 import type { Try } from "../run/results.js";
 import { redact } from "../secrets.js";
 import { runAndBuild, type RunOptionsBase } from "./check.js";
+import { ME } from "../version.js";
 
 export class ReplayError extends Error {}
 
@@ -59,7 +60,7 @@ export async function runReplay(id: string, options: RunOptionsBase = {}): Promi
     noCurl = "It ran on Sentinly's own copy of the app, which is gone now, so there's no curl line to run against yours.";
   } else if (t && entry.role === "broken_token") {
     // The tampered sign-in is the whole finding, and printing it would print a token made from a real one.
-    noCurl = "Only sentinly replay can send a tampered sign-in, so there's no curl line for this one.";
+    noCurl = `Only ${ME} replay can send a tampered sign-in, so there's no curl line for this one.`;
   } else if (t) {
     // HEAD has no body to wait for: -I, not -X HEAD.
     const parts = [t.request.method === "HEAD" ? `curl -I ${quote(url + t.request.path)}` : `curl -i -X ${t.request.method} ${quote(url + t.request.path)}`];
@@ -91,7 +92,7 @@ export async function runReplay(id: string, options: RunOptionsBase = {}): Promi
 export function formatReplay(o: ReplayOutcome): string {
   const lines = [`${o.entry.id}: ${sentence(o.entry)}`, `In the lock: ${o.entry.result}${o.entry.status !== undefined ? ` (${o.entry.status})` : ""}, ${o.entry.colour}: ${o.entry.why}`];
   if (!o.request) {
-    lines.push("", "This replay didn't make that request. The record or account it needs may be missing; run sentinly doctor.");
+    lines.push("", `This replay didn't make that request. The record or account it needs may be missing; run ${ME} doctor.`);
     return lines.join("\n");
   }
   lines.push("", "Request:", `  ${o.request.method} ${o.url}${o.request.path}`);

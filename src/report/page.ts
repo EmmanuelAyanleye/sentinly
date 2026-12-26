@@ -8,6 +8,7 @@ import type { RunResult } from "../run/engine.js";
 import type { Try } from "../run/results.js";
 import { groupFindings, together, withoutEffect } from "./findings.js";
 import { checkedText, hint, ruleAt, ruleSentence, sentence } from "./hints.js";
+import { ME } from "../version.js";
 
 export const FEEDBACK_URL = "https://github.com/EmmanuelAyanleye/sentinly/issues/new";
 
@@ -83,7 +84,7 @@ const sayFix = (fix: string): string =>
     .map((part, i) => (i % 2 ? `<code class="write">${esc(part)}</code>` : esc(part)))
     .join("");
 
-export function renderReport({ run, lock, project, command = "npx sentinly", review, framework, assumptions = [] }: ReportInput): string {
+export function renderReport({ run, lock, project, command = ME, review, framework, assumptions = [] }: ReportInput): string {
   const entries = lock.entries;
   const firebase = entries.some((e) => e.op);
   // One request per entry, for the details: the try the entry was made from.

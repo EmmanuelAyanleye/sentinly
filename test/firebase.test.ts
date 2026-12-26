@@ -380,7 +380,7 @@ describe("finding the project", () => {
 
   it("has nothing for init to set up, and lets doctor check the rules", async () => {
     const dir = project(RULES);
-    expect(() => runInit(dir, {})).toThrow(/Just run: sentinly/);
+    expect(() => runInit(dir, {})).toThrow(/Just run: npx sentinly$/);
     await auto(dir);
     const { checks } = await runDoctor({ cwd: dir, env: {} });
     expect(checks.map((c) => [c.name, c.ok])).toEqual([
@@ -466,5 +466,10 @@ process.on("SIGINT", () => process.exit(0));
   it.skipIf(process.platform === "win32")("passes on why it didn't start", async () => {
     const c = cli(`console.error("Error: something odd failed"); process.exit(1);`);
     await expect(real.startEmulator("rules", c.tools, () => {}, { ...process.env, HOME: c.dir })).rejects.toThrow("Firebase's emulator didn't start. It said: something odd failed");
+  });
+
+  it.skipIf(process.platform === "win32")("passes on the line after, when that has the reason", async () => {
+    const c = cli(`console.error("⚠  firestore: Fatal error occurred: \\n   Firestore Emulator has exited with code: 1, \\n   stopping all running emulators"); process.exit(1);`);
+    await expect(real.startEmulator("rules", c.tools, () => {}, { ...process.env, HOME: c.dir })).rejects.toThrow("It said: firestore: Fatal error occurred: Firestore Emulator has exited with code: 1");
   });
 });

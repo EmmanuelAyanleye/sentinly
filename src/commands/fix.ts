@@ -8,6 +8,7 @@ import type { LoadedConfig } from "../config/load.js";
 import { recolour } from "../lock/entries.js";
 import { lockPath, makeLock, readLock, writeLock } from "../lock/file.js";
 import { PROPOSED_FILE } from "./check.js";
+import { ME } from "../version.js";
 
 export class FixError extends Error {}
 
@@ -46,7 +47,7 @@ export function applyFixes(loaded: LoadedConfig, ids: { wrong?: string[]; right?
     if (!found) {
       const list = listed.map((a) => `  ${a.id}  ${sayDecision(a.about, a.decided, a.kind === "shared")}`);
       const hint = /^e[0-9a-f]{8,}$/.test(id) ? `${id} is a result, not one of Sentinly's guesses. ` : `There's no guess with the id ${id}. `;
-      throw new FixError(`${hint}Nothing was changed. ${list.length ? `The guesses are:\n${list.join("\n")}` : "Sentinly has made no guesses here yet: run sentinly first."}`);
+      throw new FixError(`${hint}Nothing was changed. ${list.length ? `The guesses are:\n${list.join("\n")}` : `Sentinly has made no guesses here yet: run ${ME} first.`}`);
     }
     const { name, shared } = found;
     const key = `${shared ? "shared " : ""}${name}`;

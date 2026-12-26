@@ -206,7 +206,7 @@ describe("loading a config that isn't ready", () => {
     } catch (e) {
       err = e as ConfigError;
     }
-    expect(err?.message).toBe("1 blank is left in sentinly.yml. Fill it in, then run sentinly doctor:");
+    expect(err?.message).toBe("1 blank is left in sentinly.yml. Fill it in, then run npx sentinly doctor:");
     expect(err?.problems).toEqual(['line 2: app: { url: "<FILL IN: the address>" }']);
   });
 

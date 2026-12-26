@@ -1,6 +1,6 @@
 # Sentinly GitHub Action
 
-Runs `sentinly check` on every pull request, comments what changed in who can see and do what, and fails the job when anything did. Your workflow starts the app and its test database; the Action only checks the address you give it.
+Runs `npx sentinly check` on every pull request, comments what changed in who can see and do what, and fails the job when anything did. Your workflow starts the app and its test database; the Action only checks the address you give it.
 
 See [the example workflow](../docs/example-workflow.yml).
 

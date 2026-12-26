@@ -576,7 +576,7 @@ describe("rules that can't be used as they are", () => {
     const dir = tempDir({ "web/firebase.json": '{ "firestore": { "rules": "../firestore.rules" } }', "web/index.html": "<p>", "firestore.rules": inRules(`match /users/{uid} { ${MINE} }`) });
     const err = (await runAuto({ cwd: join(dir, "web"), env: {}, yes: true }).catch((e: unknown) => e)) as Error;
     expect(err.message).toContain("firebase.json says your Firestore rules are in ../firestore.rules, outside this folder. Nothing was started or changed.");
-    expect(err.message).toContain(`Run sentinly in ${dir} instead`);
+    expect(err.message).toContain(`Run npx sentinly in ${dir} instead`);
     expect(existsSync(join(dir, "web", "sentinly.yml"))).toBe(false);
     // And there it works, the second time too.
     for (let i = 0; i < 2; i++) expect((await runAuto({ cwd: dir, env: {}, yes: true })).exit).toBe(0);

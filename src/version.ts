@@ -9,3 +9,9 @@ export function version(): string {
   const pkg = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")) as { version: string };
   return pkg.version;
 }
+
+/**
+ * How to run Sentinly, for every command it tells somebody to type. The single-file download is a
+ * program of its own, called sentinly. From npm it's only there through npx: plain sentinly isn't found.
+ */
+export const ME = typeof __SENTINLY_VERSION__ === "string" ? "sentinly" : "npx sentinly";

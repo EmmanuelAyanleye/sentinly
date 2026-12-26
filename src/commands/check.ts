@@ -19,6 +19,7 @@ import { runFirebase } from "../firebase/check.js";
 import { copyLimits, withCopy } from "../copy/run.js";
 import { ensureGitignore } from "../run/store.js";
 import { saveRun } from "../run/store.js";
+import { ME } from "../version.js";
 
 export class CheckError extends Error {}
 
@@ -84,7 +85,7 @@ export async function runAndBuild(loaded: LoadedConfig, options: RunOptionsBase 
 export async function runCheck(options: RunOptionsBase = {}): Promise<CheckOutcome> {
   const loaded = loadConfig(options.configPath, options.cwd, options.env);
   const lock = readLock(lockPath(loaded.dir));
-  if (!lock) throw new CheckError("There's no sentinly/sentinly.lock yet. Run sentinly map first, then review and commit it.");
+  if (!lock) throw new CheckError(`There's no sentinly/sentinly.lock yet. Run ${ME} map first, then review and commit it.`);
   const scope = options.scope ?? {};
   const { result, saved, entries } = await runAndBuild(loaded, { ...options, old: lock });
 
@@ -140,7 +141,7 @@ export function formatCheck(o: CheckOutcome): string {
   const limits = copyLimits(o.result);
   if (o.result.leftovers.length) limits.push(`Couldn't clean up: ${o.result.leftovers.join("; ")}`);
   if (limits.length) lines.push("", ...limits);
-  if (o.changes.length) lines.push("", "Approve what's right with: sentinly approve <ids> (or --all). Replay one with: sentinly replay <id>");
+  if (o.changes.length) lines.push("", `Approve what's right with: ${ME} approve <ids> (or --all). Replay one with: ${ME} replay <id>`);
   lines.push(`Report: ${o.report}`);
   return lines.join("\n");
 }

@@ -1,6 +1,7 @@
 // The questions `sentinly init` asks at a terminal, and what it prints after.
 import { createInterface } from "node:readline/promises";
 import { detect, InitError, ROLE_NAME, runInit, STAFF_LIKE, type Answers, type InitOutcome } from "./init.js";
+import { ME } from "../version.js";
 
 export { runInit, STAFF_LIKE, type Answers };
 
@@ -71,7 +72,7 @@ export function formatInit(o: InitOutcome): string {
   if (o.blanks.length) {
     lines.push("", `Fill in these ${o.blanks.length} blanks:`, ...o.blanks.map((b) => `  ${b}`));
   }
-  lines.push("", "Then check the guesses and run: sentinly doctor");
+  lines.push("", `Then check the guesses and run: ${ME} doctor`);
   return lines.join("\n");
 }
 

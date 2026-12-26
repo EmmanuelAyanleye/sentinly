@@ -1,5 +1,6 @@
 // The sentinly.yml a framework helper writes: everything filled in, nothing to fill by hand.
 // Every value is either a plain path-like word or JSON, which YAML reads as it is.
+import { ME } from "../version.js";
 
 export interface HelperResource {
   name: string;
@@ -69,7 +70,7 @@ const list = (items: string[]) => `[${items.map((i) => (WORD.test(i) ? i : JSON.
 
 export function helperConfigText(s: HelperSetup): string {
   const L: string[] = [];
-  L.push(`# Written by the Sentinly ${{ fastapi: "FastAPI", django: "Django", supabase: "Supabase" }[s.framework]} helper. Check the guesses, then run: sentinly doctor`);
+  L.push(`# Written by the Sentinly ${{ fastapi: "FastAPI", django: "Django", supabase: "Supabase" }[s.framework]} helper. Check the guesses, then run: ${ME} doctor`);
   for (const n of s.notes) L.push(`# ${n.replace(/[\r\n]+/g, " ")}`);
   L.push("version: 1", "app:", `  url: ${JSON.stringify(s.url)}`);
   if (s.ready) L.push(`  ready: ${q(s.ready)}`);
