@@ -22,6 +22,7 @@ import { prepareSupabase, supabaseActions } from "../helpers/supabase-run.js";
 export { ANONYMOUS, type RecordRef, type StopFlag };
 import { signupPassword } from "./keys.js";
 import type { Try } from "./results.js";
+import { ME } from "../version.js";
 
 export class RunError extends Error {}
 
@@ -195,7 +196,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
   const known = [...found.actions.map((a) => a.key), ...found.skipped.map((a) => a.key), ...(supabase ? supabaseActions(supabase) : [])];
   const unknownActions = (scope.actions ?? []).filter((a) => !known.some((k) => actionInScope({ actions: [a] }, k)));
   if (unknownActions.length) {
-    throw new ScopeError(`No action found matching ${unknownActions.map((a) => `"${a}"`).join(", ")}. sentinly doctor lists the actions it finds`);
+    throw new ScopeError(`No action found matching ${unknownActions.map((a) => `"${a}"`).join(", ")}. ${ME} doctor lists the actions it finds`);
   }
   const map = { ...found, actions: found.actions.filter((a) => actionInScope(scope, a.key)) };
   log(`${map.actions.length} actions to try, ${map.skipped.length} skipped`);
@@ -242,7 +243,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
     sessions = signedIn.sessions;
     if (signedIn.failures.length) {
       throw new RunError(
-        `These accounts couldn't sign in: ${signedIn.failures.map((f) => `${f.account.label}: ${f.reason}`).join("; ")}. Run sentinly doctor`,
+        `These accounts couldn't sign in: ${signedIn.failures.map((f) => `${f.account.label}: ${f.reason}`).join("; ")}. Run ${ME} doctor`,
       );
     }
     log(`${sessions.length} accounts signed in`);
@@ -270,7 +271,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
     const lastOfAll: typeof ordered = [];
     for (const action of ordered) {
       if (action.needsBody) {
-        pass.skipped.push({ action: action.key, reason: "no body for this edit (see sentinly doctor)" });
+        pass.skipped.push({ action: action.key, reason: `no body for this edit (see ${ME} doctor)` });
         continue;
       }
       // Without reset, a write that isn't aimed at a record Sentinly made can't be undone.

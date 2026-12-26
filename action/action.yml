@@ -80,7 +80,7 @@ runs:
         SENTINLY_EXIT: ${{ steps.check.outputs.exit-code }}
       run: |
         if [ "$SENTINLY_EXIT" = "1" ]; then
-          echo "::error title=Sentinly::Who can do what changed. See the pull request comment, then approve what's expected with sentinly approve and commit sentinly.lock."
+          echo "::error title=Sentinly::Who can do what changed. See the pull request comment, then approve what's expected with npx sentinly approve and commit sentinly.lock."
         else
           echo "::error title=Sentinly::Sentinly couldn't run (exit $SENTINLY_EXIT). See the check step's output."
         fi

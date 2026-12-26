@@ -15,6 +15,7 @@ import { HelperError } from "../helpers/python.js";
 
 /** Every blank in the written file starts with this, so doctor can find what's left. */
 import { BLANK, findBlanks } from "../config/blanks.js";
+import { ME } from "../version.js";
 
 export { BLANK, findBlanks };
 
@@ -302,7 +303,7 @@ export function writeConfigText(d: Detected, a: Answers): string {
   const allRoles = [...roles, ...plans.filter((p) => !roles.includes(p)), ...keys.filter((k) => !roles.includes(k))];
   const resources = guessResources(d.routes);
   const L: string[] = [];
-  L.push("# Written by sentinly init. Check the guesses, fill every <FILL IN …>, then run: sentinly doctor");
+  L.push(`# Written by sentinly init. Check the guesses, fill every <FILL IN …>, then run: ${ME} doctor`);
   L.push("version: 1", "app:", `  url: ${JSON.stringify(a.url ?? d.url)}        # must be localhost, 127.0.0.1 or ::1${d.prefix ? `; the routes below are served under ${d.prefix}` : ""}`);
   L.push(d.ready ? `  ready: ${q(d.ready)}` : "  # ready: /health                # a route that answers 2xx once the app is up");
   L.push(`framework: ${d.framework === "unknown" ? "none" : ["fastapi", "supabase", "django"].includes(d.framework) ? d.framework : "none"}`);
@@ -504,11 +505,11 @@ export function nothingToSetUp(dir: string): string | undefined {
       return undefined;
     }
   })();
-  return rules && !detect(dir).routes.length ? `This is a Firebase project with its rules in ${rules}, and Sentinly works everything out from those. There's nothing to set up. Just run: sentinly` : undefined;
+  return rules && !detect(dir).routes.length ? `This is a Firebase project with its rules in ${rules}, and Sentinly works everything out from those. There's nothing to set up. Just run: ${ME}` : undefined;
 }
 
 /** What init says when the config is already there. */
-export const alreadyThere = (file: string): string => `${file} already exists. To write over it, run the same command with --force at the end, like: sentinly init --force`;
+export const alreadyThere = (file: string): string => `${file} already exists. To write over it, run the same command with --force at the end, like: ${ME} init --force`;
 
 /** Typed answers go into the YAML: refuse what isn't a plain role name or a plain URL. */
 export function checkAnswers(a: Answers): void {

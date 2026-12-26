@@ -4,6 +4,7 @@ import { dirname, resolve } from "node:path";
 import { parse } from "yaml";
 import { startFolder } from "../copy/folder.js";
 import { configSchema, type Config } from "./schema.js";
+import { ME } from "../version.js";
 
 export const DEFAULT_CONFIG = "sentinly.yml";
 
@@ -99,12 +100,12 @@ export function loadConfig(path = DEFAULT_CONFIG, cwd = process.cwd(), env = pro
   try {
     text = readFileSync(abs, "utf8");
   } catch {
-    throw new ConfigError(`No config file at ${abs}`, ["Run `sentinly init` to create one, or pass --config <path>"]);
+    throw new ConfigError(`No config file at ${abs}`, [`Run \`${ME} init\` to create one, or pass --config <path>`]);
   }
   // Blanks first: a blank's own ${...} would otherwise be reported as a missing variable.
   const blanks = findBlanks(text);
   if (blanks.length) {
-    throw new ConfigError(`${blanks.length} blank${blanks.length === 1 ? " is" : "s are"} left in ${path}. Fill ${blanks.length === 1 ? "it" : "them"} in, then run sentinly doctor:`, blanks);
+    throw new ConfigError(`${blanks.length} blank${blanks.length === 1 ? " is" : "s are"} left in ${path}. Fill ${blanks.length === 1 ? "it" : "them"} in, then run ${ME} doctor:`, blanks);
   }
   const config = parseConfig(text, env);
   // --url (or SENTINLY_URL): the address to use this time, like the one a CI workflow starts the app on.

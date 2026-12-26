@@ -2,8 +2,8 @@
 # sentinly.lock, comment the changes, and fail when who-can-do-what changed.
 #
 # Your workflow starts your app and its test database; the Action only runs
-# `sentinly check` against the address you give it. Commit sentinly.yml and
-# sentinly/sentinly.lock first (sentinly init, then sentinly map).
+# `npx sentinly check` against the address you give it. Commit sentinly.yml and
+# sentinly/sentinly.lock first (npx sentinly, or npx sentinly init and then npx sentinly map).
 name: sentinly
 on: pull_request
 

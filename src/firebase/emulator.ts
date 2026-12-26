@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { freePorts, PASSED_ON, stopWithUs } from "../copy/copy.js";
 import { DocPath, isData, LatLng, Time, type Data, type Me, type V } from "./solve.js";
+import { ME } from "../version.js";
 
 /** Something the developer has to install or put right. The message is the whole story. */
 export class EmulatorError extends Error {}
@@ -150,7 +151,7 @@ export async function findTools(dir: string, env: NodeJS.ProcessEnv = process.en
   }
   if (!firebase) missing.push("The Firebase CLI. Install it with: npm install -g firebase-tools");
   if (missing.length) {
-    throw new EmulatorError(`To test your Firestore rules, Sentinly runs them in Firebase's local emulator, and that needs ${missing.length === 1 ? "something" : "two things"} you don't have yet:\n${missing.map((m) => `  - ${m}`).join("\n")}\nThen run sentinly again. ${NOTHING}`);
+    throw new EmulatorError(`To test your Firestore rules, Sentinly runs them in Firebase's local emulator, and that needs ${missing.length === 1 ? "something" : "two things"} you don't have yet:\n${missing.map((m) => `  - ${m}`).join("\n")}\nThen run ${ME} again. ${NOTHING}`);
   }
   return { firebase: firebase!, version, ...(javaFolder ? { javaFolder } : {}) };
 }
@@ -407,7 +408,7 @@ async function startOnce(rules: string, tools: Tools, log: (line: string) => voi
     others = who === "other" ? others + 1 : 0;
     if (others >= 3) {
       await stop();
-      throw new EmulatorError("Firebase's emulator didn't start: another program answers on its port (port taken). Run sentinly again.");
+      throw new EmulatorError(`Firebase's emulator didn't start: another program answers on its port (port taken). Run ${ME} again.`);
     }
     const fetching = /downloading/i.test(said);
     if (fetching && !told) log("Firebase is downloading its Firestore emulator. That's once, and takes a minute or so");

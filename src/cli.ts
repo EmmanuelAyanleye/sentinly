@@ -16,18 +16,19 @@ import type { Scope } from "./lock/scope.js";
 import { openInBrowser, shouldOpen } from "./report/write.js";
 import { ConfigError } from "./config/load.js";
 import { redact } from "./secrets.js";
-import { version } from "./version.js";
+import { ME, version } from "./version.js";
 
 export const EXIT = { ok: 0, changes: 1, error: 2 } as const;
 
 const program = new Command()
-  .name("sentinly")
+  .name(ME)
   .description("Signs in to your app as every kind of user and maps who can do what.")
-  .version(version(), "-v, --version");
+  .version(version(), "-v, --version")
+  .showHelpAfterError(`To see every command and option: ${ME} --help`);
 
 program
   .command("run", { isDefault: true })
-  .description("The one command: map this app on a throwaway copy of it (or its Firestore rules in Firebase's local emulator), or, from the second time, show what changed. Same as plain: sentinly")
+  .description(`The one command: map this app on a throwaway copy of it (or its Firestore rules in Firebase's local emulator), or, from the second time, show what changed. Same as plain: ${ME}`)
   .option("--yes", "don't ask anything: what Sentinly isn't sure is public counts as not public. If your sentinly.yml has no start, this also says your running app uses a test database")
   .option("--fix <ids...>", "say these guesses of Sentinly's are wrong, save that in sentinly.yml, and run again. The report has their ids")
   .option("--right <ids...>", "say these guesses are right, so they're no longer guesses")
@@ -220,6 +221,7 @@ program
   .command("replay")
   .description("Send the request behind one entry again and show the answer, with a curl command")
   .argument("<id>", "entry id, from check, the report or the lock file")
+  .showHelpAfterError(`Give it the id of one result, from the report or from check: ${ME} replay <id>`)
   .option("--config <path>", "config file", "sentinly.yml")
   .option("--url <address>", "the app's address this time, instead of app.url (must still be local)")
   .option("--json", "print JSON")

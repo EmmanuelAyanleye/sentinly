@@ -6,6 +6,7 @@ import { basename, join } from "node:path";
 import { ensureGitignore, STATE_DIR } from "../config/confirm.js";
 import type { Config } from "../config/schema.js";
 import type { LockEntry } from "./entries.js";
+import { ME } from "../version.js";
 
 export const LOCK_FILE = "sentinly.lock";
 export const NEW_LOCK_FILE = "sentinly.lock.new";
@@ -71,14 +72,14 @@ export function readLock(path: string): Lock | undefined {
   const text = readFileSync(path, "utf8");
   // sentinly.lock is committed, so two branches that both re-mapped leave a merge conflict in it.
   if (/^(<{7}|={7}|>{7})( |$)/m.test(text)) {
-    throw new LockError(`${basename(path)} has a merge conflict: fix it, or run sentinly map --force to write a new one.`);
+    throw new LockError(`${basename(path)} has a merge conflict: fix it, or run ${ME} map --force to write a new one.`);
   }
   try {
     const lock = JSON.parse(text) as Lock;
     if (lock.version !== 1 || !Array.isArray(lock.entries)) throw new Error("not a version 1 lock file");
     return lock;
   } catch (err) {
-    throw new LockError(`${basename(path)} can't be read (${(err as Error).message}): fix it, or run sentinly map --force to write a new one.`);
+    throw new LockError(`${basename(path)} can't be read (${(err as Error).message}): fix it, or run ${ME} map --force to write a new one.`);
   }
 }
 

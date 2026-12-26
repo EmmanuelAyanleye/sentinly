@@ -68,29 +68,31 @@ Rules can ask for things Sentinly can't work out. When your rules let somebody d
 For Postgres, MySQL and MongoDB apps, and for Python and Supabase projects, set it up in steps. Start your app locally against a test database, then:
 
 ```bash
-sentinly init      # look at the project, ask a few questions, write sentinly.yml
-sentinly doctor    # check the config: the app answers, every test account signs in
-sentinly map       # try everything, write sentinly/sentinly.lock and open the report
+npx sentinly init      # look at the project, ask a few questions, write sentinly.yml
+npx sentinly doctor    # check the config: the app answers, every test account signs in
+npx sentinly map       # try everything, write sentinly/sentinly.lock and open the report
 ```
 
 A website without a server or Firestore rules of its own has nothing for Sentinly to test.
 
-## After the first map
+## After the first run
 
-Read the report, then commit `sentinly.yml` and `sentinly/sentinly.lock`. From then on:
+Read the report, then commit `sentinly.yml` and `sentinly/sentinly.lock`. The lock file is who can do what today. From then on, run `npx sentinly` again whenever you like to see what changed. These do one part each:
 
-```bash
-sentinly check     # run again; exit 1 and show only what changed since the lock
-sentinly replay <id>      # send one finding's request again, with the answer
-sentinly approve <id>     # accept a change as expected (or --all), into the lock
-sentinly review    # mark entries Expected or Wrong in the report, on localhost
-```
+| Command | What it's for |
+|---|---|
+| `npx sentinly check` | After you change your code: try everything again and show only what's different from the lock file. Exits with 1 when something is, so it can stop a pull request |
+| `npx sentinly replay <id>` | See one result for yourself: sends that one request again and shows the answer |
+| `npx sentinly approve <id>` | A change is what you wanted: save it in the lock file, so it isn't reported again. `--all` takes every change |
+| `npx sentinly review` | Go through the results in your browser and mark each one Expected or Wrong |
+
+An `<id>` is the short code beside each result, in the report and in what `check` prints. `npx sentinly --help` lists every command and option.
 
 Every command takes `--config <path>`, `--json` (for CI or an AI coding tool) and `--url <address>` (an app that's already running, this time). `map` and `check` take `--role` and `--action` to run part of the app.
 
 ## Install
 
-`npx sentinly` needs no install. To keep a version in your project: `npm install --save-dev sentinly`.
+`npx sentinly` needs no install. To keep one version in your project: `npm install --save-dev sentinly`. Either way, start every command with `npx`: `sentinly` by itself gives "command not found".
 
 Without Node, download one file for your system from the [latest release](https://github.com/EmmanuelAyanleye/sentinly/releases/latest). Nothing else is needed:
 
@@ -100,6 +102,8 @@ curl -fsSLo sentinly https://github.com/EmmanuelAyanleye/sentinly/releases/lates
 chmod +x sentinly && sudo mv sentinly /usr/local/bin/
 sentinly --version
 ```
+
+Installed this way, leave out the `npx`: `sentinly`, `sentinly check` and so on.
 
 On macOS, if the file is blocked the first time, run `xattr -d com.apple.quarantine sentinly`. `SHA256SUMS` in the release has each file's checksum. There's no download for Intel Macs yet: use `npx sentinly` there.
 
@@ -117,7 +121,7 @@ Helpers only ever work with a database on your own machine. They refuse any sett
 
 ## In CI
 
-The [GitHub Action](action/README.md) runs `sentinly check` on each pull request, comments what changed, and fails the job when anything did. If `npx sentinly` set your project up, the workflow only installs your packages: Sentinly starts its own copy there too. Otherwise the workflow starts the app and its test database. The [example workflow](docs/example-workflow.yml) shows both.
+The [GitHub Action](action/README.md) runs `npx sentinly check` on each pull request, comments what changed, and fails the job when anything did. If `npx sentinly` set your project up, the workflow only installs your packages: Sentinly starts its own copy there too. Otherwise the workflow starts the app and its test database. The [example workflow](docs/example-workflow.yml) shows both.
 
 ## What it checks
 

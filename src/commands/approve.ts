@@ -8,6 +8,7 @@ import { sortEntries, type LockEntry } from "../lock/entries.js";
 import { diffLocks, lockPath, makeLock, NEW_LOCK_FILE, readLock, writeLock } from "../lock/file.js";
 import { sentence } from "../report/hints.js";
 import { PROPOSED_FILE } from "./check.js";
+import { ME } from "../version.js";
 
 export class ApproveError extends Error {}
 
@@ -33,8 +34,8 @@ export function runApprove(options: { ids?: string[]; all?: boolean; configPath?
   const proposed = newest ? readLock(newest.path) : undefined;
   const from = newest ? `${newest.by}, ${new Date(newest.at).toISOString().slice(0, 16).replace("T", " ")} UTC` : undefined;
   const current = readLock(lockPath(loaded.dir)) ?? makeLock(loaded.config, []);
-  if (!proposed && !options.ids?.length) throw new ApproveError("Nothing to approve: run sentinly check (or map) first.");
-  if (!options.all && !options.ids?.length) throw new ApproveError("Name the entries to approve, like sentinly approve e1a2b3c, or use --all.");
+  if (!proposed && !options.ids?.length) throw new ApproveError(`Nothing to approve: run ${ME} check (or map) first.`);
+  if (!options.all && !options.ids?.length) throw new ApproveError(`Name the entries to approve, like ${ME} approve e1a2b3c, or use --all.`);
 
   const diff = diffLocks(current, proposed ?? current);
   const differing = new Map<string, { kind: "added" | "changed" | "removed"; entry: LockEntry }>([

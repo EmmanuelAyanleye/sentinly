@@ -12,6 +12,7 @@ import { modelOf, type Model } from "./model.js";
 import { findFirebase, NoRulesError } from "./project.js";
 import { readRules, RulesError, type Rules } from "./rules.js";
 import { actionsOf, RulesRun } from "./run.js";
+import { ME } from "../version.js";
 
 /** Read a project's rules, with everything worked out from them. The errors say which line. */
 export function readProject(dir: string, rulesPath: string): { rules: Rules; model: Model } {
@@ -44,7 +45,7 @@ export function leftOut(dir: string, rulesPath: string, model: Model, roles: str
   const more = [...others, ...(project && project.rules !== rulesPath ? [project.rules] : [])].filter((r) => r !== rulesPath);
   if (more.length) out.push(`${more.join(" and ")}: Sentinly tests one set of rules at a time, and this time it was ${basename(rulesPath)}`);
   const api = findApi(dir);
-  if (api) out.push(`Your API${api.folder === "." ? "" : ` in ${api.folder}/`}, which goes by its own checks and not by these rules. ${api.folder === "." ? "To test that instead, remove sentinly.yml and run: sentinly --folder ." : `To test that too, run sentinly inside ${api.folder}/`}`);
+  if (api) out.push(`Your API${api.folder === "." ? "" : ` in ${api.folder}/`}, which goes by its own checks and not by these rules. ${api.folder === "." ? `To test that instead, remove sentinly.yml and run: ${ME} --folder .` : `To test that too, run ${ME} inside ${api.folder}/`}`);
   if (model.innerRoles.length) out.push(`Roles inside one record or team, in ${model.innerRoles.slice(0, 3).join(", ")}${model.innerRoles.length > 3 ? " and others" : ""}: whether somebody with a small role there, like a viewer, can give themselves a bigger one. Check who may write where those roles are kept`);
   const names = [...model.kinds.map((k) => k.name), ...model.moreKinds];
   const missing = names.filter((n) => !roles.includes(n));

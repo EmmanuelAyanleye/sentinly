@@ -1,6 +1,7 @@
 // Where a project keeps its Firestore rules, and what else of Firebase it uses.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
+import { ME } from "../version.js";
 
 export interface FirebaseProject {
   /** The rules file, from the project's folder. */
@@ -79,8 +80,8 @@ export function findFirebase(dir: string, folder = "."): FirebaseProject | undef
   const first = found.find((f) => !f.missing && !outside(f));
   if (!first) {
     const away = found.find((f) => !f.missing);
-    if (away) throw new NoRulesError(`${said(away.at)} says your Firestore rules are in ${said(away.rules)}, outside this folder. Nothing was started or changed. Run sentinly in ${commonFolder(resolve(dir), resolve(away.rules))} instead, the folder that has both.`);
-    if (found[0]) throw new NoRulesError(`${said(found[0].at)} says your Firestore rules are in ${said(found[0].rules)}, and there's no such file. Nothing was started or changed. If the rules are only in the Firebase console, copy them into that file, then run sentinly again.`);
+    if (away) throw new NoRulesError(`${said(away.at)} says your Firestore rules are in ${said(away.rules)}, outside this folder. Nothing was started or changed. Run ${ME} in ${commonFolder(resolve(dir), resolve(away.rules))} instead, the folder that has both.`);
+    if (found[0]) throw new NoRulesError(`${said(found[0].at)} says your Firestore rules are in ${said(found[0].rules)}, and there's no such file. Nothing was started or changed. If the rules are only in the Firebase console, copy them into that file, then run ${ME} again.`);
     return undefined;
   }
   const others = [...new Set(found.filter((f) => f.rules !== first.rules && !f.missing && !outside(f)).map((f) => said(f.rules)))];

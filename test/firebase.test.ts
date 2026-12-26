@@ -380,7 +380,7 @@ describe("finding the project", () => {
 
   it("has nothing for init to set up, and lets doctor check the rules", async () => {
     const dir = project(RULES);
-    expect(() => runInit(dir, {})).toThrow(/Just run: sentinly/);
+    expect(() => runInit(dir, {})).toThrow(/Just run: npx sentinly$/);
     await auto(dir);
     const { checks } = await runDoctor({ cwd: dir, env: {} });
     expect(checks.map((c) => [c.name, c.ok])).toEqual([

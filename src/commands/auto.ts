@@ -32,6 +32,7 @@ import { applyFixes, FixError } from "./fix.js";
 import { detectFramework, MAYBE_STAFF, STAFF_LIKE } from "./init.js";
 import { runMap, type MapOutcome } from "./map.js";
 import type { RunResult } from "../run/engine.js";
+import { ME } from "../version.js";
 
 /** Something the developer has to know or do. The message is the whole story, in plain words. */
 export class AutoError extends Error {}
@@ -83,12 +84,12 @@ export async function askInTerminal(question: string): Promise<string> {
   }
 }
 
-const GUIDED = "For now, set it up with: sentinly init";
+const GUIDED = `For now, set it up with: ${ME} init`;
 
 /** --folder, from the project's folder. Only one that's in the copy will do. */
 function folderOf(dir: string, given: string): string {
   const folder = startFolder(dir, given);
-  if (folder === undefined) throw new AutoError(`${given} is outside this project, so it isn't in the copy Sentinly makes. Nothing was started or changed. Run sentinly in the project's own folder, or give a folder inside it, like: sentinly --folder server`);
+  if (folder === undefined) throw new AutoError(`${given} is outside this project, so it isn't in the copy Sentinly makes. Nothing was started or changed. Run ${ME} in the project's own folder, or give a folder inside it, like: ${ME} --folder server`);
   if (!statSync(join(dir, folder), { throwIfNoEntry: false })?.isDirectory()) throw new AutoError(`There's no folder ${given} here. Nothing was started or changed.`);
   return folder;
 }
@@ -103,13 +104,13 @@ function projectOf(dir: string, given?: string): ApiProject {
   const framework = detectFramework(dir);
   if (["fastapi", "django", "supabase"].includes(framework)) {
     const name = { fastapi: "FastAPI", django: "Django", supabase: "Supabase" }[framework as "fastapi"];
-    throw new AutoError(`This is a ${name} project, and the one-command way only knows Node.js servers so far. Sentinly has a ${name} helper that fills everything in: run sentinly init, then sentinly map.`);
+    throw new AutoError(`This is a ${name} project, and the one-command way only knows Node.js servers so far. Sentinly has a ${name} helper that fills everything in: run ${ME} init, then ${ME} map.`);
   }
   // sentinly init has nothing to work with in these either.
   const none = framework === "unknown" ? withoutServer(dir) : undefined;
-  const elsewhere = "If its API is in another folder or project, run sentinly there.";
-  if (none === "firebase") throw new AutoError(`This is a Firebase project without Firestore rules in it. Of Firebase, Sentinly tests Firestore's security rules so far, not Realtime Database or Storage, so there's nothing here for it to run. If your Firestore rules are only in the Firebase console, copy them into firestore.rules and run sentinly again. ${elsewhere}`);
-  if (none === "functions") throw new AutoError(`This is a Firebase project whose server code is Cloud Functions, without Firestore rules in it. Of Firebase, Sentinly tests Firestore's security rules so far, so there's nothing here for it to run. If your Firestore rules are only in the Firebase console, copy them into firestore.rules and run sentinly again. ${elsewhere}`);
+  const elsewhere = `If its API is in another folder or project, run ${ME} there.`;
+  if (none === "firebase") throw new AutoError(`This is a Firebase project without Firestore rules in it. Of Firebase, Sentinly tests Firestore's security rules so far, not Realtime Database or Storage, so there's nothing here for it to run. If your Firestore rules are only in the Firebase console, copy them into firestore.rules and run ${ME} again. ${elsewhere}`);
+  if (none === "functions") throw new AutoError(`This is a Firebase project whose server code is Cloud Functions, without Firestore rules in it. Of Firebase, Sentinly tests Firestore's security rules so far, so there's nothing here for it to run. If your Firestore rules are only in the Firebase console, copy them into firestore.rules and run ${ME} again. ${elsewhere}`);
   if (none === "pages") throw new AutoError(`These are web pages without a server of their own. Sentinly tests what each kind of user may do in an API, so there's nothing here for it to run. ${elsewhere}`);
   throw new AutoError(`Sentinly couldn't find an API here: a Node.js server with routes like app.get("/things"). Run it in the project's folder. ${GUIDED}`);
 }
@@ -117,7 +118,7 @@ function projectOf(dir: string, given?: string): ApiProject {
 /** The commands Sentinly may try: the ones it can run with its protection on. Decided before anything is started. */
 function startsOf(dir: string, project: ApiProject, options: AutoOptions): string[] {
   const all = options.start ? [options.start] : project.commands;
-  if (!all.length) throw new AutoError('Sentinly couldn\'t tell how your app starts. Say how, like: sentinly --start "node server.js"');
+  if (!all.length) throw new AutoError(`Sentinly couldn't tell how your app starts. Say how, like: ${ME} --start "node server.js"`);
   let why: string | undefined;
   const commands = all.filter((command) => {
     try {
@@ -129,7 +130,7 @@ function startsOf(dir: string, project: ApiProject, options: AutoOptions): strin
       return false;
     }
   });
-  if (!commands.length) throw new AutoError(`${why}.\nNothing was started or changed. If your app can start with plain Node.js, say how: sentinly --start "node server.js". ${GUIDED}`);
+  if (!commands.length) throw new AutoError(`${why}.\nNothing was started or changed. If your app can start with plain Node.js, say how: ${ME} --start "node server.js". ${GUIDED}`);
   return commands;
 }
 
@@ -171,7 +172,7 @@ async function workOutApp(dir: string, project: ApiProject, options: AutoOptions
   }
   const [first, ...rest] = [...new Set(problems)];
   const exploring = rest.at(-1) ?? first!;
-  throw new AutoError(`Sentinly couldn't work your app out by itself: ${exploring}\n${unwatched.size ? copyLimits({ unwatched: [...unwatched] })[0] : "Nothing of yours was changed."} ${options.start ? "" : 'If it starts another way, say how: sentinly --start "<command>". '}${GUIDED}`);
+  throw new AutoError(`Sentinly couldn't work your app out by itself: ${exploring}\n${unwatched.size ? copyLimits({ unwatched: [...unwatched] })[0] : "Nothing of yours was changed."} ${options.start ? "" : `If it starts another way, say how: ${ME} --start "<command>". `}${GUIDED}`);
 }
 
 /** Which kinds of user may see other people's things, from their names. A name that could be either counts as not. */
@@ -263,8 +264,8 @@ function sayRoute(route: string, firestore: boolean): string {
 }
 
 const HEADER = `# Written by Sentinly, which worked all of this out on a throwaway copy of your app.
-# Nothing needs filling in. Run sentinly again to see what changed since the last time.
-# assumptions says why it decided what it did. To correct one: sentinly --fix <id>, from the report.
+# Nothing needs filling in. Run ${ME} again to see what changed since the last time.
+# assumptions says why it decided what it did. To correct one: ${ME} --fix <id>, from the report.
 `;
 
 /** Blanks nobody filled in, from an earlier init: kept, not thrown away. */
@@ -292,8 +293,8 @@ function firebaseOf(dir: string, options: AutoOptions): FirebaseProject | undefi
 }
 
 const RULES_HEADER = `# Written by Sentinly, which worked all of this out from your Firestore rules and your code.
-# Nothing needs filling in. Run sentinly again to see what changed since the last time.
-# assumptions says why it decided what it did. To correct one: sentinly --fix <id>, from the report.
+# Nothing needs filling in. Run ${ME} again to see what changed since the last time.
+# assumptions says why it decided what it did. To correct one: ${ME} --fix <id>, from the report.
 `;
 
 /** The first run on Firestore rules. */
@@ -359,7 +360,7 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
     return { kind: "map", map, ...where, assumptions: map.assumptions, report: map.report, exit: 0 };
   }
 
-  if (corrections) throw new FixError("There's nothing to correct yet: Sentinly hasn't mapped this app. Run sentinly first.");
+  if (corrections) throw new FixError(`There's nothing to correct yet: Sentinly hasn't mapped this app. Run ${ME} first.`);
   const rules = firebaseOf(dir, options);
   if (rules) return startFirebase(dir, rules, options, log, detail);
   const project = projectOf(dir, options.folder);
@@ -389,8 +390,8 @@ export function sayAssumptions(all: Assumption[]): string[] {
   const [actions, roles] = [guesses.filter((a) => a.kind !== "role").length, guesses.filter((a) => a.kind === "role").length];
   const about = [actions ? `${many(actions, "guess")} about what's public` : "", roles ? `${many(roles, "guess")} about who's staff` : ""].filter(Boolean).join(" and ");
   const lines = [`Sentinly made ${about}. ${unsure.length ? `${unsure.length} ${unsure.length === 1 ? "is" : "are"} unsure. ` : ""}Check them in the report.`];
-  for (const a of unsure.slice(0, 3)) lines.push(`  ? ${a.kind !== "role" ? `${a.about} counts as not ${a.kind === "shared" ? "for everyone signed in" : "public"}. If it's meant to be` : `${a.about} counts as not staff. If it is`}: npx sentinly --fix ${a.id}`);
-  if (unsure.length < guesses.length) lines.push("If one is wrong: npx sentinly --fix <id>, with its id from the report.");
+  for (const a of unsure.slice(0, 3)) lines.push(`  ? ${a.kind !== "role" ? `${a.about} counts as not ${a.kind === "shared" ? "for everyone signed in" : "public"}. If it's meant to be` : `${a.about} counts as not staff. If it is`}: ${ME} --fix ${a.id}`);
+  if (unsure.length < guesses.length) lines.push(`If one is wrong: ${ME} --fix <id>, with its id from the report.`);
   return lines;
 }
 
@@ -433,12 +434,12 @@ export function formatAuto(o: AutoOutcome): string {
   if (result.skipped.length) lines.push(`${many(result.skipped.length, "action")} not tried. The report says why.`);
   if (guesses.length) lines.push("", ...guesses);
   lines.push("", `Report: ${o.report}`);
-  if (o.firebase) lines.push("It all ran in Firebase's emulator on this computer, which is stopped now. Your real Firebase project and its data weren't touched. Run sentinly again any time to see what changed.");
-  else if (o.copy) lines.push(`The copy is deleted, and ${result.unwatched?.length ? "nothing Sentinly could watch touched your app and data" : "your app and data weren't touched"}. Run sentinly again any time to see what changed.`);
+  if (o.firebase) lines.push(`It all ran in Firebase's emulator on this computer, which is stopped now. Your real Firebase project and its data weren't touched. Run ${ME} again any time to see what changed.`);
+  else if (o.copy) lines.push(`The copy is deleted, and ${result.unwatched?.length ? "nothing Sentinly could watch touched your app and data" : "your app and data weren't touched"}. Run ${ME} again any time to see what changed.`);
   else {
     lines.push(own);
     if (result.leftovers.length) lines.push(`Couldn't clean up: ${result.leftovers.join("; ")}`);
-    lines.push("Run sentinly again any time to see what changed.");
+    lines.push(`Run ${ME} again any time to see what changed.`);
   }
   return lines.join("\n");
 }

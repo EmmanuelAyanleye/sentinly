@@ -17,6 +17,7 @@ import type { Copy } from "./copy.js";
 import { canReadDatabases, NEEDS_NODE, rolesNamedIn, userTableOf } from "./database.js";
 import type { ApiProject } from "./project.js";
 import { markerField, workOut } from "./values.js";
+import { ME } from "../version.js";
 
 /** Sentinly couldn't work the app out. The message says what was missing, in plain words. */
 export class ExploreError extends Error {}
@@ -148,7 +149,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   });
   // Said by SQLite, by Prisma and by most query builders, in the answer or only in the app's own output.
   if (!signedUp.ok && signedUp.status >= 500 && /no such table|table\b.{0,80}\bdoes(n't| not) exist|\bP2021\b/i.test(`${signedUp.text}\n${copy.output()}`)) {
-    throw new ExploreError(`your app's database has no tables in the copy, so nobody can sign up. The copy starts with an empty database, and ${project.prepare ? `${project.prepare} didn't make them all` : "Sentinly didn't find what makes them"}. Put the command that does in ${project.folder === "." ? "" : `${project.folder}/`}package.json, as a script called db:migrate, and run sentinly again`);
+    throw new ExploreError(`your app's database has no tables in the copy, so nobody can sign up. The copy starts with an empty database, and ${project.prepare ? `${project.prepare} didn't make them all` : "Sentinly didn't find what makes them"}. Put the command that does in ${project.folder === "." ? "" : `${project.folder}/`}package.json, as a script called db:migrate, and run ${ME} again`);
   }
   if (!signedUp.ok) throw new ExploreError(`signing a test user up with ${signupRoute} answered ${signedUp.status} ${snippet(signedUp.text)}`.trim());
   const signupBody = { ...signedUp.body };

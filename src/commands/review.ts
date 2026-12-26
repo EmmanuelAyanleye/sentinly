@@ -13,6 +13,7 @@ import { lockPath, readLock, writeLock } from "../lock/file.js";
 import type { Verdict } from "../lock/entries.js";
 import { renderReport } from "../report/page.js";
 import type { RunResult } from "../run/engine.js";
+import { ME } from "../version.js";
 
 export class ReviewError extends Error {}
 
@@ -35,7 +36,7 @@ const VERDICTS: Verdict[] = ["unreviewed", "expected", "wrong"];
 export async function startReview(options: { configPath?: string; cwd?: string; env?: NodeJS.ProcessEnv; port?: number } = {}): Promise<ReviewServer> {
   const loaded = loadConfig(options.configPath, options.cwd, options.env);
   const path = lockPath(loaded.dir);
-  if (!readLock(path)) throw new ReviewError("There's no sentinly/sentinly.lock to review yet. Run sentinly map first.");
+  if (!readLock(path)) throw new ReviewError(`There's no sentinly/sentinly.lock to review yet. Run ${ME} map first.`);
   // A fresh secret per session: the page carries it, and every save must send it back
   // in a header, which other websites can't add to a request to this machine.
   const token = randomBytes(16).toString("hex");

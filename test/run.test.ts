@@ -283,7 +283,7 @@ describe("sentinly map", () => {
     mkdirSync(join(dir, "sentinly"));
     writeFileSync(join(dir, "sentinly", "sentinly.lock"), '<<<<<<< HEAD\n{"version": 1, "entries": []}\n=======\n{"version": 1, "entries": []}\n>>>>>>> other\n');
     await expect(runMap({ cwd: dir, env: {}, confirm: { yes: true } })).rejects.toThrow(
-      "sentinly.lock has a merge conflict: fix it, or run sentinly map --force to write a new one.",
+      "sentinly.lock has a merge conflict: fix it, or run npx sentinly map --force to write a new one.",
     );
     expect(app.requests).toEqual([]);
     const outcome = await runMap({ cwd: dir, env: {}, confirm: { yes: true }, force: true });
