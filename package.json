@@ -1,6 +1,6 @@
 {
   "name": "sentinly",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "description": "Signs in to your app as every kind of user, tries every action, and writes down who can see and do what.",
   "keywords": [
     "security",
