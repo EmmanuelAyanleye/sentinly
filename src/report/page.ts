@@ -161,6 +161,14 @@ export function renderReport({ run, lock, project, command = "npx sentinly", rev
   <div class="judge" role="group" aria-label="${esc(`Is this right? ${a.about}`)}"><button class="markbtn right" data-say="right" aria-pressed="false">Right</button><button class="markbtn wrong" data-say="fix" aria-pressed="false">Wrong</button></div>
 </li>`;
   });
+  // What the closed list says about itself: folding it away must not hide that something in it needs a look.
+  const hiding = guesses.filter((a) => a.hides > 0).length;
+  const settled = assumptions.length - guesses.length;
+  const assumptionChips = [
+    unsure ? `<span class="sure low">${unsure} unsure</span>` : "",
+    hiding ? `<span class="sure stakes">${hiding} could hide a risk if wrong</span>` : "",
+    settled ? `<span class="sure">${settled} you settled</span>` : "",
+  ].join("");
   const mapped = new Date(run.finishedAt);
 
   const cell = (action: string, role: string, side: "own" | "other") => {
@@ -348,7 +356,18 @@ table.grid { border-collapse: separate; border-spacing: 0; font-size: 13px; min-
 tr.calm.hidden { display: none; }
 
 /* assumptions */
-ul.assumptions { list-style: none; margin: 0; padding: 0; background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+.fold { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); box-shadow: var(--shadow); overflow: hidden; }
+.fold > summary { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; margin: 0; padding: 14px 16px; color: var(--ink); font-size: 14px; list-style: none; user-select: none; }
+.fold > summary::-webkit-details-marker { display: none; }
+.fold > summary:hover { background: var(--code); }
+.fold > summary:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; border-radius: var(--radius); }
+.foldname { font-size: 16px; font-weight: 650; }
+.foldbtn { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; background: var(--accent); color: #fff; border-radius: 99px; padding: 6px 12px 6px 16px; font-size: 13.5px; font-weight: 600; }
+.foldbtn svg { transition: transform .15s ease; }
+.fold[open] .foldbtn svg { transform: rotate(180deg); }
+.fold[open] .whenshut, .fold:not([open]) .whenopen { display: none; }
+@media (prefers-reduced-motion: reduce) { .foldbtn svg { transition: none; } }
+ul.assumptions { list-style: none; margin: 0; padding: 0; border-top: 1px solid var(--line); }
 .assume { display: grid; grid-template-columns: 1fr auto; gap: 2px 16px; padding: 12px 16px; border-top: 1px solid var(--line); }
 .assume:first-child { border-top: 0; }
 .assume.low { background: color-mix(in srgb, var(--yellow-bg) 55%, var(--card)); }
@@ -358,6 +377,7 @@ ul.assumptions { list-style: none; margin: 0; padding: 0; background: var(--card
 .assume .stake { color: var(--ink); font-weight: 500; }
 .sure { font-size: 12px; border-radius: 99px; padding: 1px 9px; background: var(--grey-bg); color: var(--soft); }
 .sure.low { background: var(--yellow); color: #3a2a00; font-weight: 600; }
+.sure.stakes { background: var(--yellow-bg); color: var(--ink); }
 .judge { grid-column: 2; grid-row: 1 / span 2; align-self: center; display: flex; gap: 6px; }
 .judge .markbtn { padding: 5px 14px; font-size: 13px; }
 .markbtn.right[aria-pressed="true"] { background: var(--green); border-color: var(--green); color: #fff; }
@@ -408,6 +428,7 @@ footer { color: var(--faint); font-size: 13px; padding: 30px 0 40px; text-align:
   .wrap { padding: 0 14px; } .grid tbody th { min-width: 150px; max-width: 190px; font-size: 12px; }
   dialog { margin: auto 0 0 0; width: 100vw; height: auto; max-height: 85vh; border-radius: 18px 18px 0 0; }
   .kv { grid-template-columns: 1fr; } .copy { margin-left: 0; }
+  .foldname { flex: 1 1 calc(100% - 130px); } .foldbtn { order: 1; } .fold > summary .sure { order: 2; }
   .assume { grid-template-columns: 1fr; } .judge { grid-column: 1; grid-row: auto; margin-top: 6px; } a.verdict { margin-left: 0; }
 }
 </style>
@@ -450,9 +471,10 @@ ${
     ? `<section id="assumptions"><div class="wrap">
 <h2>Assumptions</h2>
 <p class="lead">What Sentinly worked out by itself. The findings below depend on it, so mark anything that's wrong. An unsure one counts as not allowed, so it can't hide a hole.</p>
+<details class="fold" id="assumed"><summary><span class="foldname">${assumptions.length} assumption${assumptions.length === 1 ? "" : "s"}</span>${assumptionChips}<span class="foldbtn"><span class="whenshut">Show</span><span class="whenopen">Hide</span><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg></span></summary>
 <ul class="assumptions">
 ${assumptionRows.join("\n")}
-</ul>
+</ul></details>
 <div class="fixbar" id="fixbar" hidden><span>Save this and run again:</span><code id="fixcmd" data-command="${esc(command)}"></code><button class="copybtn" id="fixcopy">Copy</button></div>
 </div></section>
 
@@ -602,7 +624,14 @@ ${review ? `<script type="application/json" id="review">${scriptJson({ token: re
   dialog.addEventListener("click", function (e) { if (e.target === dialog) dialog.close(); });
   document.querySelectorAll(".copybtn[data-copy]").forEach(function (b) { b.addEventListener("click", function () { copy(b.getAttribute("data-copy")); }); });
 
-  // Assumptions: one command for everything marked.
+  // Assumptions: a link to them opens the list too.
+  var assumed = document.getElementById("assumed");
+  if (assumed) {
+    document.querySelectorAll('a[href="#assumptions"]').forEach(function (a) { a.addEventListener("click", function () { assumed.open = true; }); });
+    if (location.hash === "#assumptions") assumed.open = true;
+  }
+
+  // One command for everything marked.
   var fixbar = document.getElementById("fixbar");
   if (fixbar) {
     var fixcmd = document.getElementById("fixcmd");
