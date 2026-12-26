@@ -1,5 +1,6 @@
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
+import type { Assumption } from "../src/config/assumptions.js";
 import { parseConfig } from "../src/config/load.js";
 import { buildEntries, type LockEntry } from "../src/lock/entries.js";
 import { makeLock } from "../src/lock/file.js";
@@ -132,6 +133,33 @@ describe("the report page", () => {
     const findings = page.slice(page.indexOf("<h2>Findings</h2>"), page.indexOf("<h2>Who can do what</h2>"));
     expect(findings.indexOf("marked wrong")).toBeGreaterThan(0);
     expect(findings.indexOf("marked wrong")).toBeLessThan(findings.indexOf("A customer read"));
+  });
+});
+
+describe("the assumptions", () => {
+  const lock = makeLock(config, []);
+  const one = (over: Partial<Assumption>): Assumption => ({ id: "a1", kind: "public", about: "GET /a", decided: true, confidence: "high", reason: "the README says so", by: "guess", hides: 0, risky: 0, ...over });
+  const page = (assumptions: Assumption[]) => renderReport({ run: run([]), lock, assumptions });
+  const bar = (html: string) => /<details class="fold" id="assumed">(<summary>.*?<\/summary>)/s.exec(html)?.[1];
+
+  it("are in a closed drop-down that says what's in it", () => {
+    const html = page([one({}), one({ id: "a2", confidence: "low", decided: false }), one({ id: "a3", hides: 2 }), one({ id: "a4", by: "you", hides: 3 })]);
+    const closed = bar(html)!;
+    expect(closed).toContain("4 assumptions");
+    expect(closed).toContain('<span class="whenshut">Show</span><span class="whenopen">Hide</span>');
+    // Folding them away doesn't hide that some need a look. One you settled isn't a guess any more.
+    expect(closed).toContain("1 unsure");
+    expect(closed).toContain("1 could hide a risk if wrong");
+    expect(closed).toContain("1 you settled");
+    const list = html.slice(html.indexOf('id="assumed"'), html.indexOf("</details>"));
+    for (const id of ["a1", "a2", "a3", "a4"]) expect(list).toContain(`data-id="${id}"`);
+    // The command to save what was marked stays in sight when the list is closed.
+    expect(list).not.toContain('id="fixbar"');
+  });
+
+  it("say only what there is, and nothing when there are none", () => {
+    expect(bar(page([one({})]))).toMatch(/>1 assumption<\/span><span class="foldbtn">/);
+    expect(page([])).not.toContain('id="assumptions"');
   });
 });
 
