@@ -42,6 +42,10 @@ function ordered(e: LockEntry): LockEntry {
     ...(e.noEffect ? { noEffect: true } : {}),
     ...(e.notes?.length ? { notes: e.notes } : {}),
     ...(e.stuck?.length ? { stuck: e.stuck } : {}),
+    ...(e.op ? { op: e.op } : {}),
+    ...(e.unowned ? { unowned: true as const } : {}),
+    ...(e.granted ? { granted: true as const } : {}),
+    ...(e.rule ? { rule: e.rule } : {}),
     ...(e.readBack ? { readBack: e.readBack } : {}),
     ...(e.flaky ? { flaky: true } : {}),
     colour: e.colour,
@@ -91,10 +95,13 @@ export function readLockForMap(projectDir: string, force = false): Lock | undefi
   }
 }
 
+/** What was mapped: the app's address, or the rules. */
+export const appOf = (config: Config): string => config.firebase?.rules ?? config.app.url;
+
 export function makeLock(config: Config, entries: LockEntry[]): Lock {
   return {
     version: 1,
-    app: config.app.url,
+    app: appOf(config),
     roles: ["anonymous", ...config.roles],
     ...(config.can_access_others ? { can_access_others: config.can_access_others } : {}),
     entries,

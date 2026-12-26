@@ -1,9 +1,12 @@
 // One finding per action and cause, however many tries showed it.
 import { NO_EFFECT, type LockEntry } from "../lock/entries.js";
+import { oneFix } from "../firebase/instead.js";
 import { hint } from "./hints.js";
 
 /** What's wrong, without which spelling, record or field showed it. */
 function causeOf(e: LockEntry): string {
+  // A security rule is one thing to fix, whatever it lets through, and two may be on one line. Raising oneself with it is another.
+  if (e.rule) return `rule|${e.verdict === "wrong" ? "wrong" : e.colour}|${e.rule.file}|${e.rule.line}|${e.rule.match}|${e.rule.allow}|${e.pass === "main" ? "" : e.pass}`;
   // A broken token or open CORS touches every action: one finding for the whole app.
   if (e.colour === "red" || e.verdict === "wrong") {
     if (e.pass.startsWith("broken_token")) return `app|${e.pass}`;
@@ -27,7 +30,8 @@ export function groupFindings(entries: LockEntry[]): LockEntry[][] {
 export function together(list: LockEntry[]): LockEntry {
   const all = (key: "stuck" | "exposed") => [...new Set(list.flatMap((e) => e[key] ?? []))].sort();
   const [stuck, exposed] = [all("stuck"), all("exposed")];
-  return { ...list[0]!, ...(stuck.length ? { stuck } : {}), ...(exposed.length ? { exposed } : {}) };
+  const rule = list[0]!.rule && { ...list[0]!.rule, fix: oneFix(list[0]!.rule.allow, list.flatMap((e) => e.rule?.fix ?? [])) };
+  return { ...list[0]!, ...(rule ? { rule } : {}), ...(stuck.length ? { stuck } : {}), ...(exposed.length ? { exposed } : {}) };
 }
 
 /** Writes nobody could judge, since a fresh record had nothing for them to change: one entry per action. */

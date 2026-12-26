@@ -1,12 +1,13 @@
 // report.html: one self-contained page with the results built in. No server,
 // no outside scripts or fonts, readable on a phone (build spec, "Report page").
+import type { ProjectName } from "./project.js";
 import type { Assumption } from "../config/assumptions.js";
 import { NO_EFFECT, type LockEntry } from "../lock/entries.js";
 import type { Lock } from "../lock/file.js";
 import type { RunResult } from "../run/engine.js";
 import type { Try } from "../run/results.js";
 import { groupFindings, together, withoutEffect } from "./findings.js";
-import { checkedText, hint, sentence } from "./hints.js";
+import { checkedText, hint, ruleAt, ruleSentence, sentence } from "./hints.js";
 
 export const FEEDBACK_URL = "https://github.com/EmmanuelAyanleye/sentinly/issues/new";
 
@@ -18,6 +19,16 @@ export const BLIND_SPOTS = [
   "Rules that need a special setup, like \"only before an order ships\", unless the config or a helper sets it up.",
   "Records Sentinly didn't make: it's sure who owns a record only when it made it itself.",
   "Writes with no reset: without a reset command, writes it can't undo are skipped and listed below.",
+];
+
+/** The same for a run of Firestore rules. */
+export const FIREBASE_BLIND_SPOTS = [
+  "Cloud Storage, Realtime Database and Cloud Functions. Only Firestore's rules are tested so far.",
+  "Your own servers and functions: the Admin SDK goes around the rules, so what they let people do isn't in here.",
+  "Collections that neither your rules nor your code name. Firestore refuses those, unless a rule is for every collection.",
+  "Which fields somebody sees: rules can't hide a field, so whoever may read a record reads all of it.",
+  "Roles inside one record or team, like an admin of one team: whether a viewer there can make themselves its admin.",
+  "How the app is set up in the Firebase console, like App Check, sign-up and quotas.",
 ];
 
 const RANK: Record<LockEntry["colour"], number> = { red: 0, yellow: 1, expected: 2, green: 3, grey: 4 };
@@ -46,6 +57,8 @@ function worst(entries: LockEntry[]): LockEntry["colour"] | undefined {
 export interface ReportInput {
   run: RunResult;
   lock: Lock;
+  /** The project it is about. */
+  project?: ProjectName;
   /** The command that starts Sentinly, for replay lines. */
   command?: string;
   /** For `sentinly review`: adds Expected and Wrong buttons that save through the local server. */
@@ -63,8 +76,16 @@ export function requestText(t: Try): string {
   return [`${t.request.method} ${t.request.path}`, ...headers, ...(body.length && headers.length ? [""] : []), ...body].join("\n");
 }
 
-export function renderReport({ run, lock, command = "npx sentinly", review, framework, assumptions = [] }: ReportInput): string {
+/** A fix in words, with the rules in it as code, a line each. */
+const sayFix = (fix: string): string =>
+  fix
+    .split(/(allow [a-z, ]+: if [^;]+;)/)
+    .map((part, i) => (i % 2 ? `<code class="write">${esc(part)}</code>` : esc(part)))
+    .join("");
+
+export function renderReport({ run, lock, project, command = "npx sentinly", review, framework, assumptions = [] }: ReportInput): string {
   const entries = lock.entries;
+  const firebase = entries.some((e) => e.op);
   // One request per entry, for the details: the try the entry was made from.
   const requestOf = new Map<string, Try>();
   for (const t of run.tries) {
@@ -109,6 +130,7 @@ export function renderReport({ run, lock, command = "npx sentinly", review, fram
       request: t ? requestText(t) : "",
       sentence: sentence(e),
       hint: e.colour === "red" || e.colour === "yellow" || e.why === NO_EFFECT ? hint(e, framework) : "",
+      rule: e.rule ? `${ruleAt(e)}, in match ${e.rule.match}\n${e.rule.allow}` : "",
       checked: checkedText(e),
       theirs: (e.theirs ?? []).filter((f) => f.field).map((f) => `${f.of}: ${f.field}${f.public ? ` (public, at ${f.at!.join(", ")})` : ""}`),
       replay: `${command} replay ${e.id}`,
@@ -130,11 +152,11 @@ export function renderReport({ run, lock, command = "npx sentinly", review, fram
       : "Nothing looks risky";
   const assumptionRows = assumptions.map((a) => {
     const results = (n: number) => `${n} result${n === 1 ? "" : "s"}`;
-    const decided = a.kind === "public" ? (a.decided ? "Public on purpose" : "Not public") : a.decided ? "May see and change other people's things" : "Only their own things";
-    const stake = a.hides ? `If this is wrong, ${results(a.hides)} ${a.hides === 1 ? "is" : "are"} risky.` : !a.decided && a.risky && a.kind === "public" ? `If it's meant to be public, ${results(a.risky)} in the findings ${a.risky === 1 ? "is" : "are"} fine.` : "";
+    const decided = a.kind === "public" ? (a.decided ? "Public on purpose" : "Not public") : a.kind === "shared" ? (a.decided ? "For everyone signed in" : "Not for everyone signed in") : a.decided ? "May see and change other people's things" : "Only their own things";
+    const stake = a.hides ? `If this is wrong, ${results(a.hides)} ${a.hides === 1 ? "is" : "are"} risky.` : !a.decided && a.risky && a.kind !== "role" ? `If it's meant to be ${a.kind === "shared" ? "for everyone signed in" : "public"}, ${results(a.risky)} in the findings ${a.risky === 1 ? "is" : "are"} fine.` : "";
     const sure = a.by === "you" ? ["you", "You said so"] : a.confidence === "low" ? ["low", "Unsure"] : ["high", "High confidence"];
     return `<li class="assume ${sure[0]}" data-id="${esc(a.id)}">
-  <div class="awhat"><code class="act">${esc(a.kind === "public" ? a.about : roleName(a.about))}</code><b class="${a.decided ? "open" : "shut"}">${esc(decided)}</b><span class="sure ${sure[0]}">${sure[1]}</span></div>
+  <div class="awhat"><code class="act">${esc(a.kind === "role" ? roleName(a.about) : a.about)}</code><b class="${a.decided ? "open" : "shut"}">${esc(decided)}</b><span class="sure ${sure[0]}">${sure[1]}</span></div>
   <p>${a.by === "you" ? "" : esc(`${a.reason[0]?.toUpperCase() ?? ""}${a.reason.slice(1)}. `)}${stake ? `<span class="stake">${esc(stake)}</span>` : ""}</p>
   <div class="judge" role="group" aria-label="${esc(`Is this right? ${a.about}`)}"><button class="markbtn right" data-say="right" aria-pressed="false">Right</button><button class="markbtn wrong" data-say="fix" aria-pressed="false">Wrong</button></div>
 </li>`;
@@ -157,6 +179,8 @@ export function renderReport({ run, lock, command = "npx sentinly", review, fram
 
   const notTried = [
     ...(run.rolesNotTried ?? []).map((r) => `<li>Everything as <code>${esc(r)}</code>: your code names this kind of user, but Sentinly couldn't make one</li>`),
+    ...(run.warnings ?? []).map((s) => `<li>Firebase warns about your rules, ${esc(s)}</li>`),
+    ...(run.notTested ?? []).map((s) => `<li>${esc(s)}</li>`),
     ...run.skipped.map((s) => `<li><code>${esc(s.action)}</code>: ${esc(s.reason)}</li>`),
     ...(run.refused ?? []).map((s) => `<li>Anything that needs <code>${esc(s)}</code>: Sentinly's copy of the app isn't allowed to reach other services, so your real ones aren't used</li>`),
     ...(run.blocked ?? []).map((s) => `<li>Anything that needs <code>${esc(s)}</code>: it's outside Sentinly's copy of the app, so the copy was kept from it</li>`),
@@ -172,7 +196,9 @@ export function renderReport({ run, lock, command = "npx sentinly", review, fram
     const e = together(list);
     const actions = [...new Set(list.map((x) => x.action))];
     const many = actions.length > 1;
-    const title = !many
+    const title = e.rule
+      ? ruleSentence(list)
+      : !many
       ? sentence(e)
       : e.pass.startsWith("broken_token")
         ? `A request with a tampered sign-in (${e.pass.split(":")[1]?.replace(/_/g, " ") ?? "tampered"}) was accepted on ${actions.length} actions.`
@@ -187,10 +213,11 @@ export function renderReport({ run, lock, command = "npx sentinly", review, fram
       .join("");
     const search = `${title} ${e.why} ${actions.join(" ")} ${roles.join(" ")}`.toLowerCase();
     return `<li class="finding ${e.verdict === "wrong" ? "wrong" : "red"}" data-roles="${esc(roles.join("|"))}" data-search="${esc(search)}">
-  <div class="fhead"><span class="num">${i + 1}</span><span class="sev">${e.verdict === "wrong" ? "Marked wrong" : "Risky"}</span>${many ? `<span class="scope">whole app</span>` : `<code class="act">${esc(e.action)}</code>`}</div>
+  <div class="fhead"><span class="num">${i + 1}</span><span class="sev">${e.verdict === "wrong" ? "Marked wrong" : "Risky"}</span>${e.rule ? `<code class="act">${esc(ruleAt(e))}</code>` : many ? `<span class="scope">whole app</span>` : `<code class="act">${esc(e.action)}</code>`}</div>
   <h3>${esc(title)}</h3>${e.verdict === "wrong" ? '<span class="marked">marked wrong</span>' : ""}
   <div class="chips">${reasons}</div>
-  <div class="fix"><span class="fixlabel">Suggested fix</span>${esc(hint(e, framework))}</div>
+${e.rule ? `  <div class="rule"><span class="fixlabel">The rule that lets it through, in match ${esc(e.rule.match)}</span><code>${esc(e.rule.allow)}</code></div>
+` : ""}  <div class="fix"><span class="fixlabel">Suggested fix</span>${e.rule ? sayFix(hint(e, framework)) : esc(hint(e, framework))}</div>
   <details><summary>Seen ${list.length} time${list.length === 1 ? "" : "s"}${many ? `, on ${actions.length} actions` : ""}, as ${esc(roles.join(", "))}</summary><ul class="seen">${seen}</ul></details>
 </li>`;
   });
@@ -208,7 +235,7 @@ export function renderReport({ run, lock, command = "npx sentinly", review, fram
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="color-scheme" content="light dark">
-<title>Sentinly report: ${esc(lock.app)}</title>
+<title>${esc(project?.name ?? lock.app)} · Sentinly report</title>
 <style>
 :root {
   --bg: #f6f7fb; --card: #ffffff; --ink: #111827; --soft: #5b6472; --faint: #8a93a3; --line: #e6e8ef; --code: #f1f3f8;
@@ -234,6 +261,7 @@ a { color: var(--accent); }
 .brand .app { margin-left: auto; font-weight: 500; opacity: .8; font-size: 13px; text-align: right; }
 .headline { display: grid; grid-template-columns: 1.3fr 1fr; gap: 24px; align-items: end; margin-top: 26px; }
 .headline h1 { font-size: 34px; line-height: 1.15; margin: 0 0 6px; letter-spacing: -.5px; }
+.headline .project { color: #b9b0ff; overflow-wrap: anywhere; }
 .headline p { margin: 0; opacity: .8; }
 .verdict { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 99px; font-weight: 600; font-size: 13px; margin-bottom: 12px; }
 .verdict.bad { background: rgba(229,72,77,.18); color: #ffb4b6; } .verdict.ok { background: rgba(48,164,108,.2); color: #9ee6be; }
@@ -286,6 +314,9 @@ ol.findings { list-style: none; margin: 0; padding: 0; display: grid; gap: 12px;
 .chip { background: var(--red-bg); color: var(--red); border-radius: 99px; padding: 2px 10px; font-size: 12.5px; font-weight: 500; }
 .fix { margin-top: 12px; background: var(--green-bg); border-radius: 10px; padding: 10px 12px; font-size: 14px; }
 .fixlabel { display: block; font-size: 11px; font-weight: 700; letter-spacing: .6px; text-transform: uppercase; color: var(--green); margin-bottom: 2px; }
+.rule { margin-top: 12px; background: var(--code); border-radius: 10px; padding: 10px 12px; overflow-wrap: anywhere; }
+.fix .write { display: block; margin-top: 6px; overflow-wrap: anywhere; }
+.rule .fixlabel { color: var(--soft); text-transform: none; letter-spacing: 0; font-size: 12px; }
 details summary { cursor: pointer; color: var(--soft); font-size: 13px; margin-top: 10px; }
 ul.seen { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 6px; }
 ul.seen li { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; background: var(--code); border-radius: 8px; padding: 6px 8px; font-size: 13px; }
@@ -388,12 +419,12 @@ ${review ? '<div class="reviewbar">Review mode: mark each entry Expected or Wron
     <div class="brand">
       <svg viewBox="0 0 32 32" aria-hidden="true"><path d="M16 2 4 7v8c0 7.2 5.1 13.4 12 15 6.9-1.6 12-7.8 12-15V7z" fill="#8b7dff"/><path d="m10.5 16 3.7 3.7 7.4-7.4" fill="none" stroke="#fff" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round"/></svg>
       Sentinly
-      <span class="app">${esc(lock.app)}<br>Mapped ${esc(mapped.toUTCString())}</span>
+      <span class="app">${project?.folder ? `In the folder ${esc(project.folder)}<br>` : ""}${esc(lock.app)}<br>Mapped ${esc(mapped.toUTCString())}</span>
     </div>
     <div class="headline">
       <div>
         <div class="verdict ${groups.length ? "bad" : "ok"}"><i></i>${esc(verdictLine)}</div>${guesses.length ? `<a class="verdict" href="#assumptions"><i></i>${guesses.length} guess${guesses.length === 1 ? "" : "es"} to check${unsure ? `, ${unsure} unsure` : ""}</a>` : ""}
-        <h1>Who can do what in your app</h1>
+        <h1>Who can do what in ${project ? `<span class="project">${esc(project.name)}</span>` : "your app"}</h1>
         <p>Sentinly signed in as every kind of user, tried every action on their own and others' records, and wrote down what got through.</p>
       </div>
       <div class="meter">
@@ -429,7 +460,7 @@ ${assumptionRows.join("\n")}
     : ""
 }<section id="findings"><div class="wrap">
 <h2>Findings</h2>
-<p class="lead">What looks like a hole, grouped by action. Each one says what happened, why it's risky and how to fix it. Replay any of them with the command shown.</p>
+<p class="lead">What looks like a hole, grouped by ${entries.some((e) => e.rule) ? "the rule that lets it through" : "action"}. Each one says what happened, why it's risky and how to fix it. Replay any of them with the command shown.</p>
 ${
   groups.length
     ? `<div class="toolbar"><label class="search"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></svg><input id="q" type="search" placeholder="Search findings, actions or roles" aria-label="Search findings"></label>${[...new Set(findings.map((e) => roleName(e.role)))]
@@ -468,7 +499,7 @@ ${actions
 <p class="lead">A clean report only covers what was tried. Here is what wasn't, or couldn't be checked.</p>
 <div class="cols">
   <div class="panel"><h3>In this run</h3><ul>${notTried.join("\n") || "<li>Everything found was tried and could be checked.</li>"}</ul></div>
-  <div class="panel"><h3>What the general mode can't see</h3><ul>${BLIND_SPOTS.map((b) => `<li>${esc(b)}</li>`).join("")}</ul></div>
+  <div class="panel"><h3>${firebase ? "What a test of your rules can't see" : "What the general mode can't see"}</h3><ul>${(firebase ? FIREBASE_BLIND_SPOTS : BLIND_SPOTS).map((b) => `<li>${esc(b)}</li>`).join("")}</ul></div>
 </div>
 </div></section>
 
@@ -526,6 +557,7 @@ ${review ? `<script type="application/json" id="review">${scriptJson({ token: re
     var dl = el("dl", "kv");
     if (d.seen.length > 1) kv(dl, "Seen", d.seen.length + " times: " + d.seen.join(", "));
     kv(dl, "Why", d.why);
+    if (d.rule) kv(dl, "Rule", d.rule);
     if (d.checked) kv(dl, "Before and after", d.checked);
     kv(dl, "Target", d.target + (d.pass !== "main" ? " (" + d.pass.replace(/_/g, " ") + ")" : ""));
     kv(dl, "Answer", d.status === null ? d.result : d.status + " (" + d.result + ")");

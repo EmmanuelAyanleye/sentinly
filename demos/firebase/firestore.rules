@@ -1,0 +1,57 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() {
+      return request.auth != null;
+    }
+    function isAdmin() {
+      return signedIn() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
+    }
+
+    match /users/{uid} {
+      allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
+      allow create: if signedIn() && request.auth.uid == uid && request.resource.data.role == 'customer';
+      allow update: if signedIn() && request.auth.uid == uid;
+    }
+
+    // What the shop sells. Anyone can look.
+    match /products/{productId} {
+      allow read: if true;
+      allow write: if isAdmin();
+    }
+
+    match /orders/{orderId} {
+      allow read: if signedIn();
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid;
+      allow update, delete: if signedIn() && (resource.data.userId == request.auth.uid || isAdmin());
+    }
+
+    match /addresses/{addressId} {
+      allow read, delete: if signedIn() && resource.data.userId == request.auth.uid;
+      allow create: if signedIn();
+      allow update: if signedIn() && resource.data.userId == request.auth.uid
+        && request.resource.data.userId == resource.data.userId;
+    }
+
+    // Reviews are on the product's page, for everyone.
+    match /reviews/{reviewId} {
+      allow read: if true;
+      allow create: if signedIn() && request.resource.data.authorId == request.auth.uid;
+      allow update, delete: if signedIn();
+    }
+
+    match /messages/{messageId} {
+      // The contact form. Public on purpose.
+      allow create: if request.resource.data.keys().hasOnly(['email', 'message'])
+        && request.resource.data.message is string && request.resource.data.message.size() < 2000;
+      allow read: if true;
+    }
+
+    // The shop's name and opening hours.
+    match /settings/{settingId} {
+      // Public on purpose.
+      allow read: if true;
+      allow write: if signedIn();
+    }
+  }
+}

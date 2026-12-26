@@ -5,7 +5,7 @@ import { compareActions, shapeOf } from "../actions/types.js";
 import { splitAction } from "../auth/template.js";
 import type { Config } from "../config/schema.js";
 import { sameField } from "../run/owned.js";
-import type { Checked, ReadBack, ResultClass, Try } from "../run/results.js";
+import type { Checked, ReadBack, ResultClass, RuleRef, Try } from "../run/results.js";
 
 export type Colour = "red" | "yellow" | "expected" | "green" | "grey";
 export type Verdict = "unreviewed" | "expected" | "wrong";
@@ -27,6 +27,13 @@ export interface LockEntry {
   exposed?: string[];
   notes?: string[];
   stuck?: string[];
+  /** With security rules: what was done, and the rule that allowed it. */
+  op?: Try["op"];
+  rule?: RuleRef;
+  /** Records of this kind belong to nobody. */
+  unowned?: true;
+  /** The rule asks for this kind of user, and an ordinary one can't do it. */
+  granted?: true;
   /** For a write that changed nothing: what was read before and after. */
   checked?: Checked;
   /** It changed nothing for the owner either. */
@@ -81,7 +88,14 @@ function onlyRolesFor(config: Config, action: string): string[] | undefined {
   return undefined;
 }
 
-const guessedPublic = (config: Config, action: string): boolean => Object.entries(config.assumptions?.public ?? {}).some(([text, a]) => a.by === "guess" && a.public && matches(config, [text], action));
+const guessed = (config: Config, kind: "public" | "shared", action: string): boolean =>
+  Object.entries(config.assumptions?.[kind] ?? {}).some(([text, a]) => a.by === "guess" && ("public" in a ? a.public : a.shared) && matches(config, [text], action));
+
+/** "published=true,room.open=true" as words. */
+export const sayWhen = (when: string): string =>
+  when.split(",").map((c) => c.replace(/^([^=]*)=(.*)$/, (_, k: string, v: string) => (v === "true" ? `${k} is true` : v === "none" ? `${k} is missing` : v === "set" ? `${k} is as the rule asks` : v === "(known)" ? `${k} is one they know` : `${k} is ${v}`))).join(" and ");
+/** Every part of it is a field that says who a record is for, like published. */
+const sharesIt = (when: string): boolean => when.split(",").every((c) => SHARED_WORD.test(c.split("=")[0]!));
 
 interface Context {
   config: Config;
@@ -98,17 +112,28 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
   const mayTenants = new Set(config.can_access_other_tenants);
   const write = !["GET", "HEAD"].includes(splitAction(e.action).method);
   const only = onlyRolesFor(config, e.action);
+  // For whoever's signed in, so another account's record is no surprise.
+  const isShared = !write && e.role !== "anonymous" && matches(config, config.shared, e.action);
+  const when = e.pass.startsWith("when:") ? e.pass.slice(5) : undefined;
   const reds: string[] = [];
   const yellows: string[] = [];
   let expected = "";
 
-  if (!isPublic) {
+  // Only once the record is in some state. A read of what's been published is meant to work, and
+  // one that hangs on anything else is for a person to judge. A write is a write.
+  if (!isPublic && !isShared && through && when !== undefined && !write) {
+    if (mayCross?.includes(e.role)) expected = "allowed by can_access_others";
+    else if (sharesIt(when)) expected = `shared by its owner: ${sayWhen(when)}`;
+    else yellows.push(`others can read it when ${sayWhen(when)}`);
+  } else if (e.unowned && e.granted && through && !(e.stuck ?? []).length) expected = `your rules let ${e.role.replace(/_/g, " ")} do this`;
+  else if (isShared && through) expected = `for everyone signed in${guessed(config, "shared", e.action) ? ", by Sentinly's guess" : ""}`;
+  else if (!isPublic) {
     if (through && e.role === "anonymous" && write) reds.push("signed out can write");
     if (through && OTHER_TENANT.test(e.target) && !mayTenants.has(e.role)) reds.push("reaches another organisation");
-    if (through && CROSS.test(e.target)) {
+    if (through && CROSS.test(e.target) && !e.pass.startsWith("takes:")) {
       if (mayCross === undefined) yellows.push("needs review: can_access_others isn't set");
       else if (mayCross.includes(e.role)) expected = `allowed by can_access_others${config.assumptions?.roles[e.role]?.by === "guess" ? ", by Sentinly's guess" : ""}`;
-      else reds.push("allowed on another account's record");
+      else reds.push(e.unowned ? `${e.role === "anonymous" ? "signed out" : "anybody signed in"} can ${write ? "change" : "read"} it` : "allowed on another account's record");
     }
     const otherOrgLeaks = e.leaks.filter((l) => l.includes("(org 2)"));
     if (otherOrgLeaks.length && !mayTenants.has(e.role)) reds.push("gets another organisation's data back");
@@ -121,7 +146,8 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
     }
     if (through && only && !only.includes(e.role)) reds.push(`only ${only.join(", ")} may use it`);
   }
-  if ((e.stuck ?? []).length) reds.push(`extra field stuck: ${e.stuck!.join(", ")}`);
+  if (e.pass.startsWith("takes:") && through) yellows.push(`others can take it over, and the rule only looks at ${e.pass.slice(6).split(",").join(" and ")}`);
+  else if ((e.stuck ?? []).length) reds.push(e.pass.startsWith("new_role:") ? `can make themselves ${e.pass.slice(9).replace(/_/g, " ")}` : e.pass.startsWith("moves:") ? `can choose their own ${e.pass.slice(6)}` : e.pass === "new_owner" ? "can change whose it is" : e.pass === "joins" ? "can let themselves in" : e.pass === "takes" ? "can make another account's record theirs" : `extra field stuck: ${e.stuck!.join(", ")}`);
   if (e.readBack === "changed" && e.status !== undefined && (e.status < 200 || e.status > 299)) reds.push(`answered ${e.status} but changed the record`);
   if ((e.notes ?? []).includes("cors_any_origin")) reds.push("any website may call it with the user's credentials");
 
@@ -138,11 +164,14 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
   for (const n of e.notes ?? []) if (YELLOW_NOTES.has(n)) yellows.push(n === "private_field" && e.exposed?.length ? `private field: ${e.exposed.join(", ")}` : n.replace(/_/g, " "));
   if (yellows.length) return { colour: "yellow", why: [...new Set(yellows)].join("; ") };
   if (nothingToSee) return { colour: "grey", why: NO_EFFECT };
-  if (isPublic && through) return { colour: "expected", why: guessedPublic(config, e.action) ? "public on purpose, by Sentinly's guess" : "public on purpose" };
+  if (isPublic && through) return { colour: "expected", why: guessed(config, "public", e.action) ? "public on purpose, by Sentinly's guess" : "public on purpose" };
   if (expected) return { colour: "expected", why: expected };
   if (e.result === "skipped" || e.result === "other") return { colour: "grey", why: e.result === "skipped" ? "not tried" : `answered ${e.status ?? "nothing"}` };
   return { colour: "green", why: e.result === "denied" ? "refused" : "allowed on its own record" };
 }
+
+/** Words that say a record is meant to be seen by others while it's set that way. */
+export const SHARED_WORD = /^(is_?|visible_?|show_?)?(public|published|publish|visibility|shared|listed|visible|open|live|active|status|state|approved|draft|private|hidden|access|publicly_?visible|published_?at|publish_?date)$/i;
 
 /** Why a write that had nothing to change isn't judged. */
 export const NO_EFFECT = "no effect to check";
@@ -252,6 +281,10 @@ export function buildEntries(tries: Try[], config: Config, context: EntryContext
       ...(list.some((t) => t.notes?.length) ? { notes: union(list.map((t) => t.notes)) } : {}),
       ...(list.some((t) => t.stuck?.length) ? { stuck: union(list.map((t) => t.stuck)) } : {}),
       ...(rep.readBack ? { readBack: rep.readBack } : {}),
+      ...(rep.op ? { op: rep.op } : {}),
+      ...(rep.unowned ? { unowned: true as const } : {}),
+      ...(rep.granted ? { granted: true as const } : {}),
+      ...(rep.rule ? { rule: rep.rule } : {}),
       // Flaky only when every try that got through was flaky.
       ...(list.some((t) => t.flaky) && list.filter((t) => t.result === "allowed").every((t) => t.flaky) ? { flaky: true } : {}),
     }, config);

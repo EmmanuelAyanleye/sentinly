@@ -63,6 +63,10 @@ export interface RunResult {
   rolesNotTried?: string[];
   /** Actions tried, but not in every way, and why. */
   partly?: Array<{ action: string; reason: string }>;
+  /** Parts of the project this kind of run doesn't test, in sentences. */
+  notTested?: string[];
+  /** What Firebase says is wrong in the rules, though it takes them. */
+  warnings?: string[];
   /** Other services the throwaway copy tried to reach, and was kept from. */
   refused?: string[];
   /** Files and programs outside itself that the copy tried to use, and was kept from. */

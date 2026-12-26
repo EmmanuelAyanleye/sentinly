@@ -26,6 +26,18 @@ export interface TryRequest {
   headers?: Record<string, string>;
 }
 
+/** The security rule that let a request through. */
+export interface RuleRef {
+  file: string;
+  line: number;
+  /** "/orders/{orderId}" */
+  match: string;
+  /** "allow read: if request.auth != null" */
+  allow: string;
+  /** What to write there instead. */
+  fix: string;
+}
+
 export interface Try {
   /** "PATCH /api/bookings/{booking_id}" */
   action: string;
@@ -74,6 +86,13 @@ export interface Try {
   flaky?: boolean;
   /** Why it was skipped. */
   reason?: string;
+  /** On a database with security rules: what was done with the record, and the rule that allowed it. */
+  op?: "get" | "list" | "create" | "update" | "delete";
+  rule?: RuleRef;
+  /** Records of this kind belong to nobody. */
+  unowned?: true;
+  /** The rule asks for this kind of user, and an ordinary one can't do it. */
+  granted?: true;
   /** The start of the answer, kept only for replay. */
   answer?: string;
 }

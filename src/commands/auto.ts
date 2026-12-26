@@ -1,14 +1,15 @@
 // `sentinly`, with nothing after it. The first time: work the app out on a throwaway copy, write
 // sentinly.yml, map, open the report. After that: run again and show what changed. The
 // developer's own app, database and settings are never used or touched.
-import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { stringify } from "yaml";
 import { findBlanks } from "../config/blanks.js";
 import { ensureGitignore, STATE_DIR } from "../config/confirm.js";
-import { assumptionsOf, isSettled, noteDecision, openActions, saveDecisions, YOU_SAID, type Assumption, type Decision } from "../config/assumptions.js";
+import { assumptionsOf, isSettled, noteDecision, openActions, openToUsers, saveDecisions, YOU_SAID, type Assumption, type Decision } from "../config/assumptions.js";
 import { DEFAULT_CONFIG, loadConfig, type LoadedConfig } from "../config/load.js";
+import { runsApart } from "../config/schema.js";
 import { routeBodies } from "../copy/bodies.js";
 import { checkStart, CopyError, makeCopy, NotStartedError, startCopy, UnguardedError, unwatchedIn } from "../copy/copy.js";
 import { configFrom, explore, ExploreError, StopError } from "../copy/explore.js";
@@ -17,10 +18,15 @@ import { startFolder } from "../copy/folder.js";
 import { copyLimits } from "../copy/run.js";
 import { publicGuesser } from "../copy/public.js";
 import { writeSettings } from "../copy/settings.js";
+import { readProject } from "../firebase/check.js";
+import { findTools, EmulatorError } from "../firebase/emulator.js";
+import { firestoreGuesser, namedAccounts } from "../firebase/guess.js";
+import { ruleKey } from "../firebase/run.js";
+import { findFirebase, NoRulesError, type FirebaseProject } from "../firebase/project.js";
 import { buildEntries, type LockEntry } from "../lock/entries.js";
 import { lockPath } from "../lock/file.js";
 import { groupFindings, withoutEffect } from "../report/findings.js";
-import { article, sentence } from "../report/hints.js";
+import { article, ruleAt, ruleSentence, sentence } from "../report/hints.js";
 import { formatCheck, runCheck, type CheckOutcome } from "./check.js";
 import { applyFixes, FixError } from "./fix.js";
 import { detectFramework, MAYBE_STAFF, STAFF_LIKE } from "./init.js";
@@ -55,6 +61,8 @@ export interface AutoOutcome {
   check?: CheckOutcome;
   /** False when it ran against the developer's own app: a sentinly.yml with no start, or --url. */
   copy: boolean;
+  /** It tested Firestore rules in Firebase's emulator. */
+  firebase?: true;
   /** The app's address, when it was their own. */
   url?: string;
   /** What Sentinly worked out by itself about who may do what, and who has checked it. */
@@ -100,8 +108,8 @@ function projectOf(dir: string, given?: string): ApiProject {
   // sentinly init has nothing to work with in these either.
   const none = framework === "unknown" ? withoutServer(dir) : undefined;
   const elsewhere = "If its API is in another folder or project, run sentinly there.";
-  if (none === "firebase") throw new AutoError(`This is a Firebase project without a server of its own: the browser talks to the database, and its security rules decide who may do what. Sentinly tests servers, and can't test Firebase rules yet, so there's nothing here for it to run. ${elsewhere}`);
-  if (none === "functions") throw new AutoError(`This is a Firebase project: its server code is Cloud Functions, and security rules decide who may use its data. Sentinly can't test either of those yet. ${elsewhere}`);
+  if (none === "firebase") throw new AutoError(`This is a Firebase project without Firestore rules in it. Of Firebase, Sentinly tests Firestore's security rules so far, not Realtime Database or Storage, so there's nothing here for it to run. If your Firestore rules are only in the Firebase console, copy them into firestore.rules and run sentinly again. ${elsewhere}`);
+  if (none === "functions") throw new AutoError(`This is a Firebase project whose server code is Cloud Functions, without Firestore rules in it. Of Firebase, Sentinly tests Firestore's security rules so far, so there's nothing here for it to run. If your Firestore rules are only in the Firebase console, copy them into firestore.rules and run sentinly again. ${elsewhere}`);
   if (none === "pages") throw new AutoError(`These are web pages without a server of their own. Sentinly tests what each kind of user may do in an API, so there's nothing here for it to run. ${elsewhere}`);
   throw new AutoError(`Sentinly couldn't find an API here: a Node.js server with routes like app.get("/things"). Run it in the project's folder. ${GUIDED}`);
 }
@@ -186,6 +194,21 @@ function settlePublic(options: { first: boolean; ask?: AutoOptions["ask"]; log: 
     const { config, dir, path } = loaded;
     const entries = buildEntries(result.tries, config);
     const open = openActions(entries).filter((action) => !isSettled(config, action));
+    if (loaded.firestore) {
+      const rule = (action: string) => entries.find((e) => e.action === action && e.pass === "main" && e.rule)?.rule;
+      const guess = firestoreGuesser(dir, loaded.firestore);
+      const about = (action: string, shared: boolean): Decision => {
+        const g = guess(action, rule(action), shared);
+        return { about: action, ...(shared ? { shared: true as const } : {}), decided: g.public, confidence: g.confidence, reason: g.reason, by: "guess" };
+      };
+      const users = openToUsers(entries, config).filter((action) => !isSettled(config, action, "shared"));
+      const decisions = [...open.map((a) => about(a, false)), ...users.map((a) => about(a, true))];
+      const key = (action: string) => {
+        const r = rule(action);
+        return r ? ruleKey(r) : action;
+      };
+      return settle(options, loaded, entries, decisions, (d) => `${d.about.startsWith("GET ")} ${key(d.about)}`);
+    }
     if (!open.length && !options.first) return;
     const guess = publicGuesser(dir, config.start?.folder ?? ".", new URL(config.app.url).pathname.replace(/\/+$/, ""));
     const decisions = open.map((action): Decision => {
@@ -193,9 +216,15 @@ function settlePublic(options: { first: boolean; ask?: AutoOptions["ask"]; log: 
       const g = guess(action, { privateFields: tries.some((t) => t.notes?.includes("private_field")), accountData: tries.some((t) => t.leaks.length > 0) });
       return { about: action, decided: g.public, confidence: g.confidence, reason: g.reason, by: "guess" };
     });
+    return settle(options, loaded, entries, decisions, (d) => d.about);
+  };
+}
+
+/** What to do with the guesses: use them, ask about them, or only show them. Ones with the same cause are asked about once. */
+async function settle(options: { first: boolean; ask?: AutoOptions["ask"]; log: (l: string) => void }, { config, path, firestore }: LoadedConfig, entries: LockEntry[], decisions: Decision[], causeOf: (d: Decision) => string): Promise<void> {
     if (!options.first) {
       for (const d of decisions) {
-        noteDecision(config, d.decided ? { ...d, decided: false, confidence: "low", reason: `it wasn't in your sentinly.yml, so it isn't counted as public, though ${d.reason}` } : d);
+        noteDecision(config, d.decided ? { ...d, decided: false, confidence: "low", reason: `it wasn't in your sentinly.yml, so it isn't counted as ${d.shared ? "for everyone signed in" : "public"}, though ${d.reason}` } : d);
       }
       return;
     }
@@ -205,19 +234,27 @@ function settlePublic(options: { first: boolean; ask?: AutoOptions["ask"]; log: 
       .filter(([role, a]) => a.by === "guess" && a.confidence === "low" && !a.allowed && red.some((e) => e.role === role && e.target.startsWith("other")))
       .map(([role, a]): Decision => ({ about: role, decided: false, confidence: "low", reason: a.reason, by: "guess" }));
     const toAsk = options.ask ? [...decisions.filter((d) => d.confidence === "low" && red.some((e) => e.action === d.about)), ...unsureRoles] : [];
-    if (toAsk.length) options.log(`Sentinly isn't sure about ${toAsk.length === 1 ? "one thing" : `${toAsk.length} things`}. Press Enter if you aren't either:`);
-    for (const d of toAsk) {
-      const question = d.about.includes(" ") ? `Anyone can ${sayRoute(d.about)}, without signing in. On purpose?` : `Is ${article(d.about)} ${d.about} staff, who may see and change everyone's things?`;
+    const things = [...new Map(toAsk.map((d) => [causeOf(d), toAsk.filter((x) => causeOf(x) === causeOf(d))])).values()];
+    if (things.length) options.log(`Sentinly isn't sure about ${things.length === 1 ? "one thing" : `${things.length} things`}. Press Enter if you aren't either:`);
+    for (const same of things) {
+      // One document with a stricter rule of its own says best what the question is.
+      const d = same.find((x) => firestore?.locked.get(x.about)?.endsWith(` ${x.about.split(" ")[1]}`)) ?? same.at(-1)!;
+      const lock = firestore?.locked.get(d.about);
+      const though = lock ? `, though ${lock.replace(` about ${d.about.split(" ")[1]}`, " about it")}` : "";
+      const route = () => sayRoute(d.about, Boolean(firestore));
+      const question = d.shared ? `Anyone signed in can ${route()}, not only its owner${though}. On purpose?` : d.about.includes(" ") ? `Anyone can ${route()}, without signing in${though}. On purpose?` : `Is ${article(d.about)} ${d.about} staff, who may see and change everyone's things?`;
       const answer = await options.ask!(`  ${question} (y/n) `);
-      if (/^[yn]/i.test(answer)) Object.assign(d, { decided: /^y/i.test(answer), confidence: "high", reason: YOU_SAID, by: "you" });
+      if (/^[yn]/i.test(answer)) for (const one of same) Object.assign(one, { decided: /^y/i.test(answer), confidence: "high", reason: YOU_SAID, by: "you" });
     }
     saveDecisions(path, config, [...decisions, ...unsureRoles.filter((d) => d.by === "you")]);
-  };
 }
 
 /** "GET /jobs/{jobId}" → "see any job (GET /jobs/{jobId})". */
-function sayRoute(route: string): string {
+function sayRoute(route: string, firestore: boolean): string {
   const [method, path] = route.split(" ") as [string, string];
+  const all = path.split("/").filter(Boolean);
+  // One document by its own id, like settings/global.
+  if (firestore && method === "GET" && all.length % 2 === 0 && !path.endsWith("}")) return `see the ${all.slice(-2).join("/")} document (${route})`;
   const parts = path.split("/").filter((p) => p && !p.startsWith("{"));
   const name = (parts.at(-1) ?? "page").replace(/[-_]/g, " ");
   const one = name.replace(/ies$/, "y").replace(/s$/, "");
@@ -229,6 +266,67 @@ const HEADER = `# Written by Sentinly, which worked all of this out on a throwaw
 # Nothing needs filling in. Run sentinly again to see what changed since the last time.
 # assumptions says why it decided what it did. To correct one: sentinly --fix <id>, from the report.
 `;
+
+/** Blanks nobody filled in, from an earlier init: kept, not thrown away. */
+function keepUnfinished(dir: string, log: (l: string) => void): void {
+  const path = join(dir, DEFAULT_CONFIG);
+  if (!existsSync(path)) return;
+  mkdirSync(join(dir, STATE_DIR), { recursive: true });
+  renameSync(path, join(dir, STATE_DIR, "unfinished-sentinly.yml"));
+  log("Your unfinished sentinly.yml is kept as sentinly/unfinished-sentinly.yml");
+}
+
+/** The project's Firestore rules, unless the developer pointed at an API: with --start, or a --folder that has one. */
+function firebaseOf(dir: string, options: AutoOptions): FirebaseProject | undefined {
+  if (options.start) return undefined;
+  const folder = options.folder === undefined ? undefined : folderOf(dir, options.folder);
+  if (folder !== undefined && apiIn(dir, folder)) return undefined;
+  try {
+    return findFirebase(dir, folder);
+  } catch (err) {
+    // Rules that aren't where firebase.json says are only in the way of an API that's there.
+    if (err instanceof NoRulesError && !findApi(dir)) throw new AutoError(err.message);
+    if (err instanceof NoRulesError) return undefined;
+    throw err;
+  }
+}
+
+const RULES_HEADER = `# Written by Sentinly, which worked all of this out from your Firestore rules and your code.
+# Nothing needs filling in. Run sentinly again to see what changed since the last time.
+# assumptions says why it decided what it did. To correct one: sentinly --fix <id>, from the report.
+`;
+
+/** The first run on Firestore rules. */
+async function startFirebase(dir: string, project: FirebaseProject, options: AutoOptions, log: (l: string) => void, detail: (l: string) => void): Promise<AutoOutcome> {
+  const { model } = readProject(dir, project.rules);
+  // Before anything is written: what's missing on this computer is the first thing to say.
+  await findTools(dir, options.env ?? process.env);
+  const roles = model.kinds.map((k) => k.name);
+  log(`Found your Firestore rules in ${project.rules}: ${many(new Set(model.collections.filter((c) => !c.probe).map((c) => c.names.join("/"))).size, "collection")}, and ${many(roles.length, "kind")} of user (${roles.join(", ")})`);
+  log("Testing them in Firebase's local emulator, on an empty database. Your real Firebase project and its data aren't used");
+  const guesses = namedAccounts(model, guessRoles(roles));
+  ensureGitignore(dir);
+  keepUnfinished(dir, log);
+  const config = {
+    version: 1,
+    framework: "firebase",
+    firebase: { rules: project.rules },
+    roles,
+    can_access_others: guesses.filter((r) => r.decided).map((r) => r.about),
+    assumptions: guesses.length ? { roles: Object.fromEntries(guesses.map((r) => [r.about, { allowed: r.decided, confidence: r.confidence, reason: r.reason, by: r.by }])) } : {},
+  };
+  const path = join(dir, DEFAULT_CONFIG);
+  writeFileSync(path, RULES_HEADER + stringify(config, { lineWidth: 0 }));
+  let map: MapOutcome;
+  try {
+    map = await runMap({ cwd: dir, env: options.env ?? process.env, log: detail, force: true, decide: settlePublic({ first: true, ask: options.yes ? undefined : options.ask, log }) });
+  } catch (err) {
+    // The rules didn't even load: there's nothing to come back to.
+    if (err instanceof EmulatorError) rmSync(path, { force: true });
+    throw err;
+  }
+  return { kind: "map", map, copy: true, firebase: true, assumptions: map.assumptions, report: map.report, exit: 0 };
+}
 
 export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
   const dir = options.cwd ?? process.cwd();
@@ -245,10 +343,12 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
     for (const line of saved ?? []) log(line);
     const again = existsSync(lockPath(dir));
     log(again ? "Running again, to see what changed" : "Using your sentinly.yml");
-    const copy = Boolean(loaded.config.start);
+    const copy = runsApart(loaded.config);
+    const firebase = loaded.config.framework === "firebase";
+    if (firebase) log(`Testing ${loaded.config.firebase!.rules} in Firebase's local emulator. Your real Firebase project isn't used`);
     if (!copy) log(`There's no copy this time: ${env.SENTINLY_URL ? "with an address given" : "your sentinly.yml has no start"}, Sentinly uses your own app, running at ${loaded.config.app.url}`);
     const shared = { cwd: dir, env, log: detail, ...(copy ? {} : { confirm: { yes: Boolean(options.yes), ...(options.ask ? {} : { interactive: false }) } }) };
-    const where = { copy, ...(copy ? {} : { url: loaded.config.app.url }), ...(saved ? { saved } : {}) };
+    const where = { copy, ...(firebase ? { firebase: true as const } : {}), ...(copy ? {} : { url: loaded.config.app.url }), ...(saved ? { saved } : {}) };
     // Only in a file Sentinly wrote, and only until there's a first map, does a guess count by itself.
     const decide = settlePublic({ first: !again && copy && Boolean(loaded.config.assumptions), ask: options.yes ? undefined : options.ask, log });
     if (again) {
@@ -260,6 +360,8 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
   }
 
   if (corrections) throw new FixError("There's nothing to correct yet: Sentinly hasn't mapped this app. Run sentinly first.");
+  const rules = firebaseOf(dir, options);
+  if (rules) return startFirebase(dir, rules, options, log, detail);
   const project = projectOf(dir, options.folder);
   if (project.serverDatabase) {
     throw new AutoError(`Your app keeps its data in ${project.serverDatabase}. The one-command way needs a database it can throw away, and so far it can only do that for apps whose database is a file. Nothing was started or changed. ${GUIDED}`);
@@ -270,12 +372,7 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
   const { found, command, standIn } = await workOutApp(dir, project, options, log, detail);
 
   ensureGitignore(dir);
-  if (existsSync(path)) {
-    // Blanks nobody filled in, from an earlier init: kept, not thrown away.
-    mkdirSync(join(dir, STATE_DIR), { recursive: true });
-    renameSync(path, join(dir, STATE_DIR, "unfinished-sentinly.yml"));
-    log("Your unfinished sentinly.yml is kept as sentinly/unfinished-sentinly.yml");
-  }
+  keepUnfinished(dir, log);
   writeFileSync(path, HEADER + stringify(configFrom(project, { command, standIn }, found, guessRoles(found.roles)), { lineWidth: 0 }));
   log(`Trying every action as two of each kind of user (${found.roles.join(", ")}) and as someone signed out`);
   const map = await runMap({ cwd: dir, env, log: detail, force: true, decide: settlePublic({ first: true, ask: options.yes ? undefined : options.ask, log }) });
@@ -289,10 +386,10 @@ export function sayAssumptions(all: Assumption[]): string[] {
   const guesses = all.filter((a) => a.by === "guess");
   if (!guesses.length) return [];
   const unsure = guesses.filter((a) => a.confidence === "low");
-  const [actions, roles] = [guesses.filter((a) => a.kind === "public").length, guesses.filter((a) => a.kind === "role").length];
+  const [actions, roles] = [guesses.filter((a) => a.kind !== "role").length, guesses.filter((a) => a.kind === "role").length];
   const about = [actions ? `${many(actions, "guess")} about what's public` : "", roles ? `${many(roles, "guess")} about who's staff` : ""].filter(Boolean).join(" and ");
   const lines = [`Sentinly made ${about}. ${unsure.length ? `${unsure.length} ${unsure.length === 1 ? "is" : "are"} unsure. ` : ""}Check them in the report.`];
-  for (const a of unsure.slice(0, 3)) lines.push(`  ? ${a.kind === "public" ? `${a.about} counts as not public. If it's meant to be` : `${a.about} counts as not staff. If it is`}: npx sentinly --fix ${a.id}`);
+  for (const a of unsure.slice(0, 3)) lines.push(`  ? ${a.kind !== "role" ? `${a.about} counts as not ${a.kind === "shared" ? "for everyone signed in" : "public"}. If it's meant to be` : `${a.about} counts as not staff. If it is`}: npx sentinly --fix ${a.id}`);
   if (unsure.length < guesses.length) lines.push("If one is wrong: npx sentinly --fix <id>, with its id from the report.");
   return lines;
 }
@@ -301,6 +398,10 @@ function sayRisky(entries: LockEntry[], assumptions: Assumption[]): string[] {
   const red = entries.filter((e) => e.colour === "red");
   // Clean only because of a guess isn't clean yet.
   if (!red.length) return [assumptions.some((a) => a.by === "guess" && a.hides) ? "Nothing looks risky, as long as Sentinly's guesses are right." : "Nothing looks risky."];
+  if (red.some((e) => e.op)) {
+    const groups = groupFindings(red);
+    return ["", `${many(groups.length, "thing")} look${groups.length === 1 ? "s" : ""} risky:`, ...groups.slice(0, 10).map((list) => `  ✗ ${ruleSentence(list)}${list[0]!.rule ? ` (${ruleAt(list[0]!)})` : ""}`), ...(groups.length > 10 ? [`  … and ${groups.length - 10} more, in the report`] : [])];
+  }
   // One line per action: the same hole often shows up several ways.
   const byAction = new Map<string, LockEntry[]>();
   for (const e of red) byAction.set(e.action, [...(byAction.get(e.action) ?? []), e]);
@@ -322,7 +423,8 @@ export function formatAuto(o: AutoOutcome): string {
   const entries = written.lock.entries;
   const yellow = entries.filter((e) => e.colour === "yellow");
   const lines = ["", `${many(result.actions.length, "action")} tried in ${many(result.tries.filter((t) => t.result !== "skipped").length, "way")}.`];
-  lines.push(...sayRisky(entries, o.assumptions));
+  if (o.firebase && !result.actions.length) lines.push("Your rules don't let anybody do anything, and your code doesn't use any collection Sentinly could find, so there was nothing to try.");
+  else lines.push(...sayRisky(entries, o.assumptions));
   const looks = groupFindings(yellow).length;
   if (looks) lines.push(`${many(looks, "thing")} worth a look, in the report.`);
   const quiet = withoutEffect(entries).length;
@@ -331,7 +433,8 @@ export function formatAuto(o: AutoOutcome): string {
   if (result.skipped.length) lines.push(`${many(result.skipped.length, "action")} not tried. The report says why.`);
   if (guesses.length) lines.push("", ...guesses);
   lines.push("", `Report: ${o.report}`);
-  if (o.copy) lines.push(`The copy is deleted, and ${result.unwatched?.length ? "nothing Sentinly could watch touched your app and data" : "your app and data weren't touched"}. Run sentinly again any time to see what changed.`);
+  if (o.firebase) lines.push("It all ran in Firebase's emulator on this computer, which is stopped now. Your real Firebase project and its data weren't touched. Run sentinly again any time to see what changed.");
+  else if (o.copy) lines.push(`The copy is deleted, and ${result.unwatched?.length ? "nothing Sentinly could watch touched your app and data" : "your app and data weren't touched"}. Run sentinly again any time to see what changed.`);
   else {
     lines.push(own);
     if (result.leftovers.length) lines.push(`Couldn't clean up: ${result.leftovers.join("; ")}`);

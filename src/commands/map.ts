@@ -1,5 +1,6 @@
 // `sentinly map`: run every account against every action, save what happened,
 // and write the lock file (or sentinly.lock.new when one already exists).
+import { projectName } from "../report/project.js";
 import type { ConfirmOptions } from "../config/confirm.js";
 import { assumptionsOf, type Assumption } from "../config/assumptions.js";
 import { loadConfig } from "../config/load.js";
@@ -45,7 +46,7 @@ export async function runMap(options: MapOptions = {}): Promise<MapOutcome> {
   const all = old && options.scope ? mergeScoped(old.entries, entries, options.scope, loaded.config) : entries;
   const written = writeMapLock(loaded.dir, loaded.config, all, options.force, old);
   const assumptions = assumptionsOf(loaded.config, written.lock.entries);
-  const report = writeReport(loaded.dir, { run: result, lock: written.lock, assumptions, framework: frameworkOf(loaded.dir, loaded.config.framework) });
+  const report = writeReport(loaded.dir, { run: result, project: projectName(loaded.dir), lock: written.lock, assumptions, framework: frameworkOf(loaded.dir, loaded.config.framework) });
   return { result, saved, written, report, assumptions };
 }
 

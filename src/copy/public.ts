@@ -41,7 +41,7 @@ export interface Sign {
 const SKIP = new Set(["node_modules", "dist", "build", "out", "vendor", "sentinly", "coverage", "test", "tests", "__tests__", "__mocks__", "e2e", "venv", "__pycache__"]);
 const TESTS = /\.(test|spec|e2e|stories)\.[a-z]+$/;
 
-function filesIn(dir: string, wanted: RegExp, max: number, out: string[] = [], depth = 0): string[] {
+export function filesIn(dir: string, wanted: RegExp, max: number, out: string[] = [], depth = 0): string[] {
   if (depth > 8 || out.length >= max || !existsSync(dir)) return out;
   for (const name of readdirSync(dir).sort()) {
     if (name.startsWith(".") || out.length >= max) continue;
@@ -60,7 +60,7 @@ const shape = (method: string, path: string) => shapeOf(method.toUpperCase(), pl
 
 // ---------- the route's own code ----------
 
-interface RouteCode {
+export interface RouteCode {
   file: string;
   /** The sign-in check in front of it, on the route or put on everything after it: requireAuth. */
   guard?: string;
@@ -532,7 +532,7 @@ function saysPublic(comment: string, about: About): boolean {
 }
 
 /** What a route's own comments say about who it's for. */
-function commentSign(route: RouteCode, about: About): Sign | undefined {
+export function commentSign(route: RouteCode, about: About): Sign | undefined {
   const all = [...route.comments, ...route.inside];
   const wrong = all.find((c) => ADMITS.test(bare(c.text)));
   if (wrong) return { side: "private", weight: "says", reason: `a comment in ${wrong.file} says a check is missing` };
@@ -556,7 +556,7 @@ const ABOUT_WHO = /^(?:who(?:(?: can| may| is|['’]s)?(?: allowed(?: to)?)?(?: 
 const NO_CELL = new RegExp(String.raw`^(?:no|none|not ${NEEDED})$`, "i");
 const TEXT_PRIVATE = /\b(requires?|needs?|must|only)\b[^.]{0,30}\b(auth\w*|sign\w*|log\w*|session|token|account|admins?|staff|owner)\b|\b(signed|logged)[- ]in\b|\b(holes?|bugs?|vulnerab\w+|insecure|should)\b|\b401\b/i;
 /** A file about what's wrong, like HOLES.md. */
-const ABOUT_WRONGS = /holes?|todo|issues|problems|vulnerab|findings|pentest/i;
+export const ABOUT_WRONGS = /holes?|todo|issues|problems|vulnerab|findings|pentest/i;
 
 const NAMED = /\b(GET|POST|PUT|PATCH|DELETE) (\/[^\s`"'|),]*)/g;
 const named = (t: string) => [...t.matchAll(NAMED)].map((m) => [m[1]!, m[2]!] as [string, string]);
@@ -687,7 +687,7 @@ const DOES: Record<string, RegExp> = {
 };
 
 /** "Anyone can browse jobs without signing in": no route named, but the thing and what's done with it. */
-function wordsAbout(docs: Array<{ name: string; text: string }>): (method: string, thing: string | undefined) => Sign | undefined {
+export function wordsAbout(docs: Array<{ name: string; text: string }>): (method: string, thing: string | undefined) => Sign | undefined {
   const said = once(() =>
     docs.flatMap(({ name, text }) =>
       partsOf(text)
@@ -941,7 +941,7 @@ function readPages(files: Map<string, string>, prefix: string): Pages {
 /** Public when they're all there is to the path: /status is the app's, /patients/status is a patient's. */
 const PLAIN_PATH = /^(?:health|healthz|ping|status|version|sitemap(?:\.xml)?|robots\.txt|rss|feed)$/i;
 /** Something a visitor sends. Reading them gives what everybody else sent. */
-const SENT_WORD = /^(?:contact|newsletter|subscribe|unsubscribe)$/i;
+export const SENT_WORD = /^(?:contact|newsletter|subscribe|unsubscribe)$/i;
 /** Said by the last word of a path: nobody can be signed in before they've done it. */
 const SIGN_WORD = /^(log-?in|sign-?in|sign-?up|register|csrf|forgot-?password|reset-?password|verify-?email)$/i;
 const SIGN_PLACE = /^(auth|session|public)$/i;
@@ -967,8 +967,8 @@ function publicPath(method: string, path: string): { word: string; weight: Weigh
 }
 /** Is this what signs somebody in? Then "sends a session cookie" is what it does, not what it asks for. */
 const signsIn = ([method, path]: [string, string]) => method === "POST" && publicPath(method, placeholders(path))?.weight === "says";
-const CLOSED_WORD = /^(admin|internal|private|superuser)$/i;
-const OWN_WORD = /^(me|account|accounts|users?|members|customers|profiles?|settings|billing|invoices?|orders?|payments?|messages?|inbox|notifications?|keys|tokens?|sessions?|secrets?|export|receipts?|payouts?|documents?)$/i;
+export const CLOSED_WORD = /^(admin|internal|private|superuser)$/i;
+export const OWN_WORD = /^(me|account|accounts|users?|members|customers|profiles?|settings|billing|invoices?|orders?|payments?|messages?|inbox|notifications?|keys|tokens?|sessions?|secrets?|export|receipts?|payouts?|documents?)$/i;
 
 const words = (path: string) => path.split("/").filter((s) => s && !s.startsWith("{"));
 

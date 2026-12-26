@@ -15,6 +15,9 @@
     "fastapi",
     "django",
     "supabase",
+    "firebase",
+    "firestore",
+    "security-rules",
     "express"
   ],
   "license": "MIT",
