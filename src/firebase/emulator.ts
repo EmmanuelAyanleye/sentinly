@@ -425,6 +425,9 @@ async function startOnce(rules: string, tools: Tools, log: (line: string) => voi
 /** The line of the CLI's output that says what's wrong. */
 function whyNot(said: string): string {
   const plain = said.replace(/\u001b\[[\d;]*m/g, "");
-  const line = plain.split("\n").map((l) => l.trim()).filter((l) => /error|could not|unable|no longer supports|failed/i.test(l)).at(-1);
+  const lines = plain.split("\n").map((l) => l.trim()).filter(Boolean);
+  const at = lines.lastIndexOf(lines.filter((l) => /error|could not|unable|no longer supports|failed/i.test(l)).at(-1) ?? "");
+  // "Fatal error occurred:" has what happened on the next line.
+  const line = lines[at]?.endsWith(":") && lines[at + 1] ? `${lines[at]} ${lines[at + 1]!.replace(/,$/, "")}` : lines[at];
   return line ? `It said: ${line.replace(/^(error:|⚠|✖|i)\s*/i, "")}` : "Try it yourself with: firebase emulators:start --only firestore";
 }
