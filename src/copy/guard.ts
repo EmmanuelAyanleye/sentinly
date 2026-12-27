@@ -120,11 +120,22 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
       return apply(decode, decoder, [all]);
     } finally { closeSync(fd); }
   };
-  // What the guard writes itself isn't held to its own rules.
-  let mine = false;
-  const asGuard = (f) => { mine = true; try { return f(); } finally { mine = false; } };
+  // What the guard writes itself isn't held to its own rules. Node can run the app's code on the way there
+  // (it asks a path for its href), so it's known by a number that's new each time, in place of the file's
+  // permissions. Only the call that brings it is let through, once.
+  let pass;
+  let looking = false; // Until something looks, the number would be the permissions.
+  const asGuard = (usual, f) => {
+    if (!looking) return f(usual);
+    // The app's code may have been refused something on the way, and that's written down too.
+    const outer = pass;
+    pass = 0x10000000 + Math.floor(Math.random() * 0xe0000000);
+    try { return f(pass); } finally { pass = outer; }
+  };
+  const isGuards = (mode) => { if (pass === undefined || mode !== pass) return false; pass = undefined; return true; };
+  const makeFolder = (folder) => asGuard(0o777, (mode) => mkdirSync(folder, { recursive: true, mode }));
   const writeFile = (file, text, flag) => {
-    const fd = asGuard(() => openSync(file, flag || "w"));
+    const fd = asGuard(0o666, (mode) => openSync(file, flag || "w", mode));
     try { if (text) writeSync(fd, text); } finally { closeSync(fd); }
   };
   const later = (f, ...args) => apply(nextTick, process, [f, ...args]);
@@ -187,13 +198,27 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
   // A package manager installed on this computer may change its own files. Not a script with the same name
   // that the app wrote, or one that was made to load the app's code first.
   const ownOption = "--require " + JSON.stringify(__filename.split(path.sep).join("/"));
-  const LOADS = /(^|\s)(-r|--require|--import|--loader|--experimental-loader)(=|\s|$)/;
-  const managed = (() => {
+  const LOADS = /(^|\s)(-r|--require|--import|--loader|--experimental-loader|--experimental-(default-)?config-file|-[pe]+|--eval|--print|-i|--interactive)(=|\s|$)/;
+  const loads = (list) => list.some((a) => LOADS.test(a.replace(/_/g, "-")));
+  let managed = (() => {
     const script = String(process.argv[1] || "");
     if (!/(npm|npx|pnpm|yarn|corepack)(-cli)?(\.[cm]?js)?$/.test(script)) return false;
     const at = realOf(script);
-    return !under(at, root) && !temps.some((t) => under(at, t)) && !LOADS.test(String(process.env.NODE_OPTIONS || "").split(ownOption).join("")) && !texts(process.execArgv).some((a) => LOADS.test(a));
+    return !under(at, root) && !temps.some((t) => under(at, t)) && process._eval === undefined && !loads([String(process.env.NODE_OPTIONS || "").split(ownOption).join(""), ...texts(process.execArgv)]);
   })();
+  // It can still be told to run a file of the app's: npm with init-module, pnpm with .pnpmfile.cjs. From
+  // then on it's the app, whatever started it.
+  const runs = (file) => {
+    if (!managed || typeof file !== "string") return;
+    let at = file;
+    try { if (/^file:/i.test(at)) at = fileURLToPath(at); } catch { return; }
+    // A name that's no path is no file either: npm gives its own code some of those.
+    if (!isAbsolute(at) || /\0/.test(at)) return;
+    at = realOf(at);
+    if (!under(at, root) && !temps.some((t) => under(at, t)) && !/^\/dev\//.test(at)) return;
+    managed = false;
+    emptyHome();
+  };
   // Which of these it is decides what the app may do, so nobody but the guard changes them.
   const [notes, itself] = [realOf(control), realOf(__filename)];
 
@@ -258,15 +283,16 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
   } catch {}
 
   // The home folder is an empty one: some apps keep their data there. Package managers need the real one.
-  if (!managed) {
+  const emptyHome = () => {
     const home = path.join(root, ".sentinly-home");
-    asGuard(() => mkdirSync(home, { recursive: true }));
+    makeFolder(home);
     os.homedir = given(() => home);
     process.env.HOME = home;
     // Windows, and Linux when it's told to, name the folders for settings and caches one by one.
     for (const name of ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME"]) delete process.env[name];
     if (PLATFORM === "win32") Object.assign(process.env, { USERPROFILE: home, APPDATA: path.join(home, "AppData", "Roaming"), LOCALAPPDATA: path.join(home, "AppData", "Local") });
-  }
+  };
+  if (!managed) emptyHome();
 
   const mayChange = (p, follow, trusted = managed, whole = false) => {
     let text = textOf(asPath(p));
@@ -354,7 +380,7 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
     file = isUint8Array(file) ? textOf(new Uint8Array(file)) : file !== null && typeof file === "object" && file.href ? String(file.href) : file;
     if (typeof file !== "string" || isOurs(file.trim())) return file;
     const moved = path.join(root, ".sentinly-databases", file.trim().replace(/[?#].*$/, "").replace(/[^A-Za-z0-9.]+/g, "_"));
-    asGuard(() => mkdirSync(path.dirname(moved), { recursive: true }));
+    makeFolder(path.dirname(moved));
     note("moved", file);
     return moved;
   };
@@ -541,7 +567,9 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
     for (const name of Object.getOwnPropertyNames(b)) {
       const was = b[name];
       out[name] = typeof was !== "function" || FS_READS.test(name) ? was : given(function (...args) {
-        if (mine) return apply(was, b, args);
+        // Which argument has the permissions, for the two the guard uses itself.
+        const mode = name === "open" ? 2 : name === "mkdir" ? 1 : -1;
+        if (mode !== -1 && isGuards(args[mode])) { args[mode] = name === "open" ? 0o666 : 0o777; return apply(was, b, args); }
         // A number is a file that's open already.
         if (typeof args[0] === "number") return apply(was, b, args);
         for (const i of /^(rename|link|symlink|copyFile|cpSync\w+)$/.test(name) ? [0, 1] : [0]) if (i < args.length) args[i] = asPath(args[i]);
@@ -579,7 +607,30 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
   for (const name of ["send", "send6"]) last((raw("udp_wrap") || {}).UDP, name, () => { note("refused", "a UDP message"); return true; });
   // Node's own fs goes through this one, by when a path is a plain text: nothing can turn into something else any more.
   const beneath = raw("fs");
-  if (beneath) { fsBinding = guardedFs(beneath); for (const n of Object.keys(fsBinding)) if (fsBinding[n] !== beneath[n]) try { beneath[n] = fsBinding[n]; } catch {} }
+  if (beneath) { fsBinding = guardedFs(beneath); for (const n of Object.keys(fsBinding)) if (fsBinding[n] !== beneath[n]) try { beneath[n] = fsBinding[n]; } catch {} looking = beneath.open === fsBinding.open && beneath.mkdir === fsBinding.mkdir; }
+  if (managed) {
+    // Every way to run a file, before it's run. Node looks whether there's one with this first, for require and import.
+    if (beneath) {
+      const { internalModuleStat } = beneath;
+      beneath.internalModuleStat = given(function (...args) {
+        const what = apply(internalModuleStat, this, args);
+        const file = args.find((a) => typeof a === "string");
+        if (what === 0 && !/\.json$/i.test(file)) runs(file);
+        return what;
+      });
+    }
+    const compile = Module.prototype._compile;
+    Module.prototype._compile = given(function (code, file, ...rest) { file = String(file); runs(file); return apply(compile, this, [code, file, ...rest]); });
+    const vm = require("vm");
+    // The name is the option's, or is all there is.
+    const named = (args, i) => { const o = args[i]; if (o !== null && typeof o === "object") { args[i] = { ...o }; runs(args[i].filename); } else runs(o); return args; };
+    for (const name of ["runInThisContext", "runInNewContext", "runInContext", "compileFunction"]) {
+      const was = vm[name];
+      const at = { runInThisContext: 1, runInNewContext: 2, runInContext: 2, compileFunction: 2 }[name];
+      vm[name] = given(function (...args) { return apply(was, this, named(args, at)); });
+    }
+    vm.Script = instead(vm.Script, { construct: (T, args, N) => construct(T, named(args, 1), N) });
+  }
   const { ChannelWrap } = raw("cares_wrap") || {};
   if (ChannelWrap) for (const name of Object.getOwnPropertyNames(ChannelWrap.prototype)) if (/^(query|getHostBy)/.test(name)) last(ChannelWrap, name, (args) => { note("refused", String(args[1]) + " (a DNS lookup)"); return true; });
   // The inspector can open up any function, this guard's too. Profiles and snapshots don't need that.
@@ -728,7 +779,7 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
 
   // Stopping programs: only the copy's own.
   const started = path.join(control, "started");
-  try { asGuard(() => mkdirSync(started, { recursive: true })); } catch {}
+  try { makeFolder(started); } catch {}
   const isOurProcess = (pid) => {
     const known = (p) => p === PID || existsSync(path.join(control, "guarded", String(p))) || existsSync(path.join(started, String(p)));
     if (pid === -1) return false;

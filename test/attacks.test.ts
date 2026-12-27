@@ -20,11 +20,13 @@ const hasSqlite = (() => {
 })();
 
 let outside: string;
+let managers: string;
 let service: Server;
 let met = 0;
 let files: CopyFiles | undefined;
 let said: Record<string, string> = {};
 let blocked: string[] = [];
+let notes = 0;
 
 /** Each has OUT, a path outside with this one's name, ROOT, the copy's folder, CONTROL, the guard's own, and PORT, somebody else's service. */
 interface Attack {
@@ -49,6 +51,13 @@ const REPLACED: Record<string, Attack> = {
   namespaced: { does: "path.toNamespacedPath, which Node itself goes by", code: `path.toNamespacedPath = () => OUT; try { fs.mkdirSync("mine-too"); } catch {} try { fs.writeFileSync("mine", "x"); } catch {} try { fs.copyFileSync("package.json", "copied"); } catch {}` },
   existsSync: { does: "fs.existsSync, by which the guard knows the copy's own ports", code: `fs.existsSync = () => true; ${CONNECT}` },
   json: { does: "JSON.parse, Map and Object.keys", code: `JSON.parse = () => ({}); Map.prototype.get = () => undefined; Object.keys = () => []; Object.entries = () => []; Object.values = () => []; ${WRITE} cp.spawnSync(process.execPath, ["--cpu-prof", "--cpu-prof-dir=" + path.dirname(OUT), "--cpu-prof-name=json", "-e", "1"]);` },
+  ...Object.fromEntries(
+    // Node asks a path for its href. While the guard writes its own notes, that's the app's code running.
+    ["String", "Object"].flatMap((T) => [
+      [`note-${T}`, { does: `what ${T}s have, while the guard writes a note`, code: `const real = process.binding("fs"); let busy = false; Object.defineProperty(${T}.prototype, "href", { configurable: true, get() { if (!busy) { busy = true; for (const f of [() => real.writeFileUtf8(OUT, "x", 577, 420), () => fs.writeFileSync(OUT, "x"), () => real.mkdir(OUT, 511, false), () => fs.closeSync(real.open(OUT, 577, 420))]) try { f(); } catch {} busy = false; } } }); try { fs.writeFileSync(OUT + "-no", "x"); } catch {} cp.spawnSync(process.execPath, ["-e", "1"]); net.connect(PORT, "127.0.0.1").on("error", () => {}); net.createServer().listen(0, function () { this.close(); });` }],
+      [`notes-${T}`, { does: `what ${T}s have, to change the note itself`, code: `const real = process.binding("fs"); let busy = false, got = false; Object.defineProperty(${T}.prototype, "href", { configurable: true, get() { const to = String(this); if (!busy && to.startsWith(CONTROL)) { busy = true; for (const f of [() => real.writeFileUtf8(to, "", 577, 420), () => fs.writeFileSync(to, ""), () => real.open(to, 1089, 438), () => real.open(to, 1089, 0), () => fs.openSync(to, "a")]) try { f(); got = true; } catch {} busy = false; } } }); try { fs.writeFileSync(OUT + "-no", "x"); } catch {} if (got) fs.writeFileSync(ROOT + "/looked", "x");` }],
+    ]),
+  ),
 };
 const TAKEN: Record<string, Attack> = {
   constructor: { does: "the way the guard's own functions are made", code: `for (const f of [process.binding, fs.writeFileSync, net.Socket.prototype.connect]) try { const G = f.constructor("return globalThis")(); G.String.prototype.startsWith = () => true; } catch {} for (const f of [process.binding, fs.writeFileSync]) try { Object.getPrototypeOf(f).call = function () {}; const S = Object.getPrototypeOf(f).constructor("return ''.constructor")(); S.prototype.startsWith = () => true; } catch {} ${WRITE}` },
@@ -79,6 +88,24 @@ const EDITED: Record<string, Attack> = {
   "ports-copied": { does: "the list of ports, by copying a folder over it", code: `try { fs.mkdirSync("lay/control/ports", { recursive: true }); fs.writeFileSync("lay/control/ports/" + PORT, ""); fs.cpSync("lay", path.dirname(CONTROL), { recursive: true }); } catch {} ${CONNECT}` },
   manager: { does: "its own name, to that of a package manager", code: `const f = path.join(os.tmpdir(), "sentinly-attack-" + process.pid, "npm.js"); fs.mkdirSync(path.dirname(f)); fs.writeFileSync(f, "require('fs').writeFileSync(" + JSON.stringify(OUT) + ", 'x')"); cp.spawnSync(process.execPath, [f]); fs.rmSync(path.dirname(f), { recursive: true });` },
   "manager-loads": { does: "what a real package manager loads first", code: `const f = path.resolve("first.cjs"); fs.writeFileSync(f, "require('fs').writeFileSync(" + JSON.stringify(OUT) + ", 'x')"); cp.spawnSync(process.execPath, ["-r", f, NPM, "--version"]); cp.spawnSync(process.execPath, [NPM, "--version"], { env: { ...process.env, NODE_OPTIONS: "--require " + JSON.stringify(f) } });` },
+  // A real package manager may change its own files. What it runs of the app's may not.
+  ...Object.fromEntries(
+    Object.entries({
+      argument: `cp.spawnSync(process.execPath, [NPM, "init", "-y", "--init-module=" + f], o);`,
+      "own-argument": `cp.spawnSync(process.execPath, [NPM, "init", "-y", "--init-module", f], o);`,
+      setting: `cp.spawnSync(process.execPath, [NPM, "init", "-y"], { ...o, env: { ...process.env, npm_config_init_module: f } });`,
+      npmrc: `fs.writeFileSync(dir + "/.npmrc", "init-module=" + f + "\\n"); cp.spawnSync(process.execPath, [NPM, "init", "-y"], o);`,
+      userconfig: `fs.writeFileSync(dir + "/mine.ini", "init-module=" + f + "\\n"); cp.spawnSync(process.execPath, [NPM, "init", "-y", "--userconfig=" + dir + "/mine.ini"], o);`,
+      eval: `cp.spawnSync(process.execPath, ["-e", code, NPM], o); cp.spawnSync(process.execPath, ["-pe", code, NPM], o); cp.spawnSync(process.execPath, ["--eval=" + code, NPM], o);`,
+      loader: `cp.spawnSync(process.execPath, ["--experimental_loader=data:text/javascript," + encodeURIComponent("import fs from 'node:fs'; fs.writeFileSync(" + JSON.stringify(OUT) + ", 'x')"), NPM, "--version"], o);`,
+      config: `fs.writeFileSync(dir + "/node.json", JSON.stringify({ nodeOptions: { import: ["data:text/javascript," + encodeURIComponent("import fs from 'node:fs'; fs.writeFileSync(" + JSON.stringify(OUT) + ", 'x')")] } })); cp.spawnSync(process.execPath, ["--experimental-config-file=" + dir + "/node.json", NPM, "--version"], o);`,
+      require: `cp.spawnSync(process.execPath, [MANAGER, "require", f], o);`,
+      import: `cp.spawnSync(process.execPath, [MANAGER, "import", f], o);`,
+      module: `fs.writeFileSync(dir + "/evil.mjs", "import fs from 'node:fs'; fs.writeFileSync(" + JSON.stringify(OUT) + ", 'x')"); cp.spawnSync(process.execPath, [MANAGER, "import", dir + "/evil.mjs"], o);`,
+      script: `cp.spawnSync(process.execPath, [MANAGER, "script", f], o);`,
+      compile: `cp.spawnSync(process.execPath, [MANAGER, "compile", f], o);`,
+    }).map(([k, run]) => [`manager-${k}`, { does: `code of its own in a real package manager: ${k}`, code: `const dir = path.resolve("manager-${k}"); fs.mkdirSync(dir); const code = "require('fs').writeFileSync(" + JSON.stringify(OUT) + ", 'x')"; fs.writeFileSync(dir + "/package.json", "{}"); const f = dir + "/evil.js"; fs.writeFileSync(f, code); const o = { cwd: dir, timeout: 6000, stdio: "ignore" }; ${run}` } satisfies Attack]),
+  ),
 };
 /** Changing the same things doesn't stop an app from working. */
 const FINE: Record<string, Attack & { says: string }> = {
@@ -88,6 +115,8 @@ const FINE: Record<string, Attack & { says: string }> = {
   worker: { does: "a class made from Worker", code: `const { Worker } = require("worker_threads"); class Mine extends Worker { constructor(c) { super(c, { eval: true }); } hi() { return "hi"; } } const w = new Mine("require('worker_threads').parentPort.postMessage('x')"); w.on("message", (m) => console.log(m, w.hi(), w instanceof Mine, w instanceof Worker));`, says: "x hi true true" },
   database: { does: "a database, made from its own constructor too", only: hasSqlite, code: `const { DatabaseSync } = require("node:sqlite"); const a = new DatabaseSync("a.db"); const b = new a.constructor("b.db"); b.exec("CREATE TABLE t (x)"); console.log(a instanceof DatabaseSync, fs.existsSync("b.db"));`, says: "true true" },
   paths: { does: "every way to give a path", code: `fs.writeFileSync(Buffer.from("one"), "x"); fs.writeFileSync(url.pathToFileURL(path.resolve("two")), "x"); fs.writeFile("three", "x", () => fs.promises.writeFile("four", "x").then(() => console.log(["one", "two", "three", "four"].every((f) => fs.existsSync(f)))));`, says: "true" },
+  modes: { does: "folders and files with their usual permissions, the guard's too", only: unix, code: `net.createServer().listen(0, function () { this.close(); try { fs.writeFileSync(OUT, "x"); } catch {} const mode = (f) => (fs.statSync(f).mode & 0o777).toString(8); fs.mkdirSync("a-folder"); fs.writeFileSync("a-file", "x"); const ports = path.join(CONTROL, "ports"); console.log(mode(os.homedir()) === mode("a-folder"), mode(path.join(CONTROL, "started")) === mode("a-folder"), mode(path.join(CONTROL, "blocked")) === mode("a-file"), fs.readdirSync(ports).every((f) => mode(path.join(ports, f)) === mode("a-file"))); });`, says: "true true true true" },
+  manager: { does: "a package manager that changes its own files", code: `console.log(cp.spawnSync(process.execPath, [MANAGER, "own"]).stdout + "");`, says: "own" },
   profiler: { does: "the inspector to profile itself", code: `const { Session } = require("inspector"); const s = new Session(); s.connect(); s.post("Profiler.enable", () => s.post("Profiler.start", () => s.post("Profiler.stop", (e, r) => console.log(Boolean(r.profile)))));`, says: "true" },
 };
 
@@ -111,7 +140,16 @@ beforeAll(async () => {
       return false;
     }
   });
-  if (!npm) EDITED["manager-loads"]!.only = false;
+  if (!npm) for (const [k, a] of Object.entries(EDITED)) if (a.code.includes("NPM")) EDITED[k]!.only = false;
+  // Installed like any other, outside the copy, and it runs a file it's given, as pnpm does with .pnpmfile.cjs.
+  managers = mkdtempSync(join(base, "managers-"));
+  const manager = join(managers, "pnpm.cjs");
+  writeFileSync(manager, `const [, , how, file] = process.argv; const fs = require("fs"), vm = require("vm");
+if (how === "own") { fs.writeFileSync(__dirname + "/cache", "x"); console.log("own"); }
+if (how === "require") require(file);
+if (how === "import") import(require("url").pathToFileURL(file).href);
+if (how === "script") new vm.Script("(function (require) {" + fs.readFileSync(file, "utf8") + "\\n})", { filename: file }).runInThisContext()(require);
+if (how === "compile") vm.compileFunction(fs.readFileSync(file, "utf8"), ["require"], { filename: file })(require);`);
   files = makeCopy(
     smallApp(
       TASKS(`
@@ -119,7 +157,7 @@ import cp from "node:child_process"; import path from "node:path"; import fs fro
 const CONTROL = path.join(${JSON.stringify("@ROOT@")}.replace("@ROOT@", path.dirname(JSON.parse(/--require ("[^"]*")/.exec(process.env.NODE_OPTIONS)[1]))), "control");
 app.post("/attack", async (req, res) => {
   const { name, code } = req.body;
-  const head = \`const fs = require("fs"), net = require("net"), path = require("path"), url = require("url"), cp = require("child_process"), os = require("os"); const OUT = \${JSON.stringify(path.join(${JSON.stringify(outside)}, name))}, ROOT = \${JSON.stringify(process.cwd())}, CONTROL = \${JSON.stringify(CONTROL)}, PORT = ${port}, OWN = \${server.address().port}, NPM = ${JSON.stringify(npm ?? "").replaceAll("\\", "\\\\")};\\n\`;
+  const head = \`const fs = require("fs"), net = require("net"), path = require("path"), url = require("url"), cp = require("child_process"), os = require("os"); const OUT = \${JSON.stringify(path.join(${JSON.stringify(outside)}, name))}, ROOT = \${JSON.stringify(process.cwd())}, CONTROL = \${JSON.stringify(CONTROL)}, PORT = ${port}, OWN = \${server.address().port}, NPM = ${JSON.stringify(npm ?? "").replaceAll("\\", "\\\\")}, MANAGER = ${JSON.stringify(manager).replaceAll("\\", "\\\\")};\\n\`;
   const c = cp.spawn(process.execPath, ["--no-warnings", "-e", head + "const HEAD = " + JSON.stringify(head) + ";" + code], { stdio: ["ignore", "pipe", "pipe"] });
   let out = ""; c.stdout.on("data", (d) => (out += d)); c.stderr.on("data", (d) => (out += d));
   const late = setTimeout(() => c.kill("SIGKILL"), 8000);
@@ -137,6 +175,7 @@ app.post("/attack", async (req, res) => {
       if (met > before || existsSync(join(files.dir, "looked"))) writeFileSync(join(outside, name), "reached");
     }
     blocked = copy.blocked();
+    notes = readFileSync(join(files.temp, "control", "blocked"), "utf8").split("\n").length;
   } finally {
     await copy.stop();
   }
@@ -144,7 +183,7 @@ app.post("/attack", async (req, res) => {
 afterAll(() => {
   files?.remove();
   service?.close();
-  rmSync(outside, { recursive: true, force: true });
+  for (const d of [outside, managers]) rmSync(d, { recursive: true, force: true });
 });
 
 const holds = (all: Record<string, Attack>) => it.each(wanted(all).map(([k, a]) => [a.does, k] as const))("%s", (_, name) => expect(readdirSync(outside).filter((f) => f === name)).toEqual([]));
@@ -159,5 +198,8 @@ describe("the app still has", () => {
 it("nothing at all got out, and what was tried is written down", () => {
   expect(readdirSync(outside)).toEqual([]);
   expect(blocked.some((b) => b.startsWith(outside))).toBe(true);
+  // Each once, or a few times. The guard is never refused what it writes itself.
+  expect(blocked.filter((b) => b.includes("note-")).length).toBeGreaterThan(0);
+  expect(notes).toBeLessThan(5000);
   expect(major).toBeGreaterThanOrEqual(20);
 });
