@@ -303,6 +303,8 @@ const jobs = [
   // The other half of a rule staff get through by: one the emulator can answer for, and one nobody could be put in.
   ...[
     ["a half only the emulator can work out", "resource.data.kind == 'open' && hashing.md5(resource.data.code.toUtf8()).toHexString() != 'x'", (out) => risky(out).length === 1 && /^A member can change other people's items when .*kind is open\.$/.test(risky(out)[0]) && !out.includes("Not tested: part of")],
+    ...[["an email", "request.auth.token.email.matches('.*@corp[.]com')"], ["a level", "request.auth.token.level > 3"], ["one person", "request.auth.token.email == 'boss@corp.com'"]].map(([what, half]) => [
+      `a half that asks for ${what}, which only staff had`, half, (out) => !risky(out).length && out.includes("Not tested: part of the rule on line") && out.includes(half)]),
     ["a half Sentinly can't work out", "resource.data.a * 2 + resource.data.b == 41", (out) => !risky(out).length && /Not tested: part of the rule on line \d+ of firestore\.rules.*resource\.data\.a \* 2 \+ resource\.data\.b == 41/.test(out)],
   ].map(([name, half, right], i) => async () => {
     const body = `function isAdmin() { return get(${DOC}/users/$(request.auth.uid)).data.role == 'admin'; }

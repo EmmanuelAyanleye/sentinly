@@ -238,9 +238,12 @@ export class RulesRun {
       if (ref.in === "var") return true;
       if ((ref.in === "old" || ref.in === "fresh") && roots.has(ref.path[0] ?? "")) return true;
       if (ref.in !== "doc") return false;
-      // What makes somebody the kind of user they are stays as it is.
-      return this.factPlaces.has(`${ref.doc}|${ref.path[0] ?? ""}`);
+      return this.isFact(ref);
     };
+  }
+  /** What makes somebody the kind of user they are stays as it is. */
+  private isFact(ref: Ref): boolean {
+    return ref.in === "doc" && this.factPlaces.has(`${ref.doc}|${ref.path[0] ?? ""}`);
   }
 
   private state(op: Op, path: string, caller: Person | undefined, extra: Partial<State> = {}): State {
@@ -1093,9 +1096,12 @@ export class RulesRun {
           if (!this.concerns(allow, vars, op, path)) continue;
           for (const way of waysOf(allow.condition, envOf(allow))) {
             let nearest: Leaf[] | undefined;
+            // Somebody who's let in as staff anyway says nothing about others this lets in.
+            const staff = way.flatMap((l) => this.go.model.alongside.get(l.expr.at) ?? []);
             for (const st of states) {
-              // With a free hand: what isn't a caller's to decide is known well enough, and was tried as somebody else.
-              const [best] = mendAll(way, { ...st, vars }, { own: true }, 4);
+              if (staff.includes(this.people.find((p) => p.me === st.me)?.role ?? "")) continue;
+              // With a free hand, but for who they are: what else isn't a caller's to decide was tried as somebody else.
+              const [best] = mendAll(way, { ...st, vars }, { own: true, frozen: (ref) => this.isFact(ref) }, 4);
               const missing = unmet(way, best!.state);
               if (!nearest || missing.length < nearest.length) nearest = missing;
               if (!nearest.length) break;
@@ -1114,7 +1120,7 @@ export class RulesRun {
     const list = (all: Set<string>) => [...all].join(", ").replace(/, ([^,]*)$/, " and $1");
     return [...found.values()].map(({ allow, does, asks }) => {
       const texts = [...asks].slice(0, 3).map((t) => (t.length > 160 ? `${t.slice(0, 160)}…` : t));
-      return `part of the rule on line ${allow.line} of ${this.go.file}. It also lets somebody ${list(does)} records depending on ${texts.join(", and on ")}, and Sentinly couldn't work out how to get in that way. Look at that part yourself`;
+      return `part of the rule on line ${allow.line} of ${this.go.file}. It also lets somebody ${list(does)} records depending on ${texts.join(", and on ")}, and nobody Sentinly tried got in by that part alone. Look at that part yourself`;
     });
   }
 

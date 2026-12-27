@@ -52,6 +52,47 @@ describe("half of a rule Sentinly couldn't work out", () => {
   });
 });
 
+describe("half of a rule that depends on who's signed in", () => {
+  it.each([
+    ["an email of a kind", "(request.auth != null && request.auth.token.email.matches('.*@corp[.]com'))", "request.auth.token.email.matches('.*@corp[.]com')"],
+    ["a number in their sign-in", "(request.auth != null && request.auth.token.level > 3)", "request.auth.token.level > 3"],
+    ["one email", "request.auth.token.email == 'boss@corp.com'", "request.auth.token.email == 'boss@corp.com'"],
+    ["one account", "request.auth.uid == 'boss'", "request.auth.uid == 'boss'"],
+    ["a number in their own document", `get(${DOC}/users/$(request.auth.uid)).data.level > 3`, ".data.level > 3"],
+    ["part of their email", "request.auth.token.email.split('@')[1] == 'corp.com'", "request.auth.token.email.split('@')[1] == 'corp.com'"],
+  ])("is said, when only somebody who's staff anyway had it: %s", async (_, half, words) => {
+    // Whichever is written first.
+    for (const rules of [items(`isAdmin() || ${half}`), items(`${half} || isAdmin()`)]) {
+      const r = await tryRules(rules);
+      expect(changed(r)).toEqual(expect.arrayContaining(["admin"]));
+      expect(changed(r)).not.toContain("member");
+      expect(r.halves).toHaveLength(1);
+      expect(r.halves[0]).toContain(words);
+      expect(r.halves[0]).toMatch(/change records depending on .*nobody Sentinly tried got in by that part alone/);
+      expect(copyLimits({ notTested: r.halves })[0]).toMatch(/^Not tested: part of the rule on line/);
+    }
+  });
+
+  it.each([
+    ["the rules have a name for them", `isAdmin() || isBoss()`, "function isBoss() { return request.auth.token.email == 'boss@corp.com'; }"],
+    ["the rules call them admins too", "isStaff()", `function isStaff() { return isAdmin() || isRoot(); }\nfunction isRoot() { return isAdminMail(); }\nfunction isAdminMail() { return request.auth.token.email == 'boss@corp.com'; }`],
+    ["everybody has it", "isAdmin() || request.auth.token.email_verified == true", ""],
+  ])("isn't said when %s", async (_, update, more) => {
+    expect((await tryRules(items(update, more))).halves).toEqual([]);
+  });
+
+  it("isn't said when it's all there is, as somebody with only that was tried", async () => {
+    const r = await tryRules(inRules("match /items/{id} { allow read: if request.auth != null; allow create: if request.resource.data.owner == request.auth.uid; allow update: if resource.data.owner == request.auth.uid || request.auth.token.level > 3; }"));
+    expect(changed(r)).toEqual(expect.arrayContaining(["admin"]));
+    expect(r.halves).toEqual([]);
+  });
+
+  it("isn't said of two accounts by their ids, each tried on its own", async () => {
+    const r = await tryRules(inRules("match /items/{id} { allow read: if request.auth != null; allow create: if request.resource.data.owner == request.auth.uid; allow update: if request.auth.uid == 'one' || request.auth.uid == 'two'; }"));
+    expect(r.halves).toEqual([]);
+  });
+});
+
 describe("nothing is said about a rule that was tried in full", () => {
   it.each([
     ["the owner, or staff", "isAdmin() || resource.data.owner == request.auth.uid"],
