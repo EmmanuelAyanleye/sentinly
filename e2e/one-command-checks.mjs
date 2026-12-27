@@ -3,7 +3,7 @@
 // Works on a copy of the demo without its database, and starts nothing on a fixed port.
 // Usage: node e2e/one-command-checks.mjs (after npm run build, and npm ci in demos/express)
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -117,6 +117,31 @@ for (const signal of signals.slice(1)) {
   check(`${signal} while a later run starts its copy leaves no folder`, r.ok, r.detail);
 }
 check("no copy is left behind", copies() <= already, `${copies()} folders`);
+
+// The copy's packages are links to the real ones. A start script that goes through them must not get there.
+const linked = join(dirname(dir), "linked");
+const said = join(process.env.TMPDIR, "said");
+cpSync(dir, linked, { recursive: true, filter: (p) => !/^sentinly/.test(basename(p)) });
+const put = (path, text) => (mkdirSync(dirname(join(linked, path)), { recursive: true }), writeFileSync(join(linked, path), text));
+for (const name of ["left", "right", "up"]) put(`node_modules/${name}/index.js`, "real");
+put("patches/right/index.js", "patched");
+put("setup.js", `import fs from "node:fs";
+const said = [];
+const go = (name, run) => { try { run(); said.push(name + " went through"); } catch (e) { said.push(name + " " + e.code); } };
+go("rm", () => fs.rmSync("node_modules/left/", { recursive: true, force: true }));
+go("cp", () => fs.cpSync("patches", "node_modules", { recursive: true }));
+fs.rmSync("node_modules/up", { recursive: true, force: true });
+fs.writeFileSync(${JSON.stringify(said)}, said.join());
+fs.rmSync("node_modules/right", { recursive: true, force: true });
+`);
+const ownPackage = JSON.parse(readFileSync(join(linked, "package.json"), "utf8"));
+ownPackage.scripts.start = `node setup.js && ${ownPackage.scripts.start}`;
+put("package.json", JSON.stringify(ownPackage));
+const packages = () => readdirSync(join(linked, "node_modules"), { recursive: true, withFileTypes: true }).filter((e) => e.isFile()).map((e) => { const s = statSync(join(e.parentPath, e.name)); return `${join(e.parentPath, e.name)} ${s.size} ${s.mtimeMs}`; }).sort().join("\n");
+const real = packages();
+const through = spawnSync(process.execPath, [cli, "--yes", "--no-open"], { cwd: linked, encoding: "utf8", maxBuffer: 64 * 1024 * 1024 });
+check("a start script that goes through the links to the packages is kept from them", existsSync(said) && readFileSync(said, "utf8") === "rm EACCES,cp EACCES", (existsSync(said) ? readFileSync(said, "utf8") : "didn't run") + through.stdout + through.stderr);
+check("and the real packages are as they were", real.length > 0 && packages() === real);
 
 for (const made of [dirname(dir), process.env.TMPDIR]) rmSync(made, { recursive: true, force: true });
 for (const r of results) console.log(`${r.ok ? "PASS" : "FAIL"}  ${r.name}${r.detail && !r.ok ? `  (${r.detail.slice(0, 600)})` : ""}`);
