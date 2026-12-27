@@ -13,7 +13,7 @@ import { withoutSecrets } from "./hidden.js";
 import { aboutCaller, envOf, fieldsIn, fillIn, rulesFor, singular, tiesAt, type Collection, type Fact, type Kind, type Model, type Part, type Tie } from "./model.js";
 import { neverTrue, OPS, type Allow, type Op } from "./rules.js";
 import { stricterThan, type Locked } from "./stricter.js";
-import { copyData, holds, isData, other, refOf, sameValue, solve, Time, valueAt, waysOf, type Data, type Leaf, type Me, type Ref, type State, type V, type Wishes } from "./solve.js";
+import { copyData, holds, isData, mendAll, other, refOf, sameValue, solve, Time, unmet, valueAt, waysOf, type Data, type Leaf, type Me, type Ref, type State, type V, type Wishes } from "./solve.js";
 
 export interface Person {
   label: string;
@@ -25,6 +25,8 @@ export interface Tries {
   tries: Try[];
   people: Person[];
   partly: Array<{ action: string; reason: string }>;
+  /** The parts of rules that nobody got through by, as Sentinly couldn't work out what they ask for. */
+  halves: string[];
   /** Rules that let somebody into any collection at all, by ruleKey. */
   wild: string[];
   /** What a stricter rule is about too, by action: "line 8 is stricter about /settings/stripe". */
@@ -108,6 +110,8 @@ interface Attempt {
   state: State;
   allow: Allow | undefined;
   sure: boolean;
+  /** All but what only the emulator can tell. */
+  open?: boolean;
 }
 
 export interface Going {
@@ -130,6 +134,8 @@ export class RulesRun {
   private readonly records = new Map<string, Found>();
   private readonly factPlaces = new Set<string>();
   private readonly locked = new Map<string, string>();
+  /** Parts of conditions Sentinly can't work out, by action, that the emulator said yes to. */
+  private readonly saidYes = new Set<string>();
   /** The documents that say who everybody is, as they were made. */
   private readonly made: Record<string, Data> = {};
 
@@ -491,6 +497,7 @@ export class RulesRun {
       answer = await send(state, extra);
       if (!through(answer)) continue;
       const t = this.note(c, op, action, "main", caller, target, owner, op === "list" ? parentOf(path) : path, answer, true);
+      this.passed(op, action, state);
       tellRead(t, answer, this.db[path]!);
       if (op === "delete") await this.restore([path]);
       if (!own) await this.blame(t, op, path, state, () => send(state, extra), c, { op });
@@ -502,13 +509,14 @@ export class RulesRun {
     const seen = new Set<string>();
     for (const w of ways) {
       const when = this.changes(w.state, path);
-      if (!w.sure || !when || seen.has(when) || seen.size >= 3) continue;
+      if (!(w.sure || w.open) || !when || seen.has(when) || seen.size >= (w.sure ? 3 : 5)) continue;
       seen.add(when);
       const extra = op === "list" ? this.conditionFilters(c, w) : [];
       const got = await this.within(w.state, path, async () => {
         const a = await send(w.state, extra);
         if (!through(a)) return false;
         const t = this.note(c, op, action, `when:${when}`, caller, target, owner, op === "list" ? parentOf(path) : path, a, true);
+        this.passed(op, action, w.state);
         tellRead(t, a, w.state.old!);
         const back = () => (op === "delete" ? this.admin([{ set: path, data: w.state.old! }]) : Promise.resolve());
         await back();
@@ -598,18 +606,19 @@ export class RulesRun {
       return seen.has(key) ? false : seen.add(key);
     };
     const now = ways.filter((w) => !this.changes(w.state, path)).filter(fresh);
-    const later = own ? [] : ways.filter((w) => w.sure && this.changes(w.state, path)).filter(fresh);
+    const later = own ? [] : [...ways.filter((w) => w.sure), ...ways.filter((w) => w.open)].filter((w) => this.changes(w.state, path)).filter(fresh);
     const send = (state: State) => this.go.emulator.write([{ set: path, data: state.fresh!, when: "there" }], caller?.me);
     const sentAs = (state: State) => this.shownChange(state.old!, state.fresh!);
     // With no rule that could, one try is enough to see it refused.
     const sure = now.some((w) => w.sure);
-    const plain = sure ? now.filter((w) => w.sure).slice(0, 6) : now.length ? now.slice(0, 3) : [{ state: first!, allow: undefined, sure: false }];
+    const plain = sure ? [...now.filter((w) => w.sure).slice(0, 6), ...now.filter((w) => w.open).slice(0, 2)] : now.length ? now.slice(0, 3) : [{ state: first!, allow: undefined, sure: false }];
     let answer: Answer | undefined;
     for (const { state } of plain) {
       answer = await send(state);
       if (answer.status !== 200) continue;
       const t = this.note(c, "update", action, "main", caller, target, owner, path, answer, true);
       t.request.body = sentAs(state);
+      this.passed("update", action, state);
       await this.restore([path]);
       if (!own) await this.blame(t, "update", path, state, () => send(state), c, { op: "update" });
       return this.restore([path]);
@@ -619,15 +628,16 @@ export class RulesRun {
     // Anybody may make it theirs: nothing's worse. When that only goes for some records, a plain change of them may be.
     if (taken?.pass === "takes") return;
     const states = new Set<string>();
-    for (const { state } of later) {
+    for (const { state, sure: known } of later) {
       const when = this.changes(state, path);
-      if (states.size >= 3 && !states.has(when)) continue;
+      if (states.size >= (known ? 3 : 5) && !states.has(when)) continue;
       states.add(when);
       const got = await this.within(state, path, async () => {
         const a = await send(state);
         if (a.status !== 200) return false;
         const t = this.note(c, "update", action, `when:${when}`, caller, target, owner, path, a, true);
         t.request.body = sentAs(state);
+        this.passed("update", action, state);
         await this.admin([{ set: path, data: state.old! }]);
         await this.blame(t, "update", path, state, () => send(state), c, { op: "update" });
         if (taken) this.tries.splice(this.tries.indexOf(taken), 1);
@@ -823,6 +833,7 @@ export class RulesRun {
         if (answer.status !== 200) continue;
         const t = this.note(c, "create", action, "main", caller, target, owner, path, answer, true);
         t.request.body = this.shown(state.fresh!);
+        this.passed("create", action, state);
         if (!own) {
           await start();
           await this.blame(t, "create", path, state, () => send(state), c, { op: "create" });
@@ -1016,7 +1027,7 @@ export class RulesRun {
     const ranks = new Map([ANONYMOUS, ...this.go.roles].map((r, i) => [r, i]));
     const split = (a: string) => ({ method: a.slice(0, a.indexOf(" ")), path: a.slice(a.indexOf(" ") + 1) });
     this.tries.sort((a, b) => compareActions(split(a.action), split(b.action)) || ranks.get(a.role)! - ranks.get(b.role)! || (a.target < b.target ? -1 : a.target > b.target ? 1 : 0));
-    return { tries: this.tries, people: this.people, partly: this.partly(), wild: [...new Set(this.tries.filter((t) => t.rule && t.action.includes("/{collection}")).map((t) => ruleKey(t.rule!)))], locked: this.locked, about: this.about() };
+    return { tries: this.tries, people: this.people, partly: this.partly(), halves: this.halves(), wild: [...new Set(this.tries.filter((t) => t.rule && t.action.includes("/{collection}")).map((t) => ruleKey(t.rule!)))], locked: this.locked, about: this.about() };
   }
 
   /** Could this rule ever be about this path? isContent(col) can't, when the collection isn't on its list. */
@@ -1046,6 +1057,64 @@ export class RulesRun {
           return op === "list" && through(`GET ${c.shown}`) ? rules.some(({ allow }) => !allow.ops.includes("get")) : rules.length > 0;
         })
         .map(({ action }) => ({ action, reason: "your rules let somebody do this, but nobody Sentinly tried got through, not even with a record of their own. Either the rule can never be true, or Sentinly didn't work out what it asks for, so look at that one yourself" }));
+    });
+  }
+
+  /** Somebody got through: where that wasn't by a way Sentinly knows to hold, it was by one with a part it can't work out. */
+  private passed(op: Op, action: string, state: State): void {
+    const ways = rulesFor(this.go.model.rules, op, segments(state.path)).flatMap(({ allow, vars }) => waysOf(allow.condition, envOf(allow)).map((way) => ({ way, st: { ...state, vars } })));
+    if (ways.some(({ way, st }) => !unmet(way, st).length)) return;
+    for (const { way, st } of ways) {
+      const missing = unmet(way, st);
+      if (missing.every((l) => holds(l.expr, l.env, st) === undefined)) for (const l of missing) this.saidYes.add(`${action}|${l.expr.at}`);
+    }
+  }
+
+  /**
+   * The ways a rule lets people in that nobody Sentinly made could be put in, whatever it did to the
+   * records. Somebody getting through by another way, like staff, says nothing about these.
+   */
+  private halves(): string[] {
+    if (this.go.scope.roles?.length) return [];
+    const found = new Map<string, { allow: Allow; does: Set<string>; asks: Set<string> }>();
+    for (const c of this.go.model.collections) {
+      const record = this.records.get(`${c.key}|${this.people[0]!.label}`)!;
+      const { path } = record;
+      for (const { op, action } of actionsOf(c)) {
+        // Where nobody got through at all, that's said instead.
+        if (!this.wants(action) || !this.tries.some((t) => t.action === action && t.result === "allowed")) continue;
+        const old = this.db[path] ?? record.sent;
+        const states = [undefined, ...this.people].flatMap((p): State[] => {
+          if (op === "create") return [this.state(op, path, p, { old: null, fresh: copyData(record.sent) })];
+          if (op !== "update") return [this.state(op, path, p, { old })];
+          return this.changeable(c, path, false).slice(0, 4).map((k) => this.state(op, path, p, { old, fresh: { ...copyData(old), [k]: other(old[k], k) } }));
+        });
+        for (const { allow, vars } of rulesFor(this.go.model.rules, op, segments(path))) {
+          if (!this.concerns(allow, vars, op, path)) continue;
+          for (const way of waysOf(allow.condition, envOf(allow))) {
+            let nearest: Leaf[] | undefined;
+            for (const st of states) {
+              // With a free hand: what isn't a caller's to decide is known well enough, and was tried as somebody else.
+              const [best] = mendAll(way, { ...st, vars }, { own: true }, 4);
+              const missing = unmet(way, best!.state);
+              if (!nearest || missing.length < nearest.length) nearest = missing;
+              if (!nearest.length) break;
+            }
+            const asks = (nearest ?? []).filter((l) => !this.saidYes.has(`${action}|${l.expr.at}`));
+            if (!asks.length) continue;
+            const key = `${allow.line}|${allow.text}`;
+            const one = found.get(key) ?? { allow, does: new Set<string>(), asks: new Set<string>() };
+            one.does.add({ get: "read", list: "read", create: "add", update: "change", delete: "delete" }[op]);
+            for (const l of asks) one.asks.add(withoutSecrets(this.go.rulesText.slice(l.expr.at, l.expr.end).replace(/\s+/g, " "), this.go.model.rules.secrets));
+            found.set(key, one);
+          }
+        }
+      }
+    }
+    const list = (all: Set<string>) => [...all].join(", ").replace(/, ([^,]*)$/, " and $1");
+    return [...found.values()].map(({ allow, does, asks }) => {
+      const texts = [...asks].slice(0, 3).map((t) => (t.length > 160 ? `${t.slice(0, 160)}…` : t));
+      return `part of the rule on line ${allow.line} of ${this.go.file}. It also lets somebody ${list(does)} records depending on ${texts.join(", and on ")}, and Sentinly couldn't work out how to get in that way. Look at that part yourself`;
     });
   }
 

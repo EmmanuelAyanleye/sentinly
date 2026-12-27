@@ -298,7 +298,22 @@ const jobs = [
   },
   ...Object.entries(SHAPES).map(([name, [body, sentences]], i) => async () => {
     const r = await run(project(`shape-${i}`, { "firestore.rules": rules(body) }), ["--yes", "--no-open"]);
-    check(name, r.code === 0 && same(risky(r.out), sentences) && !r.out.includes("[hidden]") && !r.out.includes("Nobody got through"), r.out);
+    check(name, r.code === 0 && same(risky(r.out), sentences) && !r.out.includes("[hidden]") && !r.out.includes("Nobody got through") && !r.out.includes("Not tested: part of"), r.out);
+  }),
+  // The other half of a rule staff get through by: one the emulator can answer for, and one nobody could be put in.
+  ...[
+    ["a half only the emulator can work out", "resource.data.kind == 'open' && hashing.md5(resource.data.code.toUtf8()).toHexString() != 'x'", (out) => risky(out).length === 1 && /^A member can change other people's items when .*kind is open\.$/.test(risky(out)[0]) && !out.includes("Not tested: part of")],
+    ["a half Sentinly can't work out", "resource.data.a * 2 + resource.data.b == 41", (out) => !risky(out).length && /Not tested: part of the rule on line \d+ of firestore\.rules.*resource\.data\.a \* 2 \+ resource\.data\.b == 41/.test(out)],
+  ].map(([name, half, right], i) => async () => {
+    const body = `function isAdmin() { return get(${DOC}/users/$(request.auth.uid)).data.role == 'admin'; }
+    match /users/{uid} { allow read: if request.auth.uid == uid; allow create: if request.auth.uid == uid && request.resource.data.role == 'member'; }
+    match /items/{id} {
+      allow read: if resource.data.owner == request.auth.uid;
+      allow create: if request.resource.data.owner == request.auth.uid;
+      allow update: if isAdmin() || (request.auth != null && ${half});
+    }`;
+    const r = await run(project(`half-${i}`, { "firestore.rules": rules(body) }), ["--yes", "--no-open"]);
+    check(name, r.code === 0 && right(r.out), r.out);
   }),
   // The fix, pasted in, on the emulator itself: whoever is in the team can still change it, whoever changed it last.
   ...[

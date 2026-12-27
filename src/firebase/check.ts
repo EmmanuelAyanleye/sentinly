@@ -67,7 +67,7 @@ export async function runFirebase(loaded: LoadedConfig, options: { scope?: Scope
   try {
     const warnings = await emulator.useRules(rules.text);
     const run = new RulesRun({ rulesText: rules.text, file, model, roles: config.roles, staff: config.can_access_others ?? [], emulator, scope: options.scope ?? {}, log, keepAnswers: Boolean(options.keepAnswers) });
-    const { tries, people, partly, about, wild, locked } = await run.run();
+    const { tries, people, partly, halves, about, wild, locked } = await run.run();
     loaded.firestore = { about, wild, locked };
     const actions = model.collections.flatMap((c) => actionsOf(c).map((a) => a.action));
     return {
@@ -83,7 +83,7 @@ export async function runFirebase(loaded: LoadedConfig, options: { scope?: Scope
       tries,
       skipped: [],
       ...(partly.length ? { partly } : {}),
-      notTested: leftOut(dir, file, model, config.roles),
+      notTested: [...leftOut(dir, file, model, config.roles), ...halves],
       ...(warnings.length ? { warnings } : {}),
       leftovers: [],
       reset: { before: false, after: false },
