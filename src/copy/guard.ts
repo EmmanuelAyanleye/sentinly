@@ -1136,10 +1136,15 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
   const CHANNEL = /^NODE_CHANNEL_(FD|SERIALIZATION_MODE)=/;
   const asked = (o) => JSON.stringify([o.file, o.cwd ?? null, o.args || [], (o.envPairs || []).filter((e) => !CHANNEL.test(e))]);
   last((raw("process_wrap") || {}).Process, "spawn", (args) => {
-    const o = (args[0] = { ...args[0] });
-    if (o.args) o.args = texts(o.args);
-    if (o.envPairs) o.envPairs = texts(o.envPairs);
-    if (approved !== undefined && asked(o) === approved) return false;
+    // One object with everything in it, or in newer Nodes the file, its arguments, the folder and the settings apart.
+    const apart = typeof args[0] !== "object" || args[0] === null;
+    const o = apart ? { file: args[0], args: args[1], cwd: args[2], envPairs: args[3] } : { ...args[0] };
+    if (Array.isArray(o.args)) o.args = texts(o.args);
+    if (Array.isArray(o.envPairs)) o.envPairs = texts(o.envPairs);
+    if (!apart) args[0] = o;
+    else if (typeof o.file === "string") [args[1], args[3]] = [o.args, o.envPairs];
+    // While something that was looked at is being started, a way of saying it that isn't known here is Node's own.
+    if (approved !== undefined && (typeof o.file !== "string" || asked(o) === approved)) return false;
     note("blocked", "a program started from under Node's own functions: " + String(o.file));
     return true;
   });
