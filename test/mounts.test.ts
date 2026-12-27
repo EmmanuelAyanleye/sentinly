@@ -2,8 +2,8 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { parse } from "yaml";
-import { runAuto } from "../src/commands/auto.js";
+import { parse, stringify } from "yaml";
+import { formatAuto, runAuto } from "../src/commands/auto.js";
 import { detect, runInit } from "../src/commands/init.js";
 import { publicGuesser } from "../src/copy/public.js";
 import { tempDir } from "./helpers.js";
@@ -303,6 +303,72 @@ describe("a mount path that can't be read", () => {
     // One nobody mounts, as far as can be seen.
     expect(read({ "server.js": `${APP}app.use("/orders", require("./orders"));\napp.use("/more", require("./more"));`, ...files, "more.js": NOTES }).hidden!.map((x) => [x.action, x.where, x.why])[0]).toEqual(["GET /", "notes.js line 2", "unmounted"]);
   });
+
+  const LOOP = 'app.use("/", require("./routes/auth"));\nconst defaultRoutes = [{ path: "/notes", route: require("./routes/notes") }, { path: "/orders", route: require("./routes/orders") }];\ndefaultRoutes.forEach((r) => app.use(r.path, r.route));';
+  const both = { "routes/orders.js": RECORDS("item", true) };
+  it("isn't guessed in a loop either, when the rest is on the app itself", async () => {
+    const dir = notesApp(LOOP, both);
+    const first = await runAuto({ cwd: dir, env: {} });
+    expect(first.map!.result.actions.filter((a) => /^\w+ \/(\{id\})?$/.test(a))).toEqual([]);
+    const skipped = first.map!.result.skipped.filter((s) => /server\.js line 6/.test(s.reason));
+    expect(skipped.map((s) => s.action).sort()).toEqual(["GET /", "GET /", "GET /{id}", "GET /{id}", "POST /", "POST /"]);
+    expect(skipped.filter((s) => s.reason.includes("routes/orders.js"))).toHaveLength(3);
+    expect(formatAuto(first)).toContain("6 of your routes weren't tried");
+    expect(readFileSync(join(dir, "sentinly/report.html"), "utf8")).toContain("6 of your routes weren't tried");
+  }, 60_000);
+
+  it.each([
+    ["a folder that's read", `const fs = require("fs");\nfs.readdirSync("./routes").forEach((f) => { const name = f.replace(".js", ""); app.use("/" + name, require("./routes/" + f)); });`],
+    ["for … of", `for (const { path, route } of [{ path: "/notes", route: require("./routes/notes") }]) app.use(path, route);`],
+  ])("is said for a loop: %s", (_name, use) => {
+    const d = read({ "server.js": `${APP}app.post("/login", ${h});\n${use}`, "routes/notes.js": NOTES });
+    expect(d.routes.map((r) => `${r.method} ${r.path}`)).toEqual(["POST /login"]);
+    expect(d.hidden!.map((x) => x.action)).toEqual(["GET /", "POST /", "GET /{id}"]);
+  });
+
+  it("is said for a router that's a member nobody can follow", () => {
+    const d = read({ "server.js": `import express from "express";\nimport { v1 } from "./routes/index.js";\nconst app = express();\napp.post("/login", ${h});\napp.use("/api/notes", v1.notes);`, "routes/index.js": 'export * as v1 from "./v1.js";', "routes/v1.js": 'export { default as notes } from "./notes.js";', "routes/notes.js": `${esm("notes")}export default notes;` });
+    expect(d.routes.map((r) => `${r.method} ${r.path}`)).toEqual(["POST /login"]);
+    expect(d.hidden!.map((x) => [x.action, x.why])).toEqual([["GET /", "unmounted"], ["POST /", "unmounted"], ["GET /{id}", "unmounted"]]);
+  });
+
+  it("isn't blamed on a page an installed package serves", () => {
+    const d = read({ "server.js": `${APP}const swaggerUi = require("swagger-ui-express");\napp.use("/docs", swaggerUi.serve, swaggerUi.setup({}));\nload(app);`, "routes/notes.js": `${NEW_ROUTER}router.post("/api/login", ${h});\nrouter.get("/api/notes/:id", ${h});\nregistry.add(router);` });
+    expect([d.hidden, d.routes.map((r) => `${r.method} ${r.path}`)]).toEqual([undefined, ["POST /api/login", "GET /api/notes/{id}"]]);
+  });
+
+  it("finds the hole once the report's advice is followed, and stops listing what's been added", async () => {
+    const dir = notesApp('const BASE = process.env.BASE_PATH || "/shop";\napp.use("/api/auth", require("./routes/auth"));\napp.use(BASE + "/orders", require("./routes/orders"));', { "routes/notes.js": "", ...both });
+    const first = await runAuto({ cwd: dir, env: {} });
+    const said = first.map!.result.skipped.filter((s) => s.action.includes("orders"));
+    expect(said).toHaveLength(3);
+    // The list needs no record of its own. The others do.
+    expect(said.map((s) => [s.action, /actions\.extra|resources/.exec(s.reason)![0]])).toEqual([["GET ${BASE}/orders", "actions.extra"], ["GET ${BASE}/orders/{id}", "resources"], ["POST ${BASE}/orders", "resources"]]);
+    // The example as it's written, with this app's own path and field.
+    const example = /resources: (\{.*\})/.exec(said[1]!.reason)![1]!.replaceAll("/your/real/path", "/shop").replace("title:", "item:");
+    const file = join(dir, "sentinly.yml");
+    const config = configOf(dir);
+    config.resources = { ...config.resources, ...parse(example) };
+    writeFileSync(file, stringify(config));
+    expect(config.resources.orders).toEqual({ create: "POST /shop/orders", body: { item: "{marker}" }, routes: ["GET /shop/orders/{id}"] });
+    const again = await runAuto({ cwd: dir, env: {} });
+    expect(new Set(again.check!.now.filter((e) => e.colour === "red").map((e) => e.action))).toEqual(new Set(["GET /shop/orders/{id}"]));
+    expect(again.check!.result.skipped.filter((s) => /orders/.test(s.action)).map((s) => s.action)).toEqual(["GET ${BASE}/orders"]);
+  }, 60_000);
+
+  it("isn't listed once each router's own route has been added", async () => {
+    const dir = notesApp(LOOP, both);
+    await runAuto({ cwd: dir, env: {} });
+    const add = (name: string, field: string) => ({ create: `POST /${name}`, body: { [field]: "{marker}" }, routes: [`GET /${name}/{id}`] });
+    const config = configOf(dir);
+    const left = async (resources: object, extra: string[]) => {
+      writeFileSync(join(dir, "sentinly.yml"), stringify({ ...config, resources, actions: { ...config.actions, extra } }));
+      const o = await runAuto({ cwd: dir, env: {} });
+      return o.check!.result.skipped.filter((s) => /server\.js line 6/.test(s.reason)).map((s) => `${s.action} ${/routes\/\w+/.exec(s.reason)![0]}`).sort();
+    };
+    expect(await left({ orders: add("orders", "item") }, [])).toEqual(["GET / routes/notes", "GET / routes/orders", "GET /{id} routes/notes", "POST / routes/notes"]);
+    expect(await left({ orders: add("orders", "item"), notes: add("notes", "title") }, ["GET /notes", "GET /orders"])).toEqual([]);
+  }, 90_000);
 
   it("is a comment in what init writes", () => {
     const dir = tempDir({ "package.json": PACKAGE, "server.js": `${APP}app.use("/api/orders", require("./orders"));\napp.use(\`/\${v}/notes\`, require("./notes"));`, "notes.js": NOTES, "orders.js": NOTES });

@@ -31,6 +31,8 @@ export interface HiddenRoute {
   rest: string;
   /** Like "server.js line 6". */
   where: string;
+  /** The file it's written in. */
+  file: string;
   /** beside: on the app itself, when all the others are under a path that can't be read. */
   why: "unread" | "unmounted" | "beside";
 }
@@ -125,6 +127,14 @@ function work(sources: Map<string, string>): AppRoutes {
   let unknown = 0;
   const where = (file: string, at: number) => `${file} line ${sources.get(file)!.slice(0, at).split("\n").length}`;
 
+  /** swaggerUi.serve, when swaggerUi is an installed package: none of the app's own routers. */
+  const fromPackage = (code: string, target: string) => {
+    const name = /^[\w$]+/.exec(target)?.[0].replace(/\$/g, "\\$&");
+    if (!name) return false;
+    const from = new RegExp(`(?:\\b(?:const|let|var)\\s[^;=]*(?<![\\w$])${name}(?![\\w$])[^;=]*=\\s*require\\s*\\(\\s*|\\bimport\\s[^;"'\`]*(?<![\\w$])${name}(?![\\w$])[^;"'\`]*\\bfrom\\s*)["'\`]([^"'\`]+)`).exec(code)?.[1];
+    return from !== undefined && !/^(?:[.~#/]|@\/)/.test(from);
+  };
+
   const readUse = (file: string, router: Router, at: number, open: number) => {
     const t = R.text(file);
     const args = R.pieces(file, open);
@@ -146,7 +156,7 @@ function work(sources: Map<string, string>): AppRoutes {
         if (v.router !== router) found.push(v.router);
       } else if (v || guard) continue;
       else if (/rout|controller|api|endpoint|\brequire\s*\(|\bimport\s*\(/i.test(text) && !/limit|cors|log/i.test(text)) loose.push({ parent: router, paths, file, at });
-      else if (paths.some((p) => p.text)) unknown++;
+      else if (paths.some((p) => p.text) && !fromPackage(t.clean, text)) unknown++;
     }
     for (const child of found) mounts.push({ child, parent: router, paths, file, at, ...(guard ? { guard } : {}) });
     if (!found.length && guard) for (const p of paths) if (!p.unread) guards.push({ router, path: p.text, file, at, guard });
@@ -245,14 +255,16 @@ function work(sources: Map<string, string>): AppRoutes {
   const asWritten = () => kept.map((r) => entry(r, ownPath(r)));
 
   const placed = live.filter(sure).map((r) => ({ r, at: places(r.router) }));
-  if (!placed.some((x) => x.at.some((p) => p.text))) return give("written", asWritten());
+  const unreadUses = [...mounts, ...loose].filter((m) => m.paths.some((p) => p.unread));
+  // A router with no place of its own can be behind a mount nobody can read or follow.
+  const astray = placed.some((x) => !x.at.length) && (unreadUses.length > 0 || unknown > 0);
+  if (!astray && !placed.some((x) => x.at.some((p) => p.text))) return give("written", asWritten());
 
   const onApp = (x: { r: Written; at: Place[] }, path: RegExp) => x.r.method === "GET" && path.test(x.r.path) && x.at.length > 0 && x.at.every((p) => !p.text);
   // A front page on the app itself changes nothing about where the rest is.
   const core = placed.filter((x) => !onApp(x, /^\/$/));
   const all = core.flatMap((x) => x.at);
   const lost = core.filter((x) => !x.at.length);
-  const unreadUses = [...mounts, ...loose].filter((m) => m.paths.some((p) => p.unread));
   const texts = new Set(all.map((p) => p.text));
   if (texts.size === 1 && all.every((p) => !p.unread) && !(lost.length && (unreadUses.length || loose.length || unknown))) return give("shared", asWritten(), { prefix: [...texts][0]! });
   const beside = core.filter((x) => onApp(x, HEALTH));
@@ -260,7 +272,7 @@ function work(sources: Map<string, string>): AppRoutes {
   const behind = new Set(rest.map((p) => p.unread?.id));
   if (behind.size === 1 && !behind.has(undefined) && !lost.length && rest.every((p) => !p.rest.includes("${"))) {
     const { text, where: line } = rest[0]!.unread!;
-    const said = beside.map(({ r }): HiddenRoute => ({ action: `${r.method} ${r.path}`, method: r.method, written: r.path, rest: r.path, where: where(r.file, r.at), why: "beside" }));
+    const said = beside.map(({ r }): HiddenRoute => ({ action: `${r.method} ${r.path}`, method: r.method, written: r.path, rest: r.path, where: where(r.file, r.at), file: r.file, why: "beside" }));
     return give("under", live.filter((r) => !beside.some((x) => x.r === r)).flatMap((r) => {
       const at = places(r.router);
       return at.length ? at.map((p) => entry(r, join(braced(p.rest), ownPath(r)))) : [entry(r, ownPath(r))];
@@ -291,13 +303,13 @@ function work(sources: Map<string, string>): AppRoutes {
       if (!p.unread) out.push({ ...entry(r, join(braced(p.text), ownPath(r)), guardOn(p, r.path)), sure: true });
       else {
         const action = `${r.method} ${braced(join(p.text, r.path))}`;
-        hidden.set(`${action} ${p.unread.where}`, { action, method: r.method, written: braced(r.path), rest: braced(join(p.rest, r.path)), where: p.unread.where, why: "unread" });
+        hidden.set(`${action} ${p.unread.where} ${r.file}`, { action, method: r.method, written: braced(r.path), rest: braced(join(p.rest, r.path)), where: p.unread.where, file: r.file, why: "unread" });
       }
     }
     if (!at.length) {
       const action = `${r.method} ${braced(r.path)}`;
       const line = lostAt ? where(lostAt.file, lostAt.at) : where(r.file, r.at);
-      hidden.set(`${action} ${line}`, { action, method: r.method, written: braced(r.path), rest: braced(r.path), where: line, why: lostAt ? "unread" : "unmounted" });
+      hidden.set(`${action} ${line} ${r.file}`, { action, method: r.method, written: braced(r.path), rest: braced(r.path), where: line, file: r.file, why: lostAt ? "unread" : "unmounted" });
     }
   }
   return give("full", out, { hidden: [...hidden.values()] });

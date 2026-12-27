@@ -376,7 +376,8 @@ export function writeConfigText(d: Detected, a: Answers): string {
     }
     const hidden = (d.hidden ?? []).filter((r) => r.why !== "beside");
     if (hidden.length) {
-      L.push("  # Not listed, as Sentinly can't read where their router is mounted. Add each by hand with its real path:");
+      L.push("  # Not listed, as Sentinly can't read where their router is mounted. Add each by hand with its real path,");
+      L.push("  # the ones with an {id} under resources, with what makes a record of it:");
       for (const r of hidden) L.push(`  #   ${r.action.replace(/[\r\n]/g, " ")}   (${r.where})`);
     }
     if (d.under) L.push(`  # These are all mounted at ${d.under.text.replace(/[\r\n]/g, " ")} (${d.under.where}), which Sentinly can't read. Put the real path at the end of url.`);
