@@ -142,12 +142,16 @@ app.get("/program", (req, res) => { cp.spawnSync("hostname"); res.json(200, 1); 
   }, 30_000);
 
   it("are stopped at once when they run without it", async () => {
-    // It takes back its own report that the guard is loaded, which looks the same as never having made one.
+    // Its report that the guard is loaded is taken away from outside the copy, which looks the same as never having made one.
     const files = makeCopy(smallApp(TASKS("", "")));
     const started = Date.now();
     writeFileSync(join(files.dir, "package.json"), JSON.stringify({ name: "small", type: "module", scripts: { dev: "node src/idle.js" } }));
-    writeFileSync(join(files.dir, "src/idle.js"), `import { unlinkSync } from "node:fs"; unlinkSync(${JSON.stringify(join(files.temp, "control", "guarded"))} + "/" + process.pid); setInterval(() => {}, 1000);`);
+    writeFileSync(join(files.dir, "src/idle.js"), `import { renameSync, writeFileSync } from "node:fs"; writeFileSync("pid.new", String(process.pid)); renameSync("pid.new", "pid"); setInterval(() => {}, 1000);`);
+    const taking = setInterval(() => {
+      if (existsSync(join(files.dir, "pid"))) rmSync(join(files.temp, "control", "guarded", readFileSync(join(files.dir, "pid"), "utf8")), { force: true });
+    }, 5);
     const err = (await startCopy(files, START).catch((e: unknown) => e)) as Error;
+    clearInterval(taking);
     files.remove();
     expect(err).toBeInstanceOf(UnguardedError);
     expect(err.message).toContain("without the protection");

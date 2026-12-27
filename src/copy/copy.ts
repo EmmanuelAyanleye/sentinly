@@ -93,7 +93,7 @@ function wrapPackage(name: string, real: string, target: string): void {
   }
   writeFileSync(join(target, "package.json"), JSON.stringify({ name, version, main: "index.js" }));
   // No guard (it should always be there): no database either, rather than the developer's.
-  writeFileSync(join(target, "index.js"), `const guard = globalThis.__sentinlyGuard;\nif (!guard) throw new Error("Sentinly's guard isn't loaded, so this copy can't open a database");\nmodule.exports = guard.sqlite(require(${JSON.stringify(real)}));\n`);
+  writeFileSync(join(target, "index.js"), `const guard = globalThis.__sentinlyGuard;\nif (!guard) throw new Error("Sentinly's guard isn't loaded, so this copy can't open a database");\nmodule.exports = guard(require(${JSON.stringify(real)}));\n`);
 }
 
 /** Folders of the developer's, and where each one is in the copy. The project itself is first. */
@@ -382,7 +382,7 @@ export function copyEnv(files: CopyFiles, port: number, extra: Record<string, st
   mkdirSync(join(control, "ports"), { recursive: true });
   mkdirSync(join(control, "guarded"), { recursive: true });
   const guard = join(files.temp, "guard.cjs");
-  writeFileSync(guard, guardSource({ control, root: files.temp, port, owner, keep: files.keep }));
+  writeFileSync(guard, guardSource({ control, root: files.temp, port, owner, temps: [tmpdir(), ...(process.platform === "win32" ? [] : ["/tmp"])], keep: files.keep }));
   const options = `--require ${JSON.stringify(guard.split(sep).join("/"))}`;
   const env: NodeJS.ProcessEnv = {};
   for (const [k, v] of Object.entries(process.env)) if (PASSED_ON.test(k)) env[k] = v;
