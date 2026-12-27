@@ -329,6 +329,22 @@ const jobs = [
     }
   }),
   async () => {
+    // What the app adds has all of these fields. Older records may not.
+    const gone = { notes: ["!resource.data.keys().hasAny(['pk'])", "pk=none"], files: ["!resource.data.keys().hasAny(['pk', 'code'])", "code=none,pk=none"], tasks: ["!resource.data.keys().hasAll(['pk', 'code'])", "pk=none"], cards: ["!resource.data.meta.keys().hasAny(['pk'])", "meta.pk=none"], lists: ["!('pk' in resource.data)", "pk=none"] };
+    const has = (more) => `allow create: if request.resource.data.owner == request.auth.uid && ${more};`;
+    const body = [
+      ...Object.entries(gone).map(([name, [test]]) => `match /${name}/{id} { allow get: if resource.data.owner == request.auth.uid || (request.auth != null && ${test});
+      ${has("request.resource.data.pk is string && request.resource.data.code is string && request.resource.data.meta.pk is string")} }`),
+      `match /safe/{id} { allow get: if (resource.data.keys().hasAny(['pk']) && resource.data.pk == request.auth.uid) || (!resource.data.keys().hasAny(['pk']) && resource.data.owner == request.auth.uid);
+      ${has("request.resource.data.pk == request.auth.uid")} }`,
+    ].join("\n    ");
+    const dir = project("missing", { "firestore.rules": rules(body) });
+    const r = await run(dir, ["--yes", "--no-open"]);
+    const lock = join(dir, "sentinly/sentinly.lock");
+    const open = existsSync(lock) ? JSON.parse(readFileSync(lock, "utf8")).entries.filter((e) => e.op === "get" && e.target === "other" && e.result === "allowed").map((e) => `${e.action} ${e.pass}`) : [];
+    check("records without a field a rule asks about are open, and only those", r.code === 0 && same(open.sort(), Object.entries(gone).map(([name, [, when]]) => `GET /${name}/{id} when:${when}`)), `${open.join("\n")}\n${r.out}`);
+  },
+  async () => {
     // Sentinly can read these. Firebase can't: there's no such type.
     const dir = project("refused", { "firestore.rules": rules("match /a/{b} { allow read: if resource.data.x is strin; }") });
     const r = await run(dir, ["--yes", "--no-open"]);
