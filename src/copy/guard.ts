@@ -449,8 +449,9 @@ if (!globalThis.__sentinlyGuard) {
     // V8's own flags for its logs and traces name a file, or write in the folder the app is in.
     const text = String(flags);
     const file = /[=\s]\s*(\S[\s\S]*)$/.exec(text.trim());
-    if (file && /[\\/]/.test(file[1])) written("setFlagsFromString", file[1]);
-    if (/^\s*--?(prof|log|trace|redirect|perf|print)/.test(text)) written("setFlagsFromString", ".");
+    const name = text.trim().split(/[=\s]/)[0].replace(/_/g, "-").replace(/^-?(?=[^-])/, "--");
+    if (file && (WRITES.test(name) || /[\\/]/.test(file[1]))) written("setFlagsFromString", file[1]);
+    if (WRITES_HERE.test(name) || /^--(prof|log|trace|redirect|perf|print)/.test(name)) written("setFlagsFromString", ".");
     return Reflect.apply(setFlagsFromString, this, [text]);
   };
   const report = process.report;
@@ -595,8 +596,9 @@ if (!globalThis.__sentinlyGuard) {
   // Processes and workers it starts: with the guard, whatever environment they're given.
   const option = "--require " + JSON.stringify(__filename.split(path.sep).join("/"));
   // Node's options for files it writes before any guard is there, and the settings that do the same.
-  const WRITES = /^--(redirect-warnings|report-dir(ectory)?|report-filename|diagnostic-dir|(cpu|heap)-prof-(dir|name)|trace-event-file-pattern|tls-keylog|localstorage-file|test-reporter-destination|test-rerun-failures|logfile|redirect-code-traces-to|trace-turbo-(path|file-prefix|cfg-file)|turbo-profiling-output)$/;
-  const WRITES_HERE = /^--(cpu-prof|heap-prof|prof|heapsnapshot-signal|heapsnapshot-near-heap-limit|report-on-\w+|report-uncaught-exception|trace-event-categories|build-snapshot|trace-turbo|redirect-code-traces)$/;
+  const WRITES = /^--(redirect-warnings|report-dir(ectory)?|report-filename|diagnostic-dir|(cpu|heap)-prof-(dir|name)|trace-event-file-pattern|tls-keylog|localstorage-file|test-reporter-destination|test-rerun-failures|logfile|redirect-code-traces-to|trace-turbo-(path|file-prefix|cfg-file)|turbo-profiling-output|perf-(basic-)?prof-path|gc-fake-mmap|dump-wasm-module-path|dump-builtins-hashes-to-file|map-counters|embedded-src|startup-(blob|src)|static-roots-src|trace-ignition-dispatches-output-file)$/;
+  // These write in the folder it's started in, whatever else they're given.
+  const WRITES_HERE = /^--(cpu-prof|heap-prof|prof|prof-cpp|ll-prof|perf-(basic-)?prof(-only-functions)?|log(-(?!colou?r$)[\w-]+)?|heapsnapshot-signal|heapsnapshot-near-heap-limit|heap-snapshot-on-(oom|gc)|report-on-\w+|report-uncaught-exception|trace-event-categories|trace-events-enabled|build-snapshot(-config)?|trace-turbo|redirect-code-traces|experimental-wasm-pgo-to-file|dump-wasm-module|gdbjit-dump)$/;
   const WRITES_SETTING = /^(NODE_V8_COVERAGE|NODE_REDIRECT_WARNINGS|NODE_COMPILE_CACHE)$/i;
   /** The first of Node's options that would write outside the copy, or show the app Node's own insides. */
   const badOption = (words, folders) => {
@@ -608,37 +610,50 @@ if (!globalThis.__sentinlyGuard) {
       // The app's own file, and what follows is for it. After an option it may be what that's given.
       if (!/^-/.test(w.text)) { if (i > 0 && /^-[^=]*$/.test(before)) continue; return undefined; }
       const at = w.text.indexOf("=");
-      const name = (at === -1 ? w.text : w.text.slice(0, at)).replace(/_/g, "-");
+      // V8 takes its own with one dash too.
+      const name = (at === -1 ? w.text : w.text.slice(0, at)).replace(/_/g, "-").replace(/^-(?=[a-z][\w-]{2})/i, "--");
       const value = at === -1 ? words[i + 1] : { ...w, text: w.text.slice(at + 1), ...(w.glob === undefined ? {} : { glob: w.glob - at - 1 }) };
       if (name === "--expose-internals") return w.text;
-      if (WRITES_HERE.test(name) && leads({ text: ".", known: true }, folders, true) !== "in") return w.text;
+      const here = () => leads({ text: ".", known: true }, folders, true) === "in";
+      if (WRITES_HERE.test(name) && !here()) return w.text;
+      const whole = w.text + (at === -1 && value ? " " + value.text : "");
+      if (/^--(experimental-sea-config|build-sea)$/.test(name)) {
+        // The file that says where the program goes. One that can't be read yet could say anything.
+        for (const f of folders || ["."]) {
+          let output;
+          try { output = JSON.parse(readFileSync(path.resolve(f, value.text), "utf8")).output; } catch { return whole; }
+          if (typeof output === "string" && leads({ text: output, known: true }, folders, true) !== "in") return whole + " (" + output + ")";
+        }
+      }
       if (/^--(experimental-config-file|experimental-default-config-file|env-file|env-file-if-exists)$/.test(name)) {
         // Settings in a file: read, when it names one of these.
         const file = name === "--experimental-default-config-file" ? "node.config.json" : value ? value.text : "";
         for (const f of folders || ["."]) {
           let text = "";
           try { text = readFileSync(path.resolve(f, file), "utf8"); } catch {}
-          if (/^env/.test(name.slice(2)) ? /^\s*(export\s+)?(NODE_V8_COVERAGE|NODE_REDIRECT_WARNINGS|NODE_COMPILE_CACHE)\s*=/m.test(text) : [...text.matchAll(/"([\w-]+)"\s*:/g)].some((m) => WRITES.test("--" + m[1]) || m[1] === "expose-internals")) return w.text + (at === -1 && value ? " " + value.text : "");
+          if (/^env/.test(name.slice(2)) ? /^\s*(export\s+)?(NODE_V8_COVERAGE|NODE_REDIRECT_WARNINGS|NODE_COMPILE_CACHE)\s*=/m.test(text) : [...text.matchAll(/"([\w-]+)"\s*:/g)].some((m) => WRITES.test("--" + m[1]) || m[1] === "expose-internals" || (WRITES_HERE.test("--" + m[1]) && !here()))) return whole;
         }
       }
-      if (!WRITES.test(name) || !value) continue;
+      // Only read, unless it's being made.
+      const makes = name === "--snapshot-blob" && words.some((x) => /^--?build[-_]snapshot([-_]config)?(=|$)/.test(x.text));
+      if (!(makes || WRITES.test(name)) || !value) continue;
       if (/^(stdout|stderr)$/.test(value.text)) continue;
       // A name goes in the folder given beside it.
       const beside = /-(filename|name)$/.test(name) && into && into.known ? (folders || ["."]).map((f) => path.resolve(f, into.text)) : folders;
-      if (leads(value, folders, true) !== "in" || leads(value, beside, true) !== "in") return at === -1 ? w.text + " " + value.text : w.text;
+      if (leads(value, folders, true) !== "in" || leads(value, beside, true) !== "in") return whole;
       if (/-dir(ectory)?$/.test(name)) into = value;
     }
     return undefined;
   };
   const optionsOf = (value) => [...value.matchAll(/(?:"(?:\\.|[^"\\])*"|[^\s"])+/g)].map(([w]) => ({ text: w.replace(/"((?:\\.|[^"\\])*)"/g, (_, t) => t.replace(/\\(.)/g, "$1")), known: true }));
   /** Without what would write outside the copy: the app goes on, as if it hadn't asked. */
-  const cleanOptions = (value) => {
+  const cleanOptions = (value, cwd) => {
     const rest = String(value ?? "").replace(option, "").trim();
-    const bad = rest && badOption(optionsOf(rest), ["."]);
+    const bad = rest && badOption(optionsOf(rest), [asPath(cwd || ".")]);
     if (bad) note("blocked", bad);
     return bad ? "" : rest;
   };
-  const withGuard = (value) => { const rest = cleanOptions(value); return option + (rest ? " " + rest : ""); };
+  const withGuard = (value, cwd) => { const rest = cleanOptions(value, cwd); return option + (rest ? " " + rest : ""); };
   const cleanEnv = (env, cwd) => {
     for (const name of Object.keys(env)) {
       if (!WRITES_SETTING.test(name) || !env[name] || mayChange(path.resolve(asPath(cwd || "."), String(env[name])), true)) continue;
@@ -650,7 +665,7 @@ if (!globalThis.__sentinlyGuard) {
   const guardedEnv = (env, cwd) => {
     const out = cleanEnv({ ...(env || process.env) }, cwd);
     const name = process.platform === "win32" ? Object.keys(out).find((k) => k.toUpperCase() === "NODE_OPTIONS") || "NODE_OPTIONS" : "NODE_OPTIONS";
-    out[name] = withGuard(out[name]);
+    out[name] = withGuard(out[name], cwd);
     return out;
   };
   const RUNTIME = new RegExp(__RUNTIME__, "i");
@@ -919,6 +934,12 @@ if (!globalThis.__sentinlyGuard) {
     }
     // A file of the app's own with the name of a well-known program isn't that program.
     const own = /[\\/]/.test(first.text) && (!folders || folders.some((f) => under(realOf(path.resolve(f, first.text)), root)));
+    // Node takes these from its settings too, wherever the shell has gone by then.
+    if (!(LOOKS.test(name) || FILES.test(name)) || own) {
+      const setting = Object.keys(env).find((k) => (WINDOWS ? k.toUpperCase() : k) === "NODE_OPTIONS");
+      const bad = setting && badOption(optionsOf(String(env[setting]).replace(option, "")), folders);
+      if (bad) throw refuse("NODE_OPTIONS=" + bad);
+    }
     if (SHELLS.test(name)) checkShellProgram(name, rest, env, folders);
     else if (FILES.test(name) && !own) checkFiles(name, rest, folders, windows);
     else if (/^git$/i.test(name) && !own) checkGit(rest);
