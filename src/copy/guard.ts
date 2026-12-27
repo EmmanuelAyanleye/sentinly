@@ -8,6 +8,10 @@
 //   so they're checked where Node loads them (process.dlopen): there's no way past that, however
 //   a driver was imported. A database driver that can't be checked isn't loaded;
 // - the processes and workers it starts get the guard too, whatever environment they're given;
+// - Node's own ways underneath those are held to the same: process.binding, heap snapshots, reports,
+//   WASI, and the options that make Node write files by itself;
+// - names of other machines aren't looked up, as that alone tells somebody;
+// - it can only stop programs it started itself;
 // - every command its code gives a shell is read before it runs: one that would change a file
 //   outside the copy fails, and a program nothing here can watch is written down;
 // - when Sentinly is gone, even killed, the copy stops by itself.
@@ -48,6 +52,7 @@ if (!globalThis.__sentinlyGuard) {
   const { fileURLToPath } = require("url");
   // Node's own, from before anything below replaces them.
   const { appendFileSync, writeFileSync, mkdirSync, readFileSync, readlinkSync, lstatSync } = fs;
+  const { spawnSync } = cp;
   // The system's own, which also writes out Windows's short names (RUNNER~1).
   const realpathSync = fs.realpathSync.native;
 
@@ -395,11 +400,255 @@ if (!globalThis.__sentinlyGuard) {
     return result;
   };
 
+  // Node's own parts underneath fs, net and child_process, which old packages reach with process.binding.
+  // The ones here only tell things, or work on something that's open already. fs is left with what
+  // reads, and what writes in the copy. The rest run programs and reach other machines.
+  const TELLS = /^(async_wrap|buffer|config|constants|contextify|crypto|fs_event_wrap|http_parser|icu|js_stream|natives|os|performance|signal_wrap|stream_wrap|tls_wrap|tty_wrap|url|util|uv|v8|zlib)$/;
+  const FS_READS = /^(getFormatOfExtensionlessFile|access|accessSync|close|exists|existsSync|read|readBuffers|readFileUtf8|readdir|internalModule\w+|legacyMainResolve|stat|lstat|fstat|statfs|readlink|realpath|FSReqCallback|StatWatcher|FileHandle|statValues|bigintStatValues)$/;
+  const forbidden = (what) => {
+    note("blocked", what);
+    return Object.assign(new Error("Sentinly's copy of the app can't use " + what + ": it could change files or reach services outside the copy"), { code: "EACCES" });
+  };
+  const binding = process.binding;
+  let fsBinding;
+  const guardedFs = (b) => {
+    const out = {};
+    for (const name of Object.getOwnPropertyNames(b)) {
+      const was = b[name];
+      out[name] = typeof was !== "function" || FS_READS.test(name) ? was : function (...args) {
+        // A number is a file that's open already. Only these are given a second path that changes.
+        const paths = typeof args[0] === "number" ? [] : /^(rename|link)$/.test(name) ? args.slice(0, 2) : /^(symlink|copyFile|cpSync\w+)$/.test(name) ? [args[1]] : [args[0]];
+        const looks = /^open/.test(name) && typeof args[1] === "number" && !forWriting(args[1]);
+        for (const p of looks ? [] : paths) if (!mayChange(p, !/^(rename|unlink|rmdir|rmSync|symlink|lchown|lutimes)$/.test(name))) throw refusal(name, p);
+        return Reflect.apply(was, b, args);
+      };
+    }
+    return out;
+  };
+  if (typeof binding === "function") process.binding = function (module) {
+    const name = String(module);
+    const b = Reflect.apply(binding, process, [name]);
+    if (name === "fs") return fsBinding || (fsBinding = guardedFs(b));
+    if (!TELLS.test(name)) throw forbidden("Node's own " + name + ", with process.binding");
+    return b;
+  };
+
+  // Files Node writes by itself: what's in memory, reports, and compiled code.
+  const written = (what, p) => { if (!mayChange(p, true)) throw refusal(what, p); };
+  const v8 = require("v8");
+  const { writeHeapSnapshot, setHeapSnapshotNearHeapLimit, setFlagsFromString } = v8;
+  v8.writeHeapSnapshot = function (...args) {
+    written("writeHeapSnapshot", args[0] === undefined || args[0] === null ? "." : args[0]);
+    return Reflect.apply(writeHeapSnapshot, this, args);
+  };
+  if (setHeapSnapshotNearHeapLimit) v8.setHeapSnapshotNearHeapLimit = function (...args) {
+    written("setHeapSnapshotNearHeapLimit", ".");
+    return Reflect.apply(setHeapSnapshotNearHeapLimit, this, args);
+  };
+  v8.setFlagsFromString = function (flags) {
+    // V8's own flags for its logs and traces name a file, or write in the folder the app is in.
+    const text = String(flags);
+    const file = /[=\s]\s*(\S[\s\S]*)$/.exec(text.trim());
+    if (file && /[\\/]/.test(file[1])) written("setFlagsFromString", file[1]);
+    if (/^\s*--?(prof|log|trace|redirect|perf|print)/.test(text)) written("setFlagsFromString", ".");
+    return Reflect.apply(setFlagsFromString, this, [text]);
+  };
+  const report = process.report;
+  if (report) {
+    const { writeReport } = report;
+    // Node puts the folder and the name together, and writes there by itself when the app crashes too.
+    const place = (folder, name) => written("writeReport", path.join(folder || ".", String(name || ".")));
+    for (const [name, check] of [["directory", (v) => place(v, report.filename)], ["filename", (v) => place(report.directory, v)]]) {
+      const was = Object.getOwnPropertyDescriptor(report, name);
+      if (was && was.set) Object.defineProperty(report, name, { ...was, set(v) { if (typeof v === "string") check(v); Reflect.apply(was.set, report, [v]); } });
+    }
+    report.writeReport = function (file, ...rest) {
+      if (typeof file === "string" && !/^(stdout|stderr)$/.test(file)) {
+        if (!report.directory) written("writeReport", file);
+        place(report.directory, file);
+      } else place(report.directory, report.filename);
+      return Reflect.apply(writeReport, report, [file, ...rest]);
+    };
+  }
+  const { enableCompileCache } = Module;
+  if (enableCompileCache) Module.enableCompileCache = function (options) {
+    const folder = options !== null && typeof options === "object" ? options.directory : options;
+    // It only makes things faster, so Node never throws here either.
+    if (typeof folder === "string" && !mayChange(folder, true)) return { status: Module.constants.compileCacheStatus.FAILED, message: refusal("enableCompileCache", folder).message };
+    return Reflect.apply(enableCompileCache, this, [options]);
+  };
+  let wasi;
+  {
+    // Loading it says it's experimental, which the app didn't ask to hear.
+    const warn = process.emitWarning;
+    try {
+      process.emitWarning = () => {};
+      wasi = require("wasi");
+    } catch {} finally { process.emitWarning = warn; }
+  }
+  if (wasi && wasi.WASI) {
+    // WebAssembly given a folder outside the copy may read there. What changes something is refused.
+    const CHANGE = /^(path_(create_directory|filestat_set_times|link|remove_directory|rename|symlink|unlink_file)|fd_(allocate|filestat_set_size|filestat_set_times))$/;
+    const [EACCES, CREATES, WRITES] = [2, 1 | 8, 64n];
+    wasi.WASI = class WASI extends wasi.WASI {
+      constructor(options) {
+        super(options);
+        const folders = Object.values((options && options.preopens) || {}).map(String);
+        const out = folders.filter((f) => !mayChange(f, true));
+        if (!out.length) return;
+        // The folders it was given are 3, 4 and so on. What's opened in one that's fine isn't followed.
+        const ours = new Set(folders.flatMap((f, i) => (out.includes(f) ? [] : [i + 3])));
+        const no = () => { note("blocked", out[0]); return EACCES; };
+        for (const name of Object.keys(this.wasiImport)) {
+          const was = this.wasiImport[name];
+          if (name === "fd_renumber") this.wasiImport[name] = no;
+          else if (name === "path_open") this.wasiImport[name] = (...args) => (!ours.has(args[0]) && (args[4] & CREATES || BigInt(args[5]) & WRITES) ? no() : was(...args));
+          else if (CHANGE.test(name)) this.wasiImport[name] = (...args) => (ours.has(args[0]) && (!/^path_(link|rename)$/.test(name) || ours.has(args[name === "path_link" ? 4 : 3])) ? was(...args) : no());
+        }
+      }
+    };
+  }
+
+  // Names of other machines: asking for one tells whoever answers, and the answer can't be used anyway.
+  const dns = require("dns");
+  const machine = os.hostname().toLowerCase();
+  const isHere = (host) => !host || net.isIP(String(host)) !== 0 || /^localhost\.?$/i.test(host) || String(host).toLowerCase() === machine;
+  const noName = (host, syscall, code) => {
+    note("refused", host + " (a DNS lookup)");
+    return Object.assign(new Error(syscall + " " + code + " " + host + " (Sentinly's copy of the app can't look up other machines)"), { code, syscall, hostname: host });
+  };
+  const noAnswer = (target, name, syscall, code, here) => {
+    const was = target[name];
+    if (typeof was !== "function") return;
+    const promises = target === dns.promises || target === dns.promises.Resolver.prototype;
+    Object.defineProperty(target, name, { configurable: true, writable: true, enumerable: true, value: function (...args) {
+      const host = String(args[0] ?? "");
+      // Every name under localhost is this machine. Some systems would ask a server about it.
+      if (here && /\.localhost\.?$/i.test(host)) args[0] = "localhost";
+      if (here && isHere(args[0])) return Reflect.apply(was, this, args);
+      const err = noName(host, syscall, code);
+      if (promises) return Promise.reject(err);
+      const callback = args.findLast((a) => typeof a === "function");
+      if (!callback) throw err;
+      process.nextTick(callback, err);
+      return {};
+    } });
+  };
+  for (const target of [dns, dns.promises]) {
+    noAnswer(target, "lookup", "getaddrinfo", "ENOTFOUND", true);
+    const { lookupService } = target;
+    target.lookupService = function (...args) {
+      if (/^(127\.|::1$|::ffff:127\.)/.test(String(args[0]))) return Reflect.apply(lookupService, this, args);
+      const err = noName(String(args[0]), "getnameinfo", "ENOTFOUND");
+      const callback = args[2];
+      if (target === dns.promises) return Promise.reject(err);
+      if (typeof callback !== "function") throw err;
+      process.nextTick(callback, err);
+      return {};
+    };
+  }
+  for (const target of [dns, dns.promises, dns.Resolver.prototype, dns.promises.Resolver.prototype]) {
+    for (const name of [...Object.getOwnPropertyNames(target)].filter((n) => /^(resolve\w*|reverse)$/.test(n))) noAnswer(target, name, "query" + name.replace(/^resolve/, "") , "ECONNREFUSED", false);
+  }
+
+  // Stopping programs: only the copy's own.
+  const started = path.join(control, "started");
+  try { mkdirSync(started, { recursive: true }); } catch {}
+  const isOurProcess = (pid) => {
+    const known = (p) => p === process.pid || fs.existsSync(path.join(control, "guarded", String(p))) || fs.existsSync(path.join(started, String(p)));
+    if (pid === -1) return false;
+    if (pid === 0 || known(Math.abs(pid))) return true;
+    if (process.platform === "win32") return false;
+    // A program that one of ours started, or that's in the same group.
+    let all;
+    const about = (p) => {
+      if (process.platform === "linux") {
+        try {
+          const stat = readFileSync("/proc/" + p + "/stat", "utf8");
+          const [, parent, group] = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+          return { parent: Number(parent), group: Number(group) };
+        } catch { return undefined; }
+      }
+      all = all || new Map([...String(spawnSync("/bin/ps", ["-axo", "pid=,ppid=,pgid="], { encoding: "utf8" }).stdout || "").matchAll(/^\s*(\d+)\s+(\d+)\s+(\d+)\s*$/gm)].map((m) => [Number(m[1]), { parent: Number(m[2]), group: Number(m[3]) }]));
+      return all.get(p);
+    };
+    const mine = about(process.pid)?.group;
+    if (pid < 0) return mine === -pid;
+    for (let at = pid, n = 0; at > 1 && n < 100; at = about(at)?.parent ?? 0, n++) if (known(at) || (mine && about(at)?.group === mine)) return true;
+    return false;
+  };
+  const EPERM = typeof binding === "function" ? Reflect.apply(binding, process, ["uv"]).UV_EPERM : -1;
+  const { _kill, _debugProcess } = process;
+  if (typeof _kill === "function") process._kill = function (pid, signal) {
+    // Whether it's there may be asked of any.
+    if (signal !== 0 && Reflect.apply(_kill, process, [pid, 0]) === 0 && !isOurProcess(Number(pid))) {
+      note("blocked", "process " + pid + ", which the copy didn't start");
+      return EPERM;
+    }
+    return Reflect.apply(_kill, process, [pid, signal]);
+  };
+  if (typeof _debugProcess === "function") process._debugProcess = function (pid) {
+    if (!isOurProcess(Number(pid))) throw forbidden("process " + pid + ", which the copy didn't start");
+    return Reflect.apply(_debugProcess, process, [pid]);
+  };
+
   // Processes and workers it starts: with the guard, whatever environment they're given.
   const option = "--require " + JSON.stringify(__filename.split(path.sep).join("/"));
-  const withGuard = (value) => (value && value.includes(option) ? value : option + (value ? " " + value : ""));
-  const guardedEnv = (env) => {
-    const out = { ...(env || process.env) };
+  // Node's options for files it writes before any guard is there, and the settings that do the same.
+  const WRITES = /^--(redirect-warnings|report-dir(ectory)?|report-filename|diagnostic-dir|(cpu|heap)-prof-(dir|name)|trace-event-file-pattern|tls-keylog|localstorage-file|test-reporter-destination|test-rerun-failures|logfile|redirect-code-traces-to|trace-turbo-(path|file-prefix|cfg-file)|turbo-profiling-output)$/;
+  const WRITES_HERE = /^--(cpu-prof|heap-prof|prof|heapsnapshot-signal|heapsnapshot-near-heap-limit|report-on-\w+|report-uncaught-exception|trace-event-categories|build-snapshot|trace-turbo|redirect-code-traces)$/;
+  const WRITES_SETTING = /^(NODE_V8_COVERAGE|NODE_REDIRECT_WARNINGS|NODE_COMPILE_CACHE)$/i;
+  /** The first of Node's options that would write outside the copy, or show the app Node's own insides. */
+  const badOption = (words, folders) => {
+    let into;
+    for (let i = 0; i < words.length; i++) {
+      const w = words[i];
+      const before = i > 0 ? words[i - 1].text : "";
+      if (w.text === "--") return undefined;
+      // The app's own file, and what follows is for it. After an option it may be what that's given.
+      if (!/^-/.test(w.text)) { if (i > 0 && /^-[^=]*$/.test(before)) continue; return undefined; }
+      const at = w.text.indexOf("=");
+      const name = (at === -1 ? w.text : w.text.slice(0, at)).replace(/_/g, "-");
+      const value = at === -1 ? words[i + 1] : { ...w, text: w.text.slice(at + 1), ...(w.glob === undefined ? {} : { glob: w.glob - at - 1 }) };
+      if (name === "--expose-internals") return w.text;
+      if (WRITES_HERE.test(name) && leads({ text: ".", known: true }, folders, true) !== "in") return w.text;
+      if (/^--(experimental-config-file|experimental-default-config-file|env-file|env-file-if-exists)$/.test(name)) {
+        // Settings in a file: read, when it names one of these.
+        const file = name === "--experimental-default-config-file" ? "node.config.json" : value ? value.text : "";
+        for (const f of folders || ["."]) {
+          let text = "";
+          try { text = readFileSync(path.resolve(f, file), "utf8"); } catch {}
+          if (/^env/.test(name.slice(2)) ? /^\s*(export\s+)?(NODE_V8_COVERAGE|NODE_REDIRECT_WARNINGS|NODE_COMPILE_CACHE)\s*=/m.test(text) : [...text.matchAll(/"([\w-]+)"\s*:/g)].some((m) => WRITES.test("--" + m[1]) || m[1] === "expose-internals")) return w.text + (at === -1 && value ? " " + value.text : "");
+        }
+      }
+      if (!WRITES.test(name) || !value) continue;
+      if (/^(stdout|stderr)$/.test(value.text)) continue;
+      // A name goes in the folder given beside it.
+      const beside = /-(filename|name)$/.test(name) && into && into.known ? (folders || ["."]).map((f) => path.resolve(f, into.text)) : folders;
+      if (leads(value, folders, true) !== "in" || leads(value, beside, true) !== "in") return at === -1 ? w.text + " " + value.text : w.text;
+      if (/-dir(ectory)?$/.test(name)) into = value;
+    }
+    return undefined;
+  };
+  const optionsOf = (value) => [...value.matchAll(/(?:"(?:\\.|[^"\\])*"|[^\s"])+/g)].map(([w]) => ({ text: w.replace(/"((?:\\.|[^"\\])*)"/g, (_, t) => t.replace(/\\(.)/g, "$1")), known: true }));
+  /** Without what would write outside the copy: the app goes on, as if it hadn't asked. */
+  const cleanOptions = (value) => {
+    const rest = String(value ?? "").replace(option, "").trim();
+    const bad = rest && badOption(optionsOf(rest), ["."]);
+    if (bad) note("blocked", bad);
+    return bad ? "" : rest;
+  };
+  const withGuard = (value) => { const rest = cleanOptions(value); return option + (rest ? " " + rest : ""); };
+  const cleanEnv = (env, cwd) => {
+    for (const name of Object.keys(env)) {
+      if (!WRITES_SETTING.test(name) || !env[name] || mayChange(path.resolve(asPath(cwd || "."), String(env[name])), true)) continue;
+      note("blocked", name + "=" + env[name]);
+      delete env[name];
+    }
+    return env;
+  };
+  const guardedEnv = (env, cwd) => {
+    const out = cleanEnv({ ...(env || process.env) }, cwd);
     const name = process.platform === "win32" ? Object.keys(out).find((k) => k.toUpperCase() === "NODE_OPTIONS") || "NODE_OPTIONS" : "NODE_OPTIONS";
     out[name] = withGuard(out[name]);
     return out;
@@ -517,6 +766,26 @@ if (!globalThis.__sentinlyGuard) {
     if (changes) unwatched(/^[a-z-]+$/.test(sub) ? name + " " + sub : name);
   };
 
+  const checkNode = (rest, env, folders) => {
+    const bad = badOption(rest, folders);
+    if (bad) throw refuse(bad);
+    // node --run starts a script of package.json's by itself, where no guard reads it.
+    const at = rest.findIndex((w) => /^--run(=|$)/.test(w.text));
+    if (at === -1 || rest.slice(0, at).some((w, i) => !/^-/.test(w.text) && !/^-[^=]*$/.test(i ? rest[i - 1].text : ""))) return;
+    const script = /=/.test(rest[at].text) ? rest[at].text.slice(6) : rest[at + 1] && rest[at + 1].text;
+    for (const f of folders || []) {
+      for (let dir = path.resolve(f); ; dir = path.dirname(dir)) {
+        let scripts;
+        try { scripts = JSON.parse(readFileSync(path.join(dir, "package.json"), "utf8")).scripts || {}; } catch {}
+        if (scripts) {
+          if (typeof scripts[script] === "string") checkShell(scripts[script], env, [dir], WINDOWS);
+          break;
+        }
+        if (path.dirname(dir) === dir) break;
+      }
+    }
+  };
+
   // Tools start these all the time, in a way that changes nothing. Any other way is written down.
   const looksOnly = (name, args, folders) => {
     const words = args.map((w) => w.text);
@@ -609,6 +878,11 @@ if (!globalThis.__sentinlyGuard) {
         sets.HOME = sets.CDPATH = true;
       }
     }
+    // Node's settings for files it writes itself, in front of the command or given to one like env.
+    for (const w of words) {
+      const m = /^"?(NODE_V8_COVERAGE|NODE_REDIRECT_WARNINGS|NODE_COMPILE_CACHE)\+?=(.*)$/i.exec(w.text);
+      if (m && leads({ ...w, text: m[2], glob: undefined }, folders, true) !== "in") throw refuse(w.text);
+    }
     while (words.length && /^[A-Za-z_]\w*\+?=/.test(words[0].text)) words = words.slice(1);
     if (!words.length) return folders;
     const [first, ...rest] = words;
@@ -649,7 +923,8 @@ if (!globalThis.__sentinlyGuard) {
     else if (FILES.test(name) && !own) checkFiles(name, rest, folders, windows);
     else if (/^git$/i.test(name) && !own) checkGit(rest);
     else if (/^(npm|npx|pnpm|pnpx|yarn|yarnpkg|corepack)$/i.test(name)) checkPackages(name, rest);
-    else if (!/^(node|nodejs)$/i.test(name) && !(LOOKS.test(name) && !own) && !looksOnly(name, rest, folders) && !isNodes(first.text, env, folders)) unwatched(name);
+    else if (/^(node|nodejs)$/i.test(name) || first.text === process.execPath) checkNode(rest, env, folders);
+    else if (!(LOOKS.test(name) && !own) && !looksOnly(name, rest, folders) && !isNodes(first.text, env, folders)) unwatched(name);
     return folders;
   };
 
@@ -678,7 +953,7 @@ if (!globalThis.__sentinlyGuard) {
   const spawn = cp.ChildProcess.prototype.spawn;
   cp.ChildProcess.prototype.spawn = function (options) {
     if (options && typeof options === "object") {
-      const env = guardedEnv(options.envPairs && Object.fromEntries(options.envPairs.map((e) => [e.slice(0, e.indexOf("=", 1)), e.slice(e.indexOf("=", 1) + 1)])));
+      const env = guardedEnv(options.envPairs && Object.fromEntries(options.envPairs.map((e) => [e.slice(0, e.indexOf("=", 1)), e.slice(e.indexOf("=", 1) + 1)])), options.cwd);
       try {
         checkProgram(options.file, (options.args || []).slice(1), env, options.cwd);
       } catch (e) {
@@ -689,7 +964,9 @@ if (!globalThis.__sentinlyGuard) {
       }
       options.envPairs = Object.entries(env).filter(([, v]) => v !== undefined).map(([k, v]) => k + "=" + v);
     }
-    return Reflect.apply(spawn, this, arguments);
+    const result = Reflect.apply(spawn, this, arguments);
+    if (this.pid) try { writeFileSync(path.join(started, String(this.pid)), ""); } catch {}
+    return result;
   };
   const optionsIn = (args, from) => args.findIndex((a, i) => i >= from && a !== null && typeof a === "object" && !Array.isArray(a));
   const withOptions = (args, from, change) => {
@@ -703,7 +980,7 @@ if (!globalThis.__sentinlyGuard) {
     const run = cp[name];
     cp[name] = function (...args) {
       return Reflect.apply(run, this, withOptions(args, 1, (o) => {
-        const env = guardedEnv(o.env);
+        const env = guardedEnv(o.env, o.cwd);
         if (name === "execSync" || o.shell) checkLine([args[0], ...(Array.isArray(args[1]) ? args[1] : [])].join(" "), o.shell, env, o.cwd);
         else checkProgram(args[0], Array.isArray(args[1]) ? args[1] : [], env, o.cwd);
         return { ...o, env };
@@ -722,8 +999,13 @@ if (!globalThis.__sentinlyGuard) {
   workers.Worker = class extends Worker {
     constructor(file, options) {
       const o = { ...options };
-      if (o.env && typeof o.env === "object") o.env = { ...o.env, NODE_OPTIONS: withGuard(o.env.NODE_OPTIONS) };
-      if (o.execArgv) o.execArgv = ["--require", __filename, ...o.execArgv];
+      if (o.env && typeof o.env === "object") o.env = { ...cleanEnv({ ...o.env }), NODE_OPTIONS: withGuard(o.env.NODE_OPTIONS) };
+      else cleanEnv(process.env);
+      if (o.execArgv) {
+        const bad = badOption(o.execArgv.map((a) => ({ text: String(a), known: true })), ["."]);
+        if (bad) throw refuse(bad);
+        o.execArgv = ["--require", __filename, ...o.execArgv];
+      }
       super(file, o);
     }
   };
