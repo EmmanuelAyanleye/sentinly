@@ -370,6 +370,21 @@ describe("a mount path that can't be read", () => {
     expect(await left({ orders: add("orders", "item"), notes: add("notes", "title") }, ["GET /notes", "GET /orders"])).toEqual([]);
   }, 90_000);
 
+  it("still lists a router nobody has added, and that nobody tried", async () => {
+    const auth = AUTH.replace(NEW_ROUTER, "").replaceAll("router.", "app.").replace("../db", "./db").replace("module.exports = app;", "").replace("module.exports = router;", "");
+    const records = (field: string, hole: boolean) => RECORDS(field, hole).replace("../db", "../../db");
+    const dir = notesApp(`const fs = require("fs");\n${auth}\nfor (const f of fs.readdirSync(__dirname + "/routes/api")) app.use("/api/" + f.replace(".js", ""), require("./routes/api/" + f));`, { "routes/auth.js": "", "routes/notes.js": "", "routes/api/notes.js": records("title", false), "routes/api/orders.js": records("item", true) });
+    const first = await runAuto({ cwd: dir, env: {} });
+    expect(formatAuto(first)).toContain("6 of your routes weren't tried");
+    const config = configOf(dir);
+    writeFileSync(join(dir, "sentinly.yml"), stringify({ ...config, resources: { ...config.resources, notes: { create: "POST /api/notes", body: { title: "{marker}" }, routes: ["GET /api/notes", "GET /api/notes/{id}"] } } }));
+    const again = await runAuto({ cwd: dir, env: {} });
+    expect(again.check!.now.some((e) => e.action === "GET /api/notes/{id}")).toBe(true);
+    const left = again.check!.result.skipped.filter((s) => /routes\/api\//.test(s.reason));
+    expect(left.map((s) => `${s.action} ${/routes\/api\/\w+/.exec(s.reason)![0]}`).sort()).toEqual(["GET / routes/api/orders", "GET /{id} routes/api/orders", "POST / routes/api/orders"]);
+    expect(readFileSync(join(dir, "sentinly/report.html"), "utf8")).toContain("routes/api/orders.js");
+  }, 60_000);
+
   it("is a comment in what init writes", () => {
     const dir = tempDir({ "package.json": PACKAGE, "server.js": `${APP}app.use("/api/orders", require("./orders"));\napp.use(\`/\${v}/notes\`, require("./notes"));`, "notes.js": NOTES, "orders.js": NOTES });
     runInit(dir, { roles: ["user"] });

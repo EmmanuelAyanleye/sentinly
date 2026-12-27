@@ -39,26 +39,61 @@ export function howToAdd(route: { method: string; path: string }, together: Arra
   return `Add it under resources with its real path, with what makes a record of it and what that takes, to have it tried. Like this: resources: { ${thing}: { create: "POST ${real}", body: { title: "{marker}" }, routes: [${(routes.length ? routes : [`GET ${real}/{id}`]).map((r) => `"${r}"`).join(", ")}] } }`;
 }
 
-/** The hidden routes that somebody has added to sentinly.yml by hand, by what the config has and the code doesn't. */
+const literal = (path: string) => path.split("/").filter((s) => s && !s.includes("{"));
+/** The words of a name, one form for one and many: orderItems and order-items are both order, item. */
+const wordsOf = (text: string) => text.replace(/([a-z0-9])([A-Z])/g, "$1 $2").toLowerCase().split(/[^a-z0-9]+/).filter(Boolean).map((w) => w.replace(/ies$/, "y").replace(/s$/, ""));
+/** What files and paths are called whatever they're about. As wordsOf has them. */
+const SAYS_NOTHING = /^(api|app|src|lib|dist|server|main|index|modules?|features?|rest|http|public|private|v?\d+|routes?|routers?|routing|controllers?|handlers?|endpoints?|resources?|js|ts|mjs|cjs|mts|cts)$/;
+const telling = (text: string) => wordsOf(text).filter((w) => !SAYS_NOTHING.test(w));
+
+/** What a router's file says it's about: its own name, or its folder's for notes/index.js. */
+function aboutFile(file: string): { name: string[]; folders: string[] } {
+  const parts = file.replace(/\.\w+$/, "").split(/[\\/]/);
+  while (parts.length && !telling(parts.at(-1)!).length) parts.pop();
+  return { name: telling(parts.at(-1) ?? ""), folders: parts.slice(0, -1).flatMap(wordsOf) };
+}
+
+/** The one file that a mount path like /api/notes is about. Undefined when none is, or more than one could be. */
+function fileFor(mount: string, files: string[]): string | undefined {
+  const words = new Set(literal(mount).flatMap(wordsOf));
+  // /api/notes is about notes. /api/notes/archive isn't, or not for sure.
+  const last = literal(mount).map(telling).filter((w) => w.length).at(-1) ?? [];
+  const could = files.flatMap((file) => {
+    const { name, folders } = aboutFile(file);
+    if (!name.length || !name.every((w) => words.has(w)) || !name.some((w) => last.includes(w))) return [];
+    const met = folders.filter((w) => words.has(w)).length;
+    return [{ file, met: name.length + met, not: folders.length - met }];
+  }).sort((a, b) => b.met - a.met || a.not - b.not);
+  return could[1] && could[1].met === could[0]!.met && could[1].not === could[0]!.not ? undefined : could[0]?.file;
+}
+
+/**
+ * The hidden routes that somebody has added to sentinly.yml by hand, by what the config has and the code
+ * doesn't. One that's taken for added is never mentioned again, so it has to be clear which one is meant.
+ */
 function addedByHand(hidden: HiddenRoute[], entries: string[]): Set<HiddenRoute> {
-  const done = new Set<HiddenRoute>();
-  const left = new Set(entries);
-  const tail = (h: HiddenRoute) => shapeOf(h.method, readable(h.action.slice(h.method.length + 1)) || "/").slice(h.method.length + 1).replace(/^\/$/, "");
-  const groups = new Map<string, HiddenRoute[]>();
-  for (const h of hidden) groups.set(`${h.method} ${tail(h)}`, [...(groups.get(`${h.method} ${tail(h)}`) ?? []), h]);
-  // The longest first: what's added for /orders/{id} isn't also what's added for /{id}.
-  for (const [key, list] of [...groups].sort(([a], [b]) => b.length - a.length)) {
-    const [method, end] = [key.slice(0, key.indexOf(" ")), key.slice(key.indexOf(" ") + 1)];
-    const fits = [...left].filter((e) => e.startsWith(`${method} `) && (end ? e.endsWith(end) : !e.endsWith("}")));
-    // Two routers can both have a GET /{id}. The one whose file has the path's name in it is meant.
-    const about = (h: HiddenRoute, e: string) => e.toLowerCase().split(/[^a-z0-9]+/).some((w) => w.length > 2 && h.file.toLowerCase().includes(w.replace(/s$/, "")));
-    const pairs = fits.length >= list.length ? list.map((h, i) => [h, fits.find((e) => about(h, e)) ?? fits[i]!] as const) : list.flatMap((h) => { const e = fits.find((x) => about(h, x)); return e ? [[h, e] as const] : list.length === 1 && fits[0] ? [[h, fits[0]] as const] : []; });
-    for (const [h, e] of pairs) {
-      done.add(h);
-      left.delete(e);
-    }
+  const files = [...new Set(hidden.map((h) => h.file))];
+  const pathOf = (method: string, path: string) => shapeOf(method, path || "/").slice(method.length + 1).replace(/^\/$/, "");
+  const meant = new Map<string, { routes: HiddenRoute[]; entries: number }>();
+  for (const entry of entries) {
+    const path = entry.slice(entry.indexOf(" ") + 1);
+    const could = hidden.filter((h) => {
+      if (!entry.startsWith(`${h.method} `)) return false;
+      const all = pathOf(h.method, readable(h.action.slice(h.method.length + 1)));
+      const written = pathOf(h.method, readable(h.written));
+      if (all ? !path.endsWith(all) : path.endsWith("}")) return false;
+      const file = fileFor(path.slice(0, path.length - written.length), files);
+      if (file) return file === h.file;
+      // No file is named like it. The words in the path say it, where the file has no name of its own to go by.
+      const mounted = all.endsWith(written) ? all.slice(0, all.length - written.length) : "";
+      return literal(mounted).length > 0 || (literal(written).length > 0 && !aboutFile(h.file).name.length);
+    });
+    if (!could.length) continue;
+    const key = could.map((h) => hidden.indexOf(h)).join();
+    meant.set(key, { routes: could, entries: (meant.get(key)?.entries ?? 0) + 1 });
   }
-  return done;
+  // An entry is one route. When it could be any of two, both stay listed until there's an entry for each.
+  return new Set([...meant.values()].flatMap((m) => (m.entries >= m.routes.length ? m.routes : [])));
 }
 
 /** Only for an app Sentinly starts itself: that's where it knows which code is running. */
