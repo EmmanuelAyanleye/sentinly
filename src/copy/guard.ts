@@ -122,20 +122,37 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
   };
   // What the guard writes itself isn't held to its own rules. Node can run the app's code on the way there
   // (it asks a path for its href), so it's known by a number that's new each time, in place of the file's
-  // permissions. Only the call that brings it is let through, once.
+  // permissions. Only the call that brings it is let through, for that path, once.
+  // All the chance there is in it comes from crypto now, before the app is there: --random-seed makes
+  // Math.random the same everywhere, and the app can change what crypto itself goes by later on.
+  const drawn = require("crypto").randomFillSync(new Uint32Array(2048));
+  let count = 0;
+  const another = () => {
+    const n = count++;
+    return 0x10000000 + ((drawn[n % 1024] ^ drawn[1024 + (Math.floor(n / 1024) % 1024)]) >>> 0) % 0xe0000000;
+  };
+  // A path as Node hands it on: as it is, or in Windows's long form. Not by path.toNamespacedPath, which the app can lead elsewhere.
+  const longOf = (file) => {
+    const p = normalize(file);
+    return PLATFORM !== "win32" || p.startsWith("\\\\?\\") ? p : p.startsWith("\\\\") ? "\\\\?\\UNC\\" + p.slice(2) : "\\\\?\\" + p;
+  };
   let pass;
   let looking = false; // Until something looks, the number would be the permissions.
-  const asGuard = (usual, f) => {
+  const asGuard = (usual, file, f) => {
     if (!looking) return f(usual);
     // The app's code may have been refused something on the way, and that's written down too.
     const outer = pass;
-    pass = 0x10000000 + Math.floor(Math.random() * 0xe0000000);
-    try { return f(pass); } finally { pass = outer; }
+    pass = { number: another(), file, long: longOf(file) };
+    try { return f(pass.number); } finally { pass = outer; }
   };
-  const isGuards = (mode) => { if (pass === undefined || mode !== pass) return false; pass = undefined; return true; };
-  const makeFolder = (folder) => asGuard(0o777, (mode) => mkdirSync(folder, { recursive: true, mode }));
+  const isGuards = (mode, file) => {
+    if (pass === undefined || mode !== pass.number || (file !== pass.file && file !== pass.long)) return false;
+    pass = undefined;
+    return true;
+  };
+  const makeFolder = (folder) => asGuard(0o777, folder, (mode) => mkdirSync(folder, { recursive: true, mode }));
   const writeFile = (file, text, flag) => {
-    const fd = asGuard(0o666, (mode) => openSync(file, flag || "w", mode));
+    const fd = asGuard(0o666, file, (mode) => openSync(file, flag || "w", mode));
     try { if (text) writeSync(fd, text); } finally { closeSync(fd); }
   };
   const later = (f, ...args) => apply(nextTick, process, [f, ...args]);
@@ -569,7 +586,7 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
       out[name] = typeof was !== "function" || FS_READS.test(name) ? was : given(function (...args) {
         // Which argument has the permissions, for the two the guard uses itself.
         const mode = name === "open" ? 2 : name === "mkdir" ? 1 : -1;
-        if (mode !== -1 && isGuards(args[mode])) { args[mode] = name === "open" ? 0o666 : 0o777; return apply(was, b, args); }
+        if (mode !== -1 && isGuards(args[mode], args[0])) { args[mode] = name === "open" ? 0o666 : 0o777; return apply(was, b, args); }
         // A number is a file that's open already.
         if (typeof args[0] === "number") return apply(was, b, args);
         for (const i of /^(rename|link|symlink|copyFile|cpSync\w+)$/.test(name) ? [0, 1] : [0]) if (i < args.length) args[i] = asPath(args[i]);
