@@ -4,7 +4,7 @@
 // the blanks; `sentinly doctor` then confirms it works.
 import { findFirebase } from "../firebase/project.js";
 import { existsSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { join, relative, sep } from "node:path";
 import { ensureGitignore } from "../config/confirm.js";
 import { helperConfigText, type HelperSetup } from "../helpers/config-text.js";
 import { djangoSetup } from "../helpers/django.js";
@@ -12,6 +12,7 @@ import { fastapiSetup } from "../helpers/fastapi.js";
 import { supabaseSetup } from "../helpers/supabase-run.js";
 import { isSupabaseProject } from "../helpers/supabase.js";
 import { HelperError } from "../helpers/python.js";
+import { readApp, type HiddenRoute } from "../copy/routes.js";
 
 /** Every blank in the written file starts with this, so doctor can find what's left. */
 import { BLANK, findBlanks } from "../config/blanks.js";
@@ -25,6 +26,8 @@ export interface Route {
   method: string;
   /** With {placeholders}, like /api/bookings/{id}. */
   path: string;
+  /** What its router has, like /{id}, when `path` also has where that router is mounted. */
+  written?: string;
 }
 
 export interface Detected {
@@ -52,6 +55,12 @@ export interface Detected {
   signupFields?: string[];
   /** Routes whose path is built at run time (`${...}`): not listed, as the config would read them from the environment. */
   dynamic?: string[];
+  /** Every route has its full path, so there's no prefix left to find. */
+  fullPaths?: true;
+  /** Routes behind a mount path that can't be read, like app.use(BASE + "/notes", notes). Never tried, always said. */
+  hidden?: HiddenRoute[];
+  /** The one path in front of every route, when it can't be read. */
+  under?: { text: string; where: string };
 }
 
 export interface Answers {
@@ -216,18 +225,37 @@ export function readCsrf(code: string, routes: Route[]): Detected["csrf"] {
   return { from: `GET ${route.path}`, header, ...(field ? { field } : {}) };
 }
 
-export function detect(dir: string): Detected {
+/** Every source file's text, by path from a folder. */
+export const sourcesIn = (dir: string): Map<string, string> => new Map(sourceFiles(dir).map((f) => [relative(dir, f).split(sep).join("/"), read(f)]));
+
+/** The route that signs in or up. With full paths, the route's own words count before its router's, and an admin's own sign-in comes last. */
+function signRoute(routes: Route[], full: boolean, re: RegExp): Route | undefined {
+  if (!full) return find(routes, "POST", re);
+  const last = (r: Route) => r.path.split("/").filter((s) => s && !s.startsWith("{")).at(-1) ?? "";
+  const rank = (r: Route) => (/(^|\/)(admin|staff|internal)\b/i.test(r.path) ? 4 : 0) + (re.test(last(r)) ? 0 : 2) + (re.test(r.written ?? "") ? 0 : 1);
+  return routes.filter((r) => r.method === "POST" && re.test(r.path)).sort((a, b) => rank(a) - rank(b))[0];
+}
+
+const HEALTH_WORD = /^(health\w*|ping|status|ready|readyz|live|livez)$/i;
+/** A route that only says the app is up. A full path has its router's words in it too, and /shipping isn't a ping. */
+export const isHealth = (r: Route, full: boolean): boolean => (full ? HEALTH_WORD.test(r.path.split("/").at(-1) ?? "") : /health|ping|status|ready/i.test(r.path));
+
+export function detect(dir: string, sources = sourcesIn(dir)): Detected {
   const framework = detectFramework(dir);
-  const files = sourceFiles(dir);
-  const code = files.map(read).join("\n");
-  const dynamic: string[] = [];
-  const routes = framework === "fastapi" ? [] : dedupe(readRoutes(code, dynamic));
-  const health = /["'`](\/(?:api\/)?(?:health|healthz|ping|status))["'`]/.exec(code)?.[1];
+  const code = [...sources.values()].join("\n");
+  const app = framework === "fastapi" ? undefined : readApp(sources);
+  const full = app?.paths === "full";
+  const dynamic = app?.dynamic ?? [];
+  // A template literal with ${...} is built at run time; sentinly.yml would read it from the environment.
+  const routes = dedupe((app?.routes ?? []).filter((r) => r.sure && !r.path.includes("${")).map((r) => ({ method: r.method, path: r.path, ...(full ? { written: r.written } : {}) })));
+  const health = full
+    ? routes.filter((r) => r.method === "GET" && !r.path.includes("{") && isHealth(r, true)).sort((a, b) => a.path.length - b.path.length)[0]?.path
+    : /["'`](\/(?:api\/)?(?:health|healthz|ping|status))["'`]/.exec(code)?.[1];
   const tokenish = /access_token|Bearer|jwt|Authorization/i.test(code);
   const cookieish = /res\.cookie\(|set_cookie|Set-Cookie|session/i.test(code);
   const port = framework === "unknown" || !["fastapi", "django", "supabase"].includes(framework) ? readPort(code) : undefined;
   const csrf = readCsrf(code, routes);
-  const prefix = framework === "fastapi" ? undefined : readMountPrefix(code, routes);
+  const prefix = app?.paths === "shared" ? app.prefix : app?.paths === "written" ? readMountPrefix(code, routes) : undefined;
   const signupFields = readSignupFields(code);
   return {
     framework,
@@ -241,11 +269,14 @@ export function detect(dir: string): Detected {
     roles: readRoles(code),
     // FastAPI apps sign in with a bearer token far more often than with a cookie.
     auth: cookieish && !/access_token/.test(code) ? "cookie" : tokenish || framework === "fastapi" ? "token" : "cookie",
-    ...optional("login", find(routes, "POST", /log-?in|sign-?in|session|auth\/token/i)),
-    ...optional("signup", find(routes, "POST", /sign-?up|register/i)),
+    ...optional("login", signRoute(routes, full, /log-?in|sign-?in|session|auth\/token/i)),
+    ...optional("signup", signRoute(routes, full, /sign-?up|register/i)),
     ...optional("setRole", find(routes, "PATCH", /admin.*users\/\{/i) ?? find(routes, "PUT", /admin.*users\/\{/i)),
     ...optional("logout", find(routes, "POST", /log-?out|sign-?out/i)),
-    ...(dynamic.length ? { dynamic: [...new Set(dynamic)] } : {}),
+    ...(dynamic.length ? { dynamic } : {}),
+    ...(full ? { fullPaths: true as const } : {}),
+    ...(app?.hidden.length ? { hidden: app.hidden } : {}),
+    ...(app?.under ? { under: app.under } : {}),
   };
 }
 
@@ -263,6 +294,22 @@ function dedupe(routes: Route[]): Route[] {
   });
 }
 
+/** What a path is about: notes, for /api/notes. */
+export const thingOf = (path: string): string => path.split("/").filter((s) => s && !s.startsWith("{")).at(-1) ?? "records";
+
+/** Two kinds of record can have one word for a name. The shortest path keeps it: /api/notes is notes, /api/admin/notes admin_notes. */
+export function nameApart(list: Array<{ name: string; create: Route }>): void {
+  const taken = new Set<string>();
+  const length = (r: { create: Route }) => r.create.path.split("/").filter(Boolean).length;
+  for (const r of [...list].sort((a, b) => length(a) - length(b))) {
+    const words = r.create.path.split("/").filter((s) => s && !s.startsWith("{")).slice(0, -1);
+    let name = r.name;
+    while (taken.has(name) && words.length) name = `${words.pop()!}_${name}`;
+    for (let n = 2; taken.has(name); n++) name = `${r.name}_${n}`;
+    taken.add((r.name = name));
+  }
+}
+
 /** Resources: a POST /x/plural next to routes on /x/plural/{id}. Children go under their parent. */
 export function guessResources(routes: Route[]): Array<{ name: string; create: Route; routes: Route[]; parent?: string }> {
   const out: Array<{ name: string; create: Route; routes: Route[]; parent?: string }> = [];
@@ -274,9 +321,9 @@ export function guessResources(routes: Route[]): Array<{ name: string; create: R
       return !rest.slice(rest.indexOf("}") + 1).includes("{");
     });
     if (!own.length) continue;
-    const name = base.split("/").filter((s) => s && !s.startsWith("{")).at(-1) ?? "records";
-    out.push({ name, create, routes: own });
+    out.push({ name: thingOf(base), create, routes: own });
   }
+  nameApart(out);
   // Another resource's create action belongs to that resource, not to its parent.
   const creates = new Set(out.map((r) => `${r.create.method} ${r.create.path}`));
   for (const r of out) r.routes = r.routes.filter((x) => !creates.has(`${x.method} ${x.path}`));
@@ -327,6 +374,12 @@ export function writeConfigText(d: Detected, a: Answers): string {
       L.push("  # Not listed, as their paths are built at run time. Add each by hand with its real path:");
       for (const r of d.dynamic) L.push(`  #   ${r.replace(/[\r\n]/g, " ")}`);
     }
+    const hidden = (d.hidden ?? []).filter((r) => r.why !== "beside");
+    if (hidden.length) {
+      L.push("  # Not listed, as Sentinly can't read where their router is mounted. Add each by hand with its real path:");
+      for (const r of hidden) L.push(`  #   ${r.action.replace(/[\r\n]/g, " ")}   (${r.where})`);
+    }
+    if (d.under) L.push(`  # These are all mounted at ${d.under.text.replace(/[\r\n]/g, " ")} (${d.under.where}), which Sentinly can't read. Put the real path at the end of url.`);
   }
   if (resources.length) {
     L.push("resources:                          # how each account makes records of its own");

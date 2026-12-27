@@ -368,7 +368,8 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
     throw new AutoError(`Your app keeps its data in ${project.serverDatabase}. The one-command way needs a database it can throw away, and so far it can only do that for apps whose database is a file. Nothing was started or changed. ${GUIDED}`);
   }
   startsOf(dir, project, options);
-  log(`Found your API${project.folder === "." ? "" : ` in ${project.folder}/`}: ${project.detected.routes.length} routes`);
+  const unplaced = project.detected.hidden?.length ?? 0;
+  log(`Found your API${project.folder === "." ? "" : ` in ${project.folder}/`}: ${project.detected.routes.length} routes${unplaced ? `, and ${unplaced} more it can't place (the report says why)` : ""}`);
   log("Starting a throwaway copy of it, on an empty database. Your own app and data aren't used");
   const { found, command, standIn } = await workOutApp(dir, project, options, log, detail);
 
