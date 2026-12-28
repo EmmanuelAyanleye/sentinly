@@ -7,7 +7,7 @@ import { formatApprove, runApprove } from "./commands/approve.js";
 import { askInTerminal, formatAuto, runAuto } from "./commands/auto.js";
 import { alreadyThere, nothingToSetUp } from "./commands/init.js";
 import { askInit, formatInit, InitCancelled, roleNameOf, runInit, type Answers } from "./commands/init-cli.js";
-import { formatContribute, runContribute } from "./commands/contribute.js";
+import { formatContribute, formatShow, runContribute, runShow } from "./commands/contribute.js";
 import { formatCheck, runCheck } from "./commands/check.js";
 import { sentence } from "./report/hints.js";
 import { formatMap, runMap } from "./commands/map.js";
@@ -237,7 +237,7 @@ program
     process.exitCode = EXIT.ok;
   });
 
-program
+const contribute = program
   .command("contribute")
   .description("Look for access holes in somebody else's project: run it in a clone. Its code runs inside Docker, everything is tried twice, and nothing is sent to anyone")
   .option("--yes", "don't ask before running a repo for the first time inside Docker. It isn't a yes to running it without Docker")
@@ -259,6 +259,14 @@ program
     });
     console.log(redact(opts.json ? JSON.stringify(outcome, null, 2) : formatContribute(outcome)));
     process.exitCode = outcome.exit;
+  });
+contribute
+  .command("show <number>")
+  .description("One finding from the last contribute run here: the proof, commands that show it happen, a draft of the report, and where to send it. Exit code 0, or 2 when there's no such finding")
+  .option("--json", "print JSON for a script or an AI coding tool")
+  .action((n: string, _opts: unknown, command: Command) => {
+    const outcome = runShow(n);
+    console.log(command.optsWithGlobals<{ json?: boolean }>().json ? JSON.stringify(outcome, null, 2) : formatShow(outcome));
   });
 
 type ScopeOpts = { role?: string[]; action?: string[] };

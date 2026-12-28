@@ -66,6 +66,7 @@ export async function runFirebase(loaded: LoadedConfig, options: { scope?: Scope
   const emulator = await startEmulator(rules.text, tools, log);
   try {
     const warnings = await emulator.useRules(rules.text);
+    if (options.keepAnswers) emulator.watch();
     const run = new RulesRun({ rulesText: rules.text, file, model, roles: config.roles, staff: config.can_access_others ?? [], emulator, scope: options.scope ?? {}, log, keepAnswers: Boolean(options.keepAnswers) });
     const { tries, people, partly, halves, about, wild, locked } = await run.run();
     loaded.firestore = { about, wild, locked };

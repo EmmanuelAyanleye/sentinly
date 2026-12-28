@@ -93,8 +93,10 @@ export interface Try {
   unowned?: true;
   /** The rule asks for this kind of user, and an ordinary one can't do it. */
   granted?: true;
-  /** The start of the answer, kept only for replay. */
+  /** The start of the answer, kept only for replay and for a report. */
   answer?: string;
+  /** With the answer, for security rules: what was in the database, and the request as it was sent. */
+  sent?: { docs: Array<{ path: string; fields: unknown }>; method: string; path: string; body?: unknown; as?: { uid: string; claims: Record<string, unknown> } };
 }
 
 /** { "booking": { … } } → the booking. */

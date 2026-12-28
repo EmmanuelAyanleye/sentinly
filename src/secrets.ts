@@ -20,6 +20,8 @@ export function rememberHeaders(headers: Record<string, string>): void {
   for (const value of Object.values(headers)) {
     rememberSecret(value);
     for (const part of value.split(/[;\s]+/)) {
+      // "Bearer" is no secret, and hiding the word would only spoil what's said about it.
+      if (/^(bearer|basic|token|jwt|apikey|digest)$/i.test(part)) continue;
       const eq = part.indexOf("=");
       rememberSecret(eq >= 0 ? part.slice(eq + 1) : part);
     }

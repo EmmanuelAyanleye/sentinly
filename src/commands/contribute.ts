@@ -9,8 +9,11 @@ import { copyLimits } from "../copy/run.js";
 import { installedIn, testOnComputer } from "../contribute/computer.js";
 import { dockerProblem, inDocker } from "../contribute/docker.js";
 import { prove, type Proof } from "../contribute/prove.js";
+import { lookOnGitHub, sayReport, isTaken, type GitHubOptions, type Looked } from "../contribute/github.js";
+import { installFor, placesIn, reportOn, sayMark, type Reportable } from "../contribute/report.js";
+import { readRules, sayRules, type ProjectRules } from "../contribute/rules.js";
 import { ContributeError, copyTracked, InstallError, mayUse22, needsPackages, nodeFor, repoAt, stepsFor, type Repo } from "../contribute/source.js";
-import { folderFor, hasAgreed, rememberAgreed, saveResults } from "../contribute/store.js";
+import { folderFor, hasAgreed, readResults, rememberAgreed, RESULTS, saveResults } from "../contribute/store.js";
 import type { Hooks, Tested, TestInput } from "../contribute/test.js";
 import { clean } from "../contribute/text.js";
 import { plain } from "../said.js";
@@ -33,6 +36,8 @@ export interface ContributeOptions {
   log?: (line: string) => void;
   detail?: (line: string) => void;
   ask?: (question: string) => Promise<string>;
+  /** How GitHub is asked. For tests, somebody who answers in its place. */
+  github?: GitHubOptions;
   /** For tests: what Docker is like here, and one test of the repo. */
   docker?: () => Promise<string | undefined>;
   runs?: (repo: Repo, use: (test: (input: TestInput, hooks: Hooks) => Promise<Tested>) => Promise<ContributeOutcome>) => Promise<ContributeOutcome>;
@@ -49,6 +54,14 @@ export interface ContributeOutcome extends Proof {
   tried: { actions: number; roles: string[]; tries: number };
   /** What wasn't tested, in sentences. */
   limits: string[];
+  /** What the project asks of contributors. */
+  rules: ProjectRules;
+  /** Every finding with its draft, whether it was reported before, and where it goes. */
+  reports: Reportable[];
+  /** Why duplicates weren't checked. */
+  unchecked?: string;
+  /** What GitHub says about the project itself, in sentences. */
+  about: string[];
   /** Where the results are. */
   folder: string;
   exit: 0 | 1;
@@ -114,6 +127,8 @@ export async function runContribute(options: ContributeOptions = {}): Promise<Co
     copyTracked(repo.root, files);
     const what = whatIsIt(files, repo, options);
     const useDocker = await agree(repo, folder, options, log);
+    const rules = readRules(files);
+    for (const line of sayRules(rules)) log(line);
     if (repo.changed) log("This clone has changes that aren't committed. What's tested is how it is now, with them.");
 
     const input: TestInput = { ...(options.start ? { start: options.start } : {}), ...(options.folder ? { folder: options.folder } : {}), ...(options.ask ? {} : { yes: true }) };
@@ -130,7 +145,8 @@ export async function runContribute(options: ContributeOptions = {}): Promise<Co
       const first = await told(input, hooks);
       log("Trying it all again on a fresh copy, to be sure");
       const second = await told({ config: first.config, yes: true }, { log: detail, detail });
-      return finish(repo, folder, useDocker, first, second);
+      const about = { rules, install: what.firebase ? [] : installFor(stepsFor(files, what.folder)), placeOf: what.firebase ? () => undefined : placesIn(files, what.folder) };
+      return await finish(repo, folder, useDocker, first, second, about, { ...fromEnv(), log, ...options.github });
     };
 
     if (options.runs) return await options.runs(repo, (test) => twice(test));
@@ -153,10 +169,28 @@ export async function runContribute(options: ContributeOptions = {}): Promise<Co
   }
 }
 
-function finish(repo: Repo, folder: string, docker: boolean, first: Tested, second: Tested): ContributeOutcome {
+/** GitHub answers more with a token. Only one somebody set for that is used: none is looked for. */
+const fromEnv = (env = process.env): GitHubOptions => ({ ...(env.GITHUB_API_URL ? { api: env.GITHUB_API_URL } : {}), ...(env.GITHUB_TOKEN ? { token: env.GITHUB_TOKEN } : {}) });
+
+function sayAbout(looked: Looked): string[] {
+  return [
+    ...(looked.behind ? [`The project has ${many(looked.behind, "commit")} that ${looked.behind === 1 ? "isn't" : "aren't"} in this clone. Pull and run this again before you report anything: it may be fixed.`] : []),
+    ...(looked.archived ? ["The project is archived on GitHub, so nobody may be there to answer."] : []),
+  ];
+}
+
+async function finish(repo: Repo, folder: string, docker: boolean, first: Tested, second: Tested, known: Pick<Parameters<typeof reportOn>[0], "install" | "placeOf" | "rules">, github: GitHubOptions): Promise<ContributeOutcome> {
   const proof = clean(prove(first.lock.entries, second.lock.entries, second.assumptions, (parse(first.config) as { auth?: { type?: string } } | null)?.auth?.type !== "cookie"));
   const { result } = second;
   const skipped = result.skipped.length;
+  const findings = [...proof.holes, ...proof.unsettled, ...proof.looks];
+  let looked: Looked | undefined;
+  if (repo.github && findings.length) {
+    github.log?.("Looking on GitHub for the same thing reported before");
+    looked = await lookOnGitHub(repo.github, repo.commit, findings, { ...github, ownContact: Boolean(known.rules.contact) });
+  }
+  const unchecked = !findings.length ? undefined : repo.github ? looked?.problem : "This clone isn't from GitHub";
+  const reports = clean(reportOn({ repo, proof, config: first.config, result, firebase: second.firebase, ...(looked ? { looked } : {}), ...known }));
   const outcome: ContributeOutcome = {
     repo: plain(repo.name),
     commit: repo.commit,
@@ -166,14 +200,20 @@ function finish(repo: Repo, folder: string, docker: boolean, first: Tested, seco
     ...proof,
     tried: { actions: result.actions.length, roles: clean(result.roles), tries: result.tries.filter((t) => t.result !== "skipped").length },
     limits: [...clean(sayNothingShown(second.lock.entries)), ...copyLimits(result).map(forContribute), ...(skipped ? [`${many(skipped, "action")} couldn't be tried. The reasons are in the results.`] : [])],
+    rules: clean(known.rules),
+    reports,
+    ...(unchecked ? { unchecked } : {}),
+    about: looked ? sayAbout(looked) : [],
     folder,
-    exit: proof.holes.length ? 1 : 0,
+    // One that's already reported leaves nothing to report.
+    exit: reports.some((r) => r.level === "hole" && !isTaken(r.mark)) ? 1 : 0,
   };
   saveResults(folder, {
-    "results.json": JSON.stringify({ version: 1, tested: new Date().toISOString(), ...outcome, skipped: result.skipped }, null, 2) + "\n",
+    "results.json": JSON.stringify({ version: RESULTS, tested: new Date().toISOString(), ...outcome, skipped: result.skipped }, null, 2) + "\n",
     "sentinly.yml": first.config,
     "runs/1.json": JSON.stringify(first.result, null, 2) + "\n",
     "runs/2.json": JSON.stringify(second.result, null, 2) + "\n",
+    ...Object.fromEntries(reports.map((r) => [`drafts/${r.n}.md`, `# ${r.draft.title}\n\n${r.text}\n`])),
   });
   return outcome;
 }
@@ -182,21 +222,86 @@ export function formatContribute(o: ContributeOutcome): string {
   const lines = [`${o.repo} at ${o.commit.slice(0, 7)}: tried ${many(o.tried.actions, "action")} as ${o.tried.roles.map((r) => (r === "anonymous" ? "someone signed out" : r.replace(/_/g, " "))).join(", ")}, twice.`, ""];
   if (o.holes.length) {
     lines.push(`${many(o.holes.length, "hole")} proved`);
-    for (const h of o.holes) lines.push(`  ${h.n}. ${h.sentence}${h.rule ? `\n     ${h.rule.file}:${h.rule.line}` : ""}`);
+    for (const r of o.reports.filter((x) => x.level === "hole")) lines.push(`  ${r.n}. ${r.sentence}${r.place ? `\n     ${r.place.file}:${r.place.line}` : ""}`);
+    lines.push("", ...sayMarks(o.reports.filter((x) => x.level === "hole")), "");
     lines.push("Sentinly can't know what a project shares on purpose. Check each one against its README and docs first.");
   } else lines.push(o.unsettled.length ? "No hole proved for sure" : "No holes found");
   if (o.unsettled.length) {
     lines.push("", `${many(o.unsettled.length, "result")} you'd have to judge: it works, both times, and it could be on purpose`);
-    for (const u of o.unsettled) lines.push(`  - ${u.sentence} ${u.kind === "role" ? `Fine if ${u.about} is staff.` : u.kind === "public" ? "Fine if that's meant to be public." : "Fine if that's meant for everyone signed in."}`);
+    for (const u of o.unsettled) lines.push(`  ${u.n}. ${u.sentence} ${u.kind === "role" ? `Fine if ${u.about} is staff.` : u.kind === "public" ? "Fine if that's meant to be public." : u.kind === "shared" ? "The app's own list shows it to everyone signed in. Fine if that's meant." : "Fine if that's meant for everyone signed in."}`);
   }
   if (o.dropped.length) {
     lines.push("", `${many(o.dropped.length, "result")} dropped, because ${o.dropped.length === 1 ? "it" : "they"} didn't happen every time`);
     for (const d of o.dropped) lines.push(`  - ${d}`);
   }
-  if (o.looks.length) lines.push("", `${many(o.looks.length, "smaller thing")} to look at, which ${o.looks.length === 1 ? "isn't a hole" : "aren't holes"} by ${o.looks.length === 1 ? "itself" : "themselves"}. In the results.`);
+  if (o.looks.length) lines.push("", `${many(o.looks.length, "smaller thing")} to look at, which ${o.looks.length === 1 ? "isn't a hole" : "aren't holes"} by ${o.looks.length === 1 ? "itself" : "themselves"}: ${o.looks.length === 1 ? `number ${o.looks[0]!.n}` : `numbers ${o.looks[0]!.n} to ${o.looks.at(-1)!.n}`}.`);
+  if (o.reports.length) {
+    if (o.unchecked) lines.push("", `Duplicates weren't ${o.reports.some((r) => r.mark.state !== "unchecked") ? "all " : ""}checked. ${o.unchecked}. Search the project's issues yourself before you report.`);
+    else lines.push("", "Private reports can't be searched, so somebody may have sent one already.");
+    lines.push(`To see one, with its proof, its draft and where to send it: ${ME} contribute show ${o.reports[0]!.n}`);
+  }
+  if (o.about.length) lines.push("", ...o.about);
   if (o.limits.length) lines.push("", ...o.limits);
   if (o.changed) lines.push("", "This clone has changes that aren't committed, so check that a finding isn't from those.");
   lines.push("", `Results: ${o.folder}`);
-  if (o.holes.length) lines.push("Nothing was sent to anyone. If the project has a security policy, follow it: a hole is reported in private first.");
+  if (o.reports.length) lines.push("Nothing was sent to anyone.");
+  return lines.join("\n");
+}
+
+/** "1, 3  no match found   draft ready", one line for each kind of answer. */
+function sayMarks(reports: Reportable[]): string[] {
+  const rows = new Map<string, { ns: number[]; mark: string; todo: string }>();
+  for (const r of reports) {
+    const [mark, todo] = sayMark(r.mark);
+    const row = rows.get(mark) ?? { ns: [], mark, todo };
+    row.ns.push(r.n);
+    rows.set(mark, row);
+  }
+  const all = [...rows.values()].map((r) => ({ ...r, who: r.ns.join(", ") }));
+  const [a, b] = [Math.max(...all.map((r) => r.who.length)), Math.max(...all.map((r) => r.mark.length))];
+  return all.map((r) => `  ${r.who.padEnd(a)}  ${r.mark.padEnd(b)}  ${r.todo}`);
+}
+
+export interface ShowOutcome {
+  repo: string;
+  commit: string;
+  /** The clone is at another commit now than the one that was tested. */
+  moved: boolean;
+  /** The line that says AI help isn't wanted. */
+  noAi?: string;
+  report: Reportable;
+  /** The draft by itself. */
+  file: string;
+}
+
+/** One finding from the last run here, as it goes in a report. Runs nothing and sends nothing. */
+export function runShow(n: string, options: Pick<ContributeOptions, "cwd" | "home"> = {}): ShowOutcome {
+  const repo = repoAt(options.cwd ?? process.cwd());
+  const folder = folderFor(repo, options.home ?? homedir());
+  const last = readResults<ContributeOutcome>(folder);
+  if (!last) throw new ContributeError(`There are no results for ${plain(repo.name)} yet. Run this first: ${ME} contribute`);
+  const report = last.reports.find((r) => String(r.n) === n.trim());
+  if (!report) throw new ContributeError(`There's no finding ${plain(n)}. ${last.reports.length ? `The last run here has ${last.reports.length === 1 ? "one: 1" : `1 to ${last.reports.length}`}.` : "The last run here found nothing."}`);
+  const noAi = last.rules.noAi;
+  return { repo: last.repo, commit: last.commit, moved: last.commit !== repo.commit, ...(noAi ? { noAi: `"${noAi.text}" (${noAi.file} line ${noAi.line})` } : {}), report, file: join(folder, "drafts", `${report.n}.md`) };
+}
+
+export function formatShow(o: ShowOutcome): string {
+  const { report: r } = o;
+  const line = (title: string) => `--- ${title} ${"-".repeat(Math.max(3, 60 - title.length))}`;
+  const [mark, todo] = sayMark(r.mark);
+  const lines = [`${r.n}. ${r.sentence}`, ...(r.place ? [`   Look in ${r.place.file} line ${r.place.line}`] : []), ""];
+  if (r.level === "judge") lines.push("It works both times, and it could be on purpose. Check the project's README and docs before you send anything.", "");
+  if (r.level === "small") lines.push("This isn't a way in by itself.", "");
+  lines.push(r.mark.state === "none" ? "No match found on GitHub. Private reports can't be searched, so somebody may have sent one already." : r.mark.state === "unchecked" ? "Duplicates weren't checked, so search the project's issues first." : `${mark[0]!.toUpperCase()}${mark.slice(1)}: ${todo}.`);
+  if (r.mark.reports.length) lines.push(...(r.mark.state === "none" || r.mark.state === "unchecked" ? ["The closest ones:"] : []), ...r.mark.reports.map((x) => `  ${sayReport(x)} ${x.title}\n    ${x.url}`));
+  if (o.moved) lines.push("", `This is from commit ${o.commit.slice(0, 7)}, and the clone has moved since. Run ${ME} contribute again before you report it.`);
+  if (o.noAi) lines.push("", `The project doesn't take AI help: ${o.noAi}. This draft is from a template, with no AI in it.`);
+  lines.push("", line("Where to send it"), r.where.say, ...(r.where.url ? [r.where.url] : []));
+  if (r.where.text) lines.push("", r.where.text);
+  lines.push("", "Read the draft and try its steps before you send it. It goes out in your name.");
+  if (r.boxes) lines.push("", line("Title"), r.draft.title, ...r.boxes.flatMap((b) => ["", line(b.box), b.text]));
+  else lines.push("", line("Draft"), r.draft.title, "", r.text);
+  lines.push("", line("End"), `The whole draft is in ${o.file}`);
   return lines.join("\n");
 }

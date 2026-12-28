@@ -7,7 +7,7 @@ import { ANONYMOUS } from "../run/main-pass.js";
 import type { RuleRef, Try } from "../run/results.js";
 import { SHARED_WORD } from "../lock/entries.js";
 import { actionInScope, type Scope } from "../lock/scope.js";
-import type { Emulator, Answer, Filter, Write } from "./emulator.js";
+import { claimsOf, type Emulator, type Answer, type Filter, type Write } from "./emulator.js";
 import { fixFor, namesSender, sayRule, sayStricter, type Hole } from "./fixes.js";
 import { withoutSecrets } from "./hidden.js";
 import { aboutCaller, envOf, fieldsIn, fillIn, rulesFor, singular, tiesAt, type Collection, type Fact, type Kind, type Model, type OwnerField, type Part, type Tie } from "./model.js";
@@ -437,9 +437,32 @@ export class RulesRun {
       op,
       ...(this.owned(c) ? {} : { unowned: true as const }),
       ...(this.go.keepAnswers ? { answer: answer.text.slice(0, 20_000) } : {}),
+      ...(this.go.keepAnswers && through ? this.asSent(path, caller, answer) : {}),
     };
     this.tries.push(t);
     return t;
+  }
+
+  /** The request that got through, and the documents it could have had to do with: the record, and what leads on from it. */
+  private asSent(path: string, caller: Person | undefined, answer: Answer): Pick<Try, "sent"> {
+    const asked = this.go.emulator.askedFor(answer);
+    if (!asked) return {};
+    const reached = new Set<string>();
+    const known = new Set([...segments(path), ...(caller ? [caller.me.uid, String(caller.me.token.email)] : [])]);
+    const words = (v: unknown): string[] => (typeof v === "string" ? [v] : v && typeof v === "object" ? Object.entries(v).flatMap(([k, x]) => [k, ...words(x)]) : []);
+    for (let more = true; more; ) {
+      more = false;
+      for (const [doc, fields] of asked.docs) {
+        if (reached.has(doc) || !(doc === path || path.startsWith(`${doc}/`) || doc.startsWith(`${path}/`) || known.has(segments(doc).at(-1)!))) continue;
+        reached.add(doc);
+        for (const w of [...segments(doc), ...words(fields)]) known.add(w);
+        more = true;
+      }
+    }
+    // A document the rules ask for by a name of their own, like settings/access, leads nowhere.
+    for (const doc of asked.docs.keys()) if (this.go.model.shared.has(doc)) reached.add(doc);
+    const docs = [...asked.docs].filter(([p]) => reached.has(p)).map(([p, fields]) => ({ path: p, fields: withoutSecrets(fields, this.go.model.rules.secrets) }));
+    return { sent: { docs, method: asked.method, path: asked.path, ...(asked.body === undefined ? {} : { body: withoutSecrets(asked.body, this.go.model.rules.secrets) }), ...(caller ? { as: { uid: caller.me.uid, claims: claimsOf(caller.me) } } : {}) } };
   }
 
   /** What had to change in the record, or beside it, for this to get through: "status=open". */

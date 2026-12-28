@@ -2,6 +2,7 @@
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { runAuto } from "../commands/auto.js";
+import { entryKey, tryKey, type LockEntry } from "../lock/entries.js";
 import type { Assumption } from "../config/assumptions.js";
 import { DEFAULT_CONFIG } from "../config/load.js";
 import type { Lock } from "../lock/file.js";
@@ -41,7 +42,24 @@ export async function testHere(dir: string, input: TestInput, hooks: Hooks): Pro
     ...(input.config === undefined && input.folder ? { folder: input.folder } : {}),
     log: hooks.log,
     detail: hooks.detail,
+    keepAnswers: true,
   });
   if (!o.map) throw new Error("There was already a lock file here");
-  return { config: existsSync(path) ? readFileSync(path, "utf8") : "", lock: o.map.written.lock, result: o.map.result, assumptions: o.assumptions, firebase: Boolean(o.firebase) };
+  return { config: existsSync(path) ? readFileSync(path, "utf8") : "", lock: o.map.written.lock, result: onlyTelling(o.map.result, o.map.written.lock.entries), assumptions: o.assumptions, firebase: Boolean(o.firebase) };
+}
+
+/** The answers of what a report could be about, and of what made each record: the rest is thousands of lines nobody reads. */
+function onlyTelling(result: RunResult, entries: LockEntry[]): RunResult {
+  const telling = new Set(entries.filter((e) => e.colour === "red" || e.colour === "yellow").map(entryKey));
+  const made = new Set<string>();
+  return {
+    ...result,
+    tries: result.tries.map((t) => {
+      const first = t.action.startsWith("POST ") && t.pass === "main" && t.result === "allowed" && t.role !== "anonymous" && !made.has(t.action);
+      if (first) made.add(t.action);
+      if (first || telling.has(tryKey(t))) return t;
+      const { answer: _answer, sent: _sent, ...rest } = t;
+      return rest;
+    }),
+  };
 }
