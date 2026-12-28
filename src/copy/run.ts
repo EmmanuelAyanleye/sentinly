@@ -1,7 +1,7 @@
 // Running anything that needs the app on its own throwaway copy, when the config has `start`.
 import type { LoadedConfig } from "../config/load.js";
 import { checkStart, makeCopy, startCopy, UnguardedError, type Copy } from "./copy.js";
-import { writeSettings } from "./settings.js";
+import { settingsFor, writeSettings } from "./settings.js";
 
 /** What a run on the copy left untested, and what Sentinly couldn't watch, in sentences. */
 export function copyLimits(run: { refused?: string[]; blocked?: string[]; unwatched?: string[]; rolesNotTried?: string[]; notTested?: string[]; warnings?: string[]; partly?: Array<{ action: string }>; tries?: Array<{ op?: string }> }): string[] {
@@ -28,8 +28,8 @@ export async function withCopy<T>(loaded: LoadedConfig, log: (line: string) => v
   let copy: Copy | undefined;
   try {
     log("Starting a throwaway copy of your app, on an empty database");
-    if (start.settings === "stand-in") writeSettings(loaded.dir, files.dir, [start.folder]);
-    copy = await startCopy(files, start);
+    const settings = start.settings === "stand-in" ? settingsFor(writeSettings(loaded.dir, files.dir, [start.folder])) : {};
+    copy = await startCopy(files, { ...start, env: { ...settings, ...start.env } });
     const at = new URL(url);
     loaded.config.app.url = `${copy.origin}${at.pathname.replace(/\/+$/, "")}`;
     loaded.urlInFile = url;

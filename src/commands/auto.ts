@@ -18,7 +18,7 @@ import { apiIn, findApi, withoutServer, type ApiProject } from "../copy/project.
 import { startFolder } from "../copy/folder.js";
 import { copyLimits } from "../copy/run.js";
 import { publicGuesser } from "../copy/public.js";
-import { writeSettings } from "../copy/settings.js";
+import { settingsFor, writeSettings } from "../copy/settings.js";
 import { readProject } from "../firebase/check.js";
 import { findTools, EmulatorError } from "../firebase/emulator.js";
 import { firestoreGuesser, namedAccounts } from "../firebase/guess.js";
@@ -146,10 +146,11 @@ async function workOutApp(dir: string, project: ApiProject, options: AutoOptions
     for (const command of commands) {
       const files = makeCopy(dir);
       try {
-        if (standIn && !writeSettings(dir, files.dir, [project.folder]).length) continue;
+        const settings = standIn ? writeSettings(dir, files.dir, [project.folder]) : [];
+        if (standIn && !settings.length) continue;
         detail(`Trying: ${command}${standIn ? ", with stand-in settings" : ""}`);
         const bodies = routeBodies(files, project);
-        const copy = await startCopy(files, { command, folder: project.folder, prepare: project.prepare, env: project.limits });
+        const copy = await startCopy(files, { command, folder: project.folder, prepare: project.prepare, env: { ...settingsFor(settings), ...project.limits } });
         try {
           if (!standIn || problems.length || started.length) log("Your app's copy is running. Working out how it signs people up and in");
           const found = await explore(copy, project, bodies, detail);

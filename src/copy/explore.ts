@@ -166,10 +166,19 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   const roleInBody = Object.entries(signupInfo.schema.properties ?? {}).find(([f]) => /^(role|account_?type|user_?type|type)$/i.test(f));
   const rolesInBody = (roleInBody?.[1].enum ?? []).filter((r): r is string => typeof r === "string");
   let first = account();
-  const signedUp = await workOut(signupInfo.schema, credentials(signupInfo.schema), signupInfo.from === "handler", async (body) => {
-    first = account();
-    return answerOf(await http.request("POST", joinUrl(base, d.signup!.path), { headers: await guard(), body: fillValue(body, first) }));
-  });
+  const loginRoute = key(d.login);
+  const loginSchema = bodies.get(loginRoute)?.schema ?? ({ type: "object", properties: { email: { type: "string" }, password: { type: "string" } } } as Schema);
+  const loginBody = credentials(loginSchema);
+  const signUp = (also: Record<string, unknown> = {}) =>
+    workOut(signupInfo.schema, { ...credentials(signupInfo.schema), ...also }, signupInfo.from === "handler", async (body) => {
+      first = account();
+      return answerOf(await http.request("POST", joinUrl(base, d.signup!.path), { headers: await guard(), body: fillValue(body, first) }));
+    });
+  // Signing in is by one name, like a username. A sign-up that takes that and an email gets the same in both.
+  const name = Object.keys(loginBody).find((f) => loginBody[f] === "{email}")!;
+  const both = signupInfo.schema.properties && name in signupInfo.schema.properties && credentials(signupInfo.schema)[name] === undefined;
+  let signedUp = await signUp(both ? { [name]: "{email}" } : {});
+  if (both && !signedUp.ok && signedUp.status < 500) signedUp = await signUp();
   // Said by SQLite, by Prisma and by most query builders, in the answer or only in the app's own output.
   if (!signedUp.ok && signedUp.status >= 500 && /no such table|table\b.{0,80}\bdoes(n't| not) exist|\bP2021\b/i.test(`${signedUp.text}\n${copy.output()}`)) {
     throw new ExploreError(`your app's database has no tables in the copy, so nobody can sign up. The copy starts with an empty database, and ${project.prepare ? `${project.prepare} didn't make them all` : "Sentinly didn't find what makes them"}. Put the command that does in ${project.folder === "." ? "" : `${project.folder}/`}package.json, as a script called db:migrate, and run ${ME} again`);
@@ -182,9 +191,6 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   log(`Signed a test user up with ${signupRoute}`);
 
   // 4. Sign in as it.
-  const loginRoute = key(d.login);
-  const loginSchema = bodies.get(loginRoute)?.schema ?? ({ type: "object", properties: { email: { type: "string" }, password: { type: "string" } } } as Schema);
-  const loginBody = credentials(loginSchema);
   const res = await http.request("POST", joinUrl(base, d.login.path), { headers: await guard(), body: fillValue(loginBody, first) });
   if (res.status < 200 || res.status > 399) throw new ExploreError(`signing in with ${loginRoute} answered ${res.status} ${snippet(res.text)}`.trim());
   const tokenField = tokenFieldOf(res.json);
