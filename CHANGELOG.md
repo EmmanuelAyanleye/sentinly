@@ -1,0 +1,38 @@
+# Changelog
+
+## 0.1.2 (2026-12-28)
+
+Please update. In 0.1.0 and 0.1.1, an app that deletes or copies over files in its own `node_modules` while it's being tested could change your real packages.
+
+- A run can't delete or overwrite your real `node_modules` any more. The throwaway copy links to it, and some paths went through those links. ([#35](https://github.com/EmmanuelAyanleye/sentinly/pull/35))
+- Express apps that mount each router under its own path now work, like `app.use("/api/notes", notes)`. Before, Sentinly tried to sign up at the wrong address and stopped. ([#30](https://github.com/EmmanuelAyanleye/sentinly/pull/30))
+- When Sentinly can't tell where a route is, it says so and shows what to add to `sentinly.yml`. Routes nobody tried are counted right after "Nothing looks risky". ([#30](https://github.com/EmmanuelAyanleye/sentinly/pull/30))
+- Firestore: when a rule has two halves joined by `||` and only one was tested, the report says which part to check yourself. ([#32](https://github.com/EmmanuelAyanleye/sentinly/pull/32))
+- Firestore: records that don't have a field the rule asks about are tried too. ([#34](https://github.com/EmmanuelAyanleye/sentinly/pull/34))
+- The throwaway copy is harder to get out of. Node's own options, like the ones that write logs and profiles, can't write outside it, and neither can code that changes Node's built-in functions. ([#31](https://github.com/EmmanuelAyanleye/sentinly/pull/31), [#33](https://github.com/EmmanuelAyanleye/sentinly/pull/33))
+
+After you update, `check` may list some routes as new. Those are ones 0.1.1 couldn't see.
+
+## 0.1.1 (2026-12-27)
+
+- The assumptions in the report are now in a drop-down, closed at first. The bar says how many are unsure and how many could hide a risk if they're wrong. ([#28](https://github.com/EmmanuelAyanleye/sentinly/pull/28))
+- Messages, help, the report and the docs now say `npx sentinly check` and so on. They used to say `sentinly check`, which gives "command not found" unless you use the single-file download. ([#29](https://github.com/EmmanuelAyanleye/sentinly/pull/29))
+- The README says what `check`, `replay`, `approve` and `review` are for, and where to find an id. ([#29](https://github.com/EmmanuelAyanleye/sentinly/pull/29))
+- A mistyped command or option now tells you how to see the right ones. ([#29](https://github.com/EmmanuelAyanleye/sentinly/pull/29))
+- When Firebase's emulator stops while it's starting, Sentinly says why. ([#29](https://github.com/EmmanuelAyanleye/sentinly/pull/29))
+- The example workflow uses a released version of the GitHub Action instead of `main`. ([#27](https://github.com/EmmanuelAyanleye/sentinly/pull/27))
+
+## 0.1.0 (2026-12-26)
+
+The first release.
+
+- `npx sentinly` tests a Node.js API that keeps its data in SQLite, with nothing to set up. It runs a throwaway copy of the app on an empty database, so your own app and data aren't touched. ([#21](https://github.com/EmmanuelAyanleye/sentinly/pull/21), [#24](https://github.com/EmmanuelAyanleye/sentinly/pull/24))
+- It guesses what's meant to be public and who's staff, gives a reason for each guess, and lets you correct one with `--fix`. ([#22](https://github.com/EmmanuelAyanleye/sentinly/pull/22))
+- It tests Firestore rules in Firebase's local emulator, and names the rule and line behind each finding. ([#26](https://github.com/EmmanuelAyanleye/sentinly/pull/26))
+- For other apps, `init`, `doctor` and `map` set it up in steps. FastAPI, Django and Supabase projects get extra help. ([#12](https://github.com/EmmanuelAyanleye/sentinly/pull/12), [#13](https://github.com/EmmanuelAyanleye/sentinly/pull/13), [#14](https://github.com/EmmanuelAyanleye/sentinly/pull/14), [#15](https://github.com/EmmanuelAyanleye/sentinly/pull/15))
+- It can sign in to apps that ask for a CSRF token. ([#20](https://github.com/EmmanuelAyanleye/sentinly/pull/20))
+- The lock file records who can do what, with one line for each result. ([#9](https://github.com/EmmanuelAyanleye/sentinly/pull/9))
+- The report is one HTML page that works offline. ([#10](https://github.com/EmmanuelAyanleye/sentinly/pull/10))
+- `check` shows what changed since the lock file, `approve` accepts a change, `review` goes through the results in your browser, and `replay` sends one request again. ([#11](https://github.com/EmmanuelAyanleye/sentinly/pull/11))
+- A GitHub Action runs the check on pull requests and comments what changed. ([#16](https://github.com/EmmanuelAyanleye/sentinly/pull/16))
+- Single-file downloads for Linux, Windows and Apple silicon Macs, for people without Node.js. ([#18](https://github.com/EmmanuelAyanleye/sentinly/pull/18))

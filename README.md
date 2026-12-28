@@ -159,6 +159,8 @@ npm run build:binary      # bin/sentinly-<os>-<arch>, one file with Node inside
 
 The demo apps in [`demos/`](demos) have planted holes, and [`e2e/demo-checks.mjs`](e2e/demo-checks.mjs) checks Sentinly finds each one. [`e2e/firebase-checks.mjs`](e2e/firebase-checks.mjs) does the same for the two Firebase demos, on Firebase's real emulator. [`e2e/realapp`](e2e/realapp) maps a real open-source app it wasn't built for. [`e2e/acceptance.mjs`](e2e/acceptance.mjs) runs both and goes through version 1's acceptance list item by item. CI runs it on every pull request.
 
+Want to help? Read [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, follow [SECURITY.md](SECURITY.md) and don't open a public issue.
+
 ## Licence
 
 MIT
