@@ -2,6 +2,7 @@
 // start, put in one nobody named, or leave out what the app always sends. And lists of people in a record.
 import { describe, expect, it, vi } from "vitest";
 import { runAuto } from "../src/commands/auto.js";
+import { readCode } from "../src/firebase/code.js";
 import { groupFindings, together } from "../src/report/findings.js";
 import { ruleSentence } from "../src/report/hints.js";
 import { FakeEmulator, inRules, tryRules } from "./fake-emulator.js";
@@ -34,6 +35,73 @@ const line = (fix: string) => /allow (?:create|update)[^;]*;/.exec(fix)?.[0];
 const CREATE = `allow create: if ${NEW}.owner == request.auth.uid && ${NEW}.keys().hasAll(['title', 'owner']) && ${NEW}.keys().hasOnly(['title', 'owner']);`;
 const posts = (update: string, create = CREATE) => `match /posts/{p} { allow read, delete: if ${MINE}; ${create} ${update} }`;
 const only = (fields: string) => `${DIFF}.hasOnly([${fields}])`;
+
+describe("taking out a field the rules protect", () => {
+  const same = (k: string) => `(!('${k}' in ${NEW}) || ${NEW}.${k} == ${OLD}.${k})`;
+  const update = (more: string) => `allow update: if ${MINE} && ${NEW}.owner == ${OLD}.owner && ${more};`;
+
+  it("is a hole, and what's suggested closes it", async () => {
+    const { red, yellow } = await run(posts(update(`${only("'title', 'likes', 'featured'")} && ${same("likes")} && ${same("featured")}`)));
+    expect(red.said).toEqual(["A user can delete featured and likes from their own post, though your rules won't let them change any of those."]);
+    expect(yellow.said).toEqual([]);
+    const fixed = line(red.fixes[0]!)!;
+    expect(fixed).toContain(`!${DIFF}.hasAny(['featured', 'likes'])`);
+    const after = await run(posts(fixed));
+    expect([...after.red.said, ...after.yellow.said]).toEqual([]);
+  });
+
+  it.each([
+    ["missing or the same, with keys()", `(!${NEW}.keys().hasAny(['likes']) || ${NEW}.likes == ${OLD}.likes)`],
+    ["the same if it's there", `('likes' in ${NEW} ? ${NEW}.likes == ${OLD}.likes : true)`],
+    ["never sent", `!('likes' in ${NEW})`],
+    ["never sent, written the other way", `('likes' in ${NEW}) == false`],
+    ["not among the changed keys, which leaves out what's gone", `!${NEW}.diff(${OLD}).changedKeys().hasAny(['likes'])`],
+    ["in a function of the rules' own", "keeps('likes')"],
+  ])("is found when the rule says: %s", async (_, ask) => {
+    const { red } = await run(`function keeps(k) { return !(k in ${NEW}) || ${NEW}[k] == ${OLD}[k]; }\n${posts(update(ask))}`);
+    expect(red.said).toEqual(["A user can delete likes from their own post, though your rules won't let them change it."]);
+  });
+
+  it.each([
+    ["it has to be there and the same", `${NEW}.likes == ${OLD}.likes`],
+    ["it may not be touched", `!${DIFF}.hasAny(['likes'])`],
+    ["only the title may be", only("'title'")],
+    ["it isn't protected", "true"],
+    ["it only has to be short", `(!${NEW}.keys().hasAny(['tags']) || ${NEW}.tags.size() < 6)`],
+    ["it's only allowed to be their own name", `(!${NEW}.keys().hasAny(['name']) || ${NEW}.name == request.auth.token.name)`],
+  ])("isn't said when %s", async (_, ask) => {
+    expect((await run(posts(update(ask)))).red.said).toEqual([]);
+  });
+
+  it("shows what was sent", async () => {
+    const r = await tryRules(inRules(posts(update(same("likes")))));
+    const t = r.tries.filter((x) => x.pass === "removes");
+    expect(t.map((x) => [x.role, x.target, x.result, x.stuck])).toEqual([["user", "own", "allowed", ["likes"]]]);
+    expect(JSON.stringify(t[0]!.request.body)).toContain("likes");
+  });
+});
+
+describe("choosing a protected field when the record is added", () => {
+  const update = `allow update: if ${MINE} && ${only("'title'")} && !${DIFF}.hasAny(['likes']);`;
+  const open = (more = "") => `allow create: if ${NEW}.owner == request.auth.uid && ${NEW}.keys().hasAll(['title', 'owner']) && ${NEW}.keys().hasOnly(['title', 'owner', 'likes'])${more};`;
+
+  it("is unsure, and what's suggested stops it", async () => {
+    const { red, yellow } = await run(posts(update, open()));
+    expect(red.said).toEqual([]);
+    expect(yellow.said).toEqual(["A user can choose likes when they add their own post, though your rules won't let them change it later, and your app never sends it."]);
+    const after = await run(posts(update, line(yellow.fixes[0]!)!));
+    expect([...after.red.said, ...after.yellow.said]).toEqual([]);
+  });
+
+  it("isn't said when the app sends it itself, like a date that's set once", async () => {
+    const all = open().replace("hasAll(['title', 'owner'])", "hasAll(['title', 'owner', 'likes'])");
+    expect((await run(posts(update, all), "title, owner: user.uid, likes: 0")).yellow.said).toEqual([]);
+  });
+
+  it.each([["the rule refuses it", ` && !('likes' in ${NEW})`], ["it has to start at nothing", ` && (!('likes' in ${NEW}) || ${NEW}.likes == 0)`]])("isn't said when %s", async (_, more) => {
+    expect((await run(posts(update, open(more)))).yellow.said).toEqual([]);
+  });
+});
 
 describe("a list of people in somebody's record", () => {
   const FIELDS = "title, owner: user.uid, followers: []";
