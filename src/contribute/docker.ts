@@ -11,7 +11,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { stopWithUs } from "../copy/copy.js";
 import type { Said } from "./inside.js";
-import { ContributeError, type Step } from "./source.js";
+import { ContributeError, InstallError, type Step } from "./source.js";
 import { tail, whatFailed } from "../said.js";
 import { clean } from "./text.js";
 import type { Hooks, Tested, TestInput } from "./test.js";
@@ -227,7 +227,7 @@ export async function inDocker<T>(job: DockerJob, log: (l: string) => void, deta
         log(step.what === "packages" ? "Installing its packages inside Docker" : "Building it inside Docker");
         const failed = await runStep(work, step, detail);
         if (failed === undefined) continue;
-        if (step.what === "packages") throw new ContributeError(`Its packages didn't install, so nothing was tested. This is what ${step.tries[0]!.split(" ")[0]} said:\n${failed}`);
+        if (step.what === "packages") throw new InstallError(`Its packages didn't install, so nothing was tested. This is what ${step.tries[0]!.split(" ")[0]} said:\n${failed}`);
         buildFailed = failed;
         detail(`The build failed, so it's tried without:\n${failed}`);
       }

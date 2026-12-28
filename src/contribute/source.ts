@@ -7,6 +7,8 @@ import { basename, dirname, join, posix, relative, resolve, sep } from "node:pat
 
 /** Something the developer has to know or do. The message is the whole story. */
 export class ContributeError extends Error {}
+/** The packages didn't install. Another version of Node may do better. */
+export class InstallError extends ContributeError {}
 
 export interface Repo {
   root: string;
@@ -184,4 +186,10 @@ export function nodeFor(dir: string, folder: string): 22 | 24 {
     if (range) return takesNode(range, 24) ? 24 : 22;
   }
   return 24;
+}
+
+/** Whether to try 22 when the packages don't install on 24: an old one with C++ in it often can't. */
+export function mayUse22(dir: string, folder: string): boolean {
+  const range = [join(dir, folder), dir].map((at) => packageAt(at)?.engines?.node).find(Boolean);
+  return !range || takesNode(range, 22);
 }

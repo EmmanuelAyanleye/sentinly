@@ -8,7 +8,7 @@ import { copyLimits } from "../copy/run.js";
 import { installedIn, testOnComputer } from "../contribute/computer.js";
 import { dockerProblem, inDocker } from "../contribute/docker.js";
 import { prove, type Proof } from "../contribute/prove.js";
-import { ContributeError, copyTracked, needsPackages, nodeFor, repoAt, stepsFor, type Repo } from "../contribute/source.js";
+import { ContributeError, copyTracked, InstallError, mayUse22, needsPackages, nodeFor, repoAt, stepsFor, type Repo } from "../contribute/source.js";
 import { folderFor, hasAgreed, rememberAgreed, saveResults } from "../contribute/store.js";
 import type { Hooks, Tested, TestInput } from "../contribute/test.js";
 import { clean } from "../contribute/text.js";
@@ -138,7 +138,14 @@ export async function runContribute(options: ContributeOptions = {}): Promise<Co
       return await twice((i, h) => testOnComputer(repo.root, i, h));
     }
     const job = { files, node: what.firebase ? (24 as const) : nodeFor(files, what.folder), firebase: what.firebase, steps: what.firebase ? [] : stepsFor(files, what.folder) };
-    return await inDocker(job, log, detail, (runs) => twice(runs.test, runs.buildFailed));
+    const run = (node: 22 | 24) => inDocker({ ...job, node }, log, detail, (runs) => twice(runs.test, runs.buildFailed));
+    try {
+      return await run(job.node);
+    } catch (err) {
+      if (!(err instanceof InstallError) || job.node === 22 || !mayUse22(files, what.folder)) throw err;
+      log("Its packages didn't install with Node.js 24, so it's tried with 22");
+      return await run(22);
+    }
   } finally {
     forget();
     remove();

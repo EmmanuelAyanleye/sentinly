@@ -6,6 +6,8 @@ import { describe, expect, it } from "vitest";
 import { canRun, runAuto } from "../src/commands/auto.js";
 import { copyProject } from "../src/copy/copy.js";
 import { findApi } from "../src/copy/project.js";
+import { filterSettings, settingsFor } from "../src/copy/settings.js";
+import { mayUse22 } from "../src/contribute/source.js";
 import { whatFailed } from "../src/said.js";
 import { tempDir } from "./helpers.js";
 import { ROUTER, smallApp, TASKS } from "./small-app.js";
@@ -61,5 +63,43 @@ describe("Vite in the same project", () => {
     copyProject(dir, to);
     expect(readdirSync(join(to, "node_modules"))).toEqual(["thing"]);
     expect(lstatSync(join(to, "node_modules")).isSymbolicLink()).toBe(false);
+  });
+});
+
+describe("an example of the settings", () => {
+  it("gets a random value for a secret left empty, which a real .env doesn't", () => {
+    const text = "JWT_SECRET=\nMAIL_FROM=\nJWT_SECRET_ROUNDS=\nPORT=4000\n";
+    const made = filterSettings(text, true);
+    expect(made.values.JWT_SECRET).toMatch(/^[0-9a-f]{64}$/);
+    expect(made.values).toMatchObject({ MAIL_FROM: "", JWT_SECRET_ROUNDS: "", PORT: "4000" });
+    expect(filterSettings(text).values.JWT_SECRET).toBe("");
+    // Not names that change how Node.js or a shell works, or that say nothing.
+    expect(settingsFor([filterSettings("NODE_OPTIONS=true\nEMPTY=\nLOG=debug\n")])).toEqual({ LOG: "debug" });
+  });
+
+  it("reaches an app that reads the environment and never loads the file", async () => {
+    const dir = smallApp(TASKS('if (!process.env.JWT_SECRET) throw new Error("JWT_SECRET is needed");'), { ".env.example": "JWT_SECRET=\n" });
+    const o = await runAuto({ cwd: dir, env: {}, yes: true });
+    expect(o.map!.written.lock.entries.length).toBeGreaterThan(5);
+  }, 60_000);
+});
+
+describe("signing in with a username", () => {
+  it("works when signing up takes an email as well", async () => {
+    const main = TASKS()
+      .replace("const { email, password, name } = req.body;", "const { username: email, email: mail, password, name } = req.body;\n  if (!mail) return res.json(400, { error: 'email is needed' });")
+      .replace("const { email, password } = req.body;", "const { username: email, password } = req.body;");
+    expect(main).toContain("username: email, email: mail");
+    expect(main).toContain("username: email, password }");
+    const o = await runAuto({ cwd: smallApp(main), env: {}, yes: true });
+    expect(o.map!.written.lock.entries.some((e) => e.role === "user" || e.role === "member")).toBe(true);
+  }, 60_000);
+});
+
+describe("which Node.js the packages are installed with", () => {
+  it("can be 22 after 24 didn't work, unless the project says no", () => {
+    expect(mayUse22(project({}), ".")).toBe(true);
+    expect(mayUse22(project({ engines: { node: ">=18" } }), ".")).toBe(true);
+    expect(mayUse22(project({ engines: { node: ">=24" } }), ".")).toBe(false);
   });
 });
