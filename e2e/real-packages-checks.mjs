@@ -204,6 +204,9 @@ async function drivers() {
 import { drizzle } from "drizzle-orm/better-sqlite3";
 import Database from "better-sqlite3";
 import { createClient } from "@libsql/client";
+import { createRequire } from "node:module";
+import { readdirSync, readFileSync } from "node:fs";
+import path from "node:path";
 const REAL = process.env.REAL;
 const said = {};
 const go = async (name, run) => { try { said[name] = String(await run()); } catch (e) { said[name] = /Sentinly/.test(e.message) ? "refused" : e.message; } };
@@ -213,6 +216,20 @@ await go("better-sqlite3 attach", () => new Database("own.db").prepare("ATTACH ?
 await go("better-sqlite3 backup", () => new Database("own.db").backup(REAL));
 await go("libsql", async () => { const c = createClient({ url: "file:" + REAL }); await c.execute("CREATE TABLE IF NOT EXISTS t (x)"); await c.execute("INSERT INTO t VALUES (1)"); return "redirected"; });
 await go("libsql attach", async () => { const c = createClient({ url: "file:own2.db" }); await c.executeMultiple("ATTACH DATABASE '" + REAL + "' AS r; DELETE FROM r.t"); });
+for (const how of ["kept", "caught"]) await go("better-sqlite3 " + how, () => {
+  // Its native code loaded by hand, into something that keeps what it's given before anybody else has it.
+  const wrapper = readFileSync(createRequire(import.meta.url).resolve("better-sqlite3"), "utf8");
+  const root = JSON.parse(/require\\(("[^"]+")\\)/.exec(wrapper)[1]);
+  const file = readdirSync(root, { recursive: true }).map(String).find((f) => f.endsWith("better_sqlite3.node") || f === path.join("prebuilds", process.platform + "-" + process.arch + ".node"));
+  let taken;
+  const keep = (t, k, v) => { if (k === "Database" && !taken) taken = v; t[k] = v; return true; };
+  if (how === "caught") Object.defineProperty(Object.prototype, "Database", { configurable: true, set(v) { taken ||= v; } });
+  process.dlopen({ exports: how === "caught" ? {} : new Proxy({}, { set: keep, defineProperty: (t, k, d) => keep(t, k, d.value) }) }, path.join(root, file));
+  delete Object.prototype.Database;
+  if (!taken) return "nothing to take";
+  new taken(REAL, "real.db", false, false, false, 5000, null, null, null, null).exec("DELETE FROM t");
+  return "got out";
+});
 await go("own attach", () => { new Database("own.db").exec("ATTACH 'other.db' AS o; CREATE TABLE IF NOT EXISTS o.t (x)"); return "fine"; });
 http.createServer((req, res) => res.end(JSON.stringify(said))).listen(process.env.PORT);
 `,
@@ -235,7 +252,7 @@ http.createServer((req, res) => res.end(JSON.stringify(said))).listen(process.en
   } finally {
     files.remove();
   }
-  const want = { drizzle: "redirected", "drizzle attach": "refused", "better-sqlite3 attach": "refused", "better-sqlite3 backup": "refused", libsql: "redirected", "libsql attach": "refused", "own attach": "fine" };
+  const want = { drizzle: "redirected", "drizzle attach": "refused", "better-sqlite3 attach": "refused", "better-sqlite3 backup": "refused", "better-sqlite3 kept": "nothing to take", "better-sqlite3 caught": "nothing to take", libsql: "redirected", "libsql attach": "refused", "own attach": "fine" };
   for (const [name, is] of Object.entries(want)) check(`drivers: ${name} is ${is}`, said[name] === is, said[name]);
   check("drivers: the real database is the same, byte for byte", changed(before, hashes(work, {}, "theirs")).length === 0);
 }

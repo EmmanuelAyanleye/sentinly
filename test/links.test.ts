@@ -124,7 +124,7 @@ const BENEATH: Record<string, string> = Object.fromEntries(
     cpSyncCopyDir: `process.binding("fs").cpSyncCopyDir("patches", "node_modules", true, false, false, false, false);`,
     cpSyncOverrideFile: `process.binding("fs").cpSyncOverrideFile("bins/tool", "node_modules/.bin/tool", 0, false);`,
     rmSync: `process.binding("fs").rmSync("node_modules/left/", 0, true, 0);`,
-    rmdir: `process.binding("fs").rmdir("node_modules/left/../right/sub");`,
+    rmdir: `process.binding("fs").rmdir("node_modules/left/../left/sub");`,
     copyFile: `process.binding("fs").copyFile("bins/tool", "node_modules/.bin/tool", 0);`,
     writeFileUtf8: `process.binding("fs").writeFileUtf8("node_modules/left/index.js", "gone", 577, 438);`,
   }).filter(([name]) => typeof parts[name] === "function"),
