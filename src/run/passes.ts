@@ -11,7 +11,8 @@ import type { Try } from "./results.js";
 
 /** Fields that often decide who owns what or who may do what. */
 export const BUILT_IN_FIELDS = ["role", "is_admin", "owner_id", "user_id", "org_id", "verified", "plan"];
-const PRIVILEGED = /role|admin|owner|user_?id|org|team|verified|plan|tier|credit|permission|scope|status/i;
+/** Fields that say what somebody may do, or whose something is, by their names. */
+export const PRIVILEGED = /role|admin|owner|user_?id|org|team|verified|plan|tier|credit|permission|scope|status/i;
 const ID_LIKE = /(^|_|-)(id|user|owner|account|org|team)(_?id)?$|^(user|owner|account|org|team)Id$/i;
 const SEARCH_LIKE = /^(q|query|search|filter|term|text|keyword|keywords|name|note)$/i;
 /** How many file links seen in answers are tried, at most. */

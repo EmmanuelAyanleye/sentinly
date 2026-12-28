@@ -18,6 +18,8 @@ export interface Draft {
   credit: string;
   /** Which AI helped word it. */
   ai?: string;
+  /** Which AI had the idea to try this. */
+  idea?: string;
 }
 
 export interface Place {
@@ -38,6 +40,8 @@ export interface DraftInput {
   roles: string[];
   /** What Sentinly thinks of it: a hole, one that could be on purpose, or a smaller thing. */
   sure: "hole" | "judge" | "small";
+  /** The AI that had the idea to try this. */
+  idea?: string;
 }
 
 const DO: Record<string, string> = { GET: "read", HEAD: "read", POST: "use", PUT: "replace", PATCH: "edit", DELETE: "delete" };
@@ -154,7 +158,8 @@ export function makeDraft(input: DraftInput): Draft {
     proof,
     matters: whyItMatters(finding, input),
     fix: theFix(input),
-    credit: `Found with Sentinly ${input.version}, on commit ${input.commit.slice(0, 12)}${input.changed ? " with local changes" : ""}.`,
+    credit: `Found with Sentinly ${input.version}, on commit ${input.commit.slice(0, 12)}${input.changed ? " with local changes" : ""}.${input.idea ? ` An AI (${input.idea}) suggested trying this, and the test showed what happens.` : ""}`,
+    ...(input.idea ? { idea: input.idea } : {}),
   };
 }
 

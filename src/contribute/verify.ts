@@ -30,6 +30,8 @@ const say = (e: LockEntry): string => (e.op ? ruleSentence([e]) : sentence(e));
 /** Is this still what it was before the fix? */
 function still(now: LockEntry, was: LockEntry): boolean {
   if (was.colour !== "red") return now.colour === "red" || (now.colour === "yellow" && whys(now).some((w) => whys(was).includes(w)));
+  // Another field that sticks is another thing.
+  if (was.pass === "extra_fields" && was.stuck?.length && now.stuck?.length && !now.stuck.some((f) => was.stuck!.includes(f))) return false;
   // Not red any more because of something else about it, like answering differently each time.
   return now.colour === "red" || (now.colour === "yellow" && now.result === "allowed");
 }

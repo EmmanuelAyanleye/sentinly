@@ -24,7 +24,7 @@ export interface Proof {
   /** Worth knowing, but not a way in. */
   looks: Finding[];
   /** They happened both times, but whether that's wrong rests on something Sentinly isn't sure of: what `about` is. */
-  unsettled: Array<Finding & { about: string; kind: Assumption["kind"] }>;
+  unsettled: Array<Finding & { about: string; kind: Assumption["kind"] | "field" }>;
   /** What looked like a hole, and didn't happen every time. */
   dropped: string[];
 }
@@ -61,8 +61,11 @@ const isFlaky = (e: LockEntry): boolean => Boolean(e.flaky) || e.why.startsWith(
 /** The same hole, however it was seen. */
 const sameThing = (e: LockEntry): string => (e.op ? `${e.rule?.file}:${e.rule?.line}:${e.action}` : `${e.action}\n${familyOf(e)}`);
 
-/** @param byToken The app is signed in to with a token its own page adds. A browser sends cookies along for any website, and not that. */
-export function prove(first: LockEntry[], second: LockEntry[], assumptions: Assumption[] = [], byToken = false): Proof {
+/**
+ * @param fields Fields an AI named, which may be fine for anybody to set.
+ * @param byToken The app is signed in to with a token its own page adds. A browser sends cookies along for any website, and not that.
+ */
+export function prove(first: LockEntry[], second: LockEntry[], assumptions: Assumption[] = [], byToken = false, fields: Set<string> = new Set()): Proof {
   if (byToken) {
     const harmless = (e: LockEntry): LockEntry => (e.colour === "red" && e.why === ANY_WEBSITE ? { ...e, colour: "yellow", why: "any website may read its answers, for someone who has the token" } : e);
     [first, second] = [first.map(harmless), second.map(harmless)];
@@ -83,6 +86,7 @@ export function prove(first: LockEntry[], second: LockEntry[], assumptions: Assu
     const about = list.map((e) => doubts.find((d) => restsOn(e, d)));
     const shown = list.every((e) => isListed(e, lists));
     if (about.every(Boolean)) proof.unsettled.push({ ...finding(list), about: about[0]!.about, kind: about[0]!.kind });
+    else if (list.every((e) => e.pass === "extra_fields" && e.stuck?.length && e.stuck.every((f) => fields.has(f)))) proof.unsettled.push({ ...finding(list), about: [...new Set(list.flatMap((e) => e.stuck!))].join(" and "), kind: "field" });
     else if (shown) proof.unsettled.push({ ...finding(list), about: list[0]!.action, kind: "shared" });
     else proof.holes.push(finding(list));
   }

@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { Ai } from "../ai/ask.js";
+import { API_SHAPE, API_WAYS, ideasFor } from "../ai/ideas.js";
 import { aiFrom } from "../ai/settings.js";
 import { adviceOn, howToStart } from "../ai/setup.js";
 import { shareable } from "../ai/share.js";
@@ -11,6 +12,7 @@ import { clearer } from "../ai/write.js";
 import { copyLimits } from "../copy/run.js";
 import { prove, type Proof } from "../contribute/prove.js";
 import { lookOnGitHub, sayReport, isTaken, type GitHubOptions, type Looked } from "../contribute/github.js";
+import { tryIdeas, type Further, type Tried } from "../contribute/ideas.js";
 import { findingOf, installFor, placesIn, reportOn, reworded, sayMark, type Reportable } from "../contribute/report.js";
 import { readRules, sayRules, type ProjectRules } from "../contribute/rules.js";
 import { forContribute, lookAt, withTests, type ContributeOptions, type Ready } from "../contribute/run.js";
@@ -37,6 +39,8 @@ export interface ContributeOutcome extends Proof {
   limits: string[];
   /** What the project asks of contributors. */
   rules: ProjectRules;
+  /** What an AI suggested trying, and what came of it. Not when there was no AI, or it had nothing to say. */
+  ideas?: { by: string; tried: Tried[] };
   /** Every finding with its draft, whether it was reported before, and where it goes. */
   reports: Reportable[];
   /** Why duplicates weren't checked. */
@@ -73,7 +77,7 @@ export async function runContribute(options: ContributeOptions = {}): Promise<Co
     if (advice) log(advice);
     return options.ask!(question);
   });
-  const run = (o: ContributeOptions) => withTests({ ...o, ...(ask ? { ask } : {}) }, (ready) => scan(ready, rules, o, log, detail), look);
+  const run = (o: ContributeOptions) => withTests({ ...o, ...(ask ? { ask } : {}) }, (ready) => scan(ready, rules, o, log, detail, ai && open ? { ai, files: open } : undefined), look);
   try {
     return await run(options);
   } catch (err) {
@@ -91,7 +95,7 @@ export async function runContribute(options: ContributeOptions = {}): Promise<Co
   }
 }
 
-async function scan({ repo, results, files, what, docker, input, hooks, test }: Ready, rules: ProjectRules, options: ContributeOptions, log: (l: string) => void, detail: (l: string) => void): Promise<ContributeOutcome> {
+async function scan({ repo, results, files, what, docker, input, hooks, test }: Ready, rules: ProjectRules, options: ContributeOptions, log: (l: string) => void, detail: (l: string) => void, help?: { ai: Ai; files: Map<string, string> }): Promise<ContributeOutcome> {
   for (const line of sayRules(rules)) log(line);
   if (repo.changed) log("This clone has changes that aren't committed. What's tested is how it is now, with them.");
   const first = await test(input, hooks);
@@ -99,7 +103,24 @@ async function scan({ repo, results, files, what, docker, input, hooks, test }: 
   const second = await test({ config: first.config, yes: true }, { log: detail, detail });
   const known = { rules, install: what.firebase ? [] : installFor(stepsFor(files, what.folder)), placeOf: what.firebase ? () => undefined : placesIn(files, what.folder) };
   const how = { ...(options.start ? { start: options.start } : {}), ...(options.folder ? { folder: options.folder } : {}) };
-  return await finish(repo, results, docker, first, second, known, { print: printOf(files), how }, { ...fromEnv(), log, ...options.github });
+  const ideas = help?.files.size && !what.firebase ? await ideasFor(help.ai, whatWasSeen(first, second), { ways: API_WAYS, shape: API_SHAPE, words: wordsOf(second), always: PACKAGE }, help.files) : [];
+  const further: Further = ideas.length ? await tryIdeas(ideas, first, second, (config) => test({ config, yes: true }, { log: detail, detail }), log) : { first, second, tried: [] };
+  return await finish(repo, results, docker, further, known, { print: printOf(files), how, ...(further.tried.length ? { ideas: { by: help!.ai.settings.model, tried: clean(further.tried) } } : {}) }, { ...fromEnv(), log, ...options.github });
+}
+
+const PACKAGE = /^(.*\/)?package\.json$/;
+/** What the app's records are called, to find the code about them. */
+const wordsOf = (t: Tested): string[] => [...new Set(t.result.actions.flatMap((a) => a.split(/[ /]/).filter((p) => p && !p.startsWith("{") && !/^([A-Z]+|api|v\d+)$/.test(p))))];
+
+/** For somebody who reads the code next: what was tried, what wasn't, and what Sentinly couldn't judge. */
+function whatWasSeen(first: Tested, second: Tested): object {
+  const proof = proofOf(first, second);
+  return {
+    tried: second.result.actions,
+    "not tried": second.result.skipped.map((s) => ({ action: s.action, why: s.reason })),
+    "not sure": [...proof.unsettled, ...proof.looks].map((f) => ({ what: f.sentence, why: f.entries[0]!.why, ...(f.rule ? { rule: `${f.rule.file} line ${f.rule.line}` } : {}) })),
+    "already found": proof.holes.map((f) => f.sentence),
+  };
 }
 
 /** GitHub answers more with a token. Only one somebody set for that is used: none is looked for. */
@@ -113,10 +134,10 @@ function sayAbout(looked: Looked): string[] {
 }
 
 /** What both runs showed. A token is something other websites don't get sent along, and a cookie is. */
-export const proofOf = (first: Tested, second: Tested): Proof => prove(first.lock.entries, second.lock.entries, second.assumptions, (parse(first.config) as { auth?: { type?: string } } | null)?.auth?.type !== "cookie");
+export const proofOf = (first: Tested, second: Tested, doubts?: Set<string>): Proof => prove(first.lock.entries, second.lock.entries, second.assumptions, (parse(first.config) as { auth?: { type?: string } } | null)?.auth?.type !== "cookie", doubts);
 
-async function finish(repo: Repo, folder: string, docker: boolean, first: Tested, second: Tested, known: Pick<Parameters<typeof reportOn>[0], "install" | "placeOf" | "rules">, tested: Pick<ContributeOutcome, "print" | "how">, github: GitHubOptions): Promise<ContributeOutcome> {
-  const proof = clean(proofOf(first, second));
+async function finish(repo: Repo, folder: string, docker: boolean, { first, second, also }: Further, known: Pick<Parameters<typeof reportOn>[0], "install" | "placeOf" | "rules">, tested: Pick<ContributeOutcome, "print" | "how" | "ideas">, github: GitHubOptions): Promise<ContributeOutcome> {
+  const proof = clean(proofOf(first, second, also?.doubts));
   const { result } = second;
   const skipped = result.skipped.length;
   const findings = [...proof.holes, ...proof.unsettled, ...proof.looks];
@@ -126,7 +147,7 @@ async function finish(repo: Repo, folder: string, docker: boolean, first: Tested
     looked = await lookOnGitHub(repo.github, repo.commit, findings, { ...github, ownContact: Boolean(known.rules.contact) });
   }
   const unchecked = !findings.length ? undefined : repo.github ? looked?.problem : "This clone isn't from GitHub";
-  const reports = clean(reportOn({ repo, proof, config: first.config, result, firebase: second.firebase, ...(looked ? { looked } : {}), ...known }));
+  const reports = clean(reportOn({ repo, proof, config: first.config, result, firebase: second.firebase, ...(also ? { also: { config: also.tested.config, result: also.tested.result, keys: also.keys, by: tested.ideas!.by } } : {}), ...(looked ? { looked } : {}), ...known }));
   const outcome: ContributeOutcome = {
     repo: plain(repo.name),
     commit: repo.commit,
@@ -166,12 +187,13 @@ export function formatContribute(o: ContributeOutcome): string {
   } else lines.push(o.unsettled.length ? "No hole proved for sure" : "No holes found");
   if (o.unsettled.length) {
     lines.push("", `${many(o.unsettled.length, "result")} you'd have to judge: it works, both times, and it could be on purpose`);
-    for (const u of o.unsettled) lines.push(`  ${u.n}. ${u.sentence} ${u.kind === "role" ? `Fine if ${u.about} is staff.` : u.kind === "public" ? "Fine if that's meant to be public." : u.kind === "shared" ? "The app's own list shows it to everyone signed in. Fine if that's meant." : "Fine if that's meant for everyone signed in."}`);
+    for (const u of o.unsettled) lines.push(`  ${u.n}. ${u.sentence} ${u.kind === "role" ? `Fine if ${u.about} is staff.` : u.kind === "field" ? `Fine if anybody may choose ${u.about}.` : u.kind === "public" ? "Fine if that's meant to be public." : u.kind === "shared" ? "The app's own list shows it to everyone signed in. Fine if that's meant." : "Fine if that's meant for everyone signed in."}`);
   }
   if (o.dropped.length) {
     lines.push("", `${many(o.dropped.length, "result")} dropped, because ${o.dropped.length === 1 ? "it" : "they"} didn't happen every time`);
     for (const d of o.dropped) lines.push(`  - ${d}`);
   }
+  if (o.ideas) lines.push("", ...sayIdeas(o.ideas));
   if (o.looks.length) lines.push("", `${many(o.looks.length, "smaller thing")} to look at, which ${o.looks.length === 1 ? "isn't a hole" : "aren't holes"} by ${o.looks.length === 1 ? "itself" : "themselves"}: ${o.looks.length === 1 ? `number ${o.looks[0]!.n}` : `numbers ${o.looks[0]!.n} to ${o.looks.at(-1)!.n}`}.`);
   if (o.reports.length) {
     if (o.unchecked) lines.push("", `Duplicates weren't ${o.reports.some((r) => r.mark.state !== "unchecked") ? "all " : ""}checked. ${o.unchecked}. Search the project's issues yourself before you report.`);
@@ -184,6 +206,16 @@ export function formatContribute(o: ContributeOutcome): string {
   lines.push("", `Results: ${o.folder}`);
   if (o.reports.length) lines.push("Nothing was sent to anyone.");
   return lines.join("\n");
+}
+
+/** What came of the AI's ideas. The ones that couldn't be tested are for reading, with no word on whether they're right. */
+function sayIdeas({ by, tried }: NonNullable<ContributeOutcome["ideas"]>): string[] {
+  const [tested, unread] = [tried.filter((t) => t.result !== "untested"), tried.filter((t) => t.result === "untested")];
+  const shown = tested.filter((t) => t.result === "shown").length;
+  return [
+    ...(tested.length ? [`${many(tested.length, "idea")} from ${by} tested: ${shown ? `${shown} showed something, twice, and ${shown === 1 ? "is" : "are"} above` : `nothing came of ${tested.length === 1 ? "it" : "them"}`}.`] : []),
+    ...(unread.length ? [`Worth reading, from ${by}. No test showed ${unread.length === 1 ? "this, so it isn't a finding" : "these, so they aren't findings"}:`, ...unread.map((t) => `  - ${t.place ? `${t.place.file}:${t.place.line}  ` : ""}${t.why}`)] : []),
+  ];
 }
 
 /** "1, 3  no match found   draft ready", one line for each kind of answer. */

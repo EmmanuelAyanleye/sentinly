@@ -2,7 +2,7 @@
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { formatShow, rewordDraft, runContribute, runShow, type ContributeOptions } from "../src/commands/contribute.js";
+import { formatContribute, formatShow, rewordDraft, runContribute, runShow, type ContributeOptions } from "../src/commands/contribute.js";
 import { NotStartedError } from "../src/contribute/source.js";
 import type { Tested, TestInput } from "../src/contribute/test.js";
 import type { LockEntry } from "../src/lock/entries.js";
@@ -81,6 +81,93 @@ describe("AI in setting up", () => {
     expect(r.inputs).toHaveLength(1);
     const two = await go(() => ({ start: "node b.js" }), { test: async () => { throw new NotStartedError("It stopped by itself."); } });
     expect((two.outcome as Error).message).toMatch(/It stopped by itself\.\nStarting it with node b\.js, as small suggested, didn't work either\./);
+  });
+});
+
+describe("AI in reading the code", () => {
+  const CONFIG = 'version: 1\nauth: { type: bearer }\nactions:\n  unsure: [ "POST /notes/{id}/move" ]\n';
+  const NOTHING = { actions: ["GET /notes", "POST /notes", "GET /notes/{id}"], skipped: [{ action: "POST /notes/{id}/move", reason: "Sentinly couldn't work out what it expects" }] };
+  /** What the app does: without ideas nothing's found, and with them what `found` says. */
+  const app = (found: (config: string, n: number) => LockEntry[], base: LockEntry[] = []) => {
+    let n = 0;
+    return async (input: TestInput): Promise<Tested> => {
+      const t = tested([]);
+      const has = input.config !== undefined && input.config !== CONFIG;
+      const entries = [...base, ...(has ? found(input.config!, ++n) : [])];
+      return { ...t, config: input.config ?? CONFIG, lock: { entries } as Tested["lock"], result: { ...t.result, ...NOTHING, tries: entries.map((e) => ({ ...e, caller: "user 1", targetOwner: "user 2", request: { method: "POST", path: "/notes/1/move" } })) } as unknown as Tested["result"] };
+    };
+  };
+  const reading = (ideas: unknown[]): Say => (q) => (q.text.includes("Suggest up to") ? { ideas } : {});
+  const MOVE = { kind: "body", action: "POST /notes/:id/move", body: { to: "{marker}" }, why: "The move handler never looks at who owns the note.", file: "server.js", line: 2 };
+  const moved = entry({ action: "POST /notes/{id}/move" });
+  const extra = (stuck: string[], action = "POST /notes") => entry({ action, target: "none", pass: "extra_fields", stuck, why: `extra field stuck: ${stuck.join(", ")}` });
+  type Done = Exclude<Awaited<ReturnType<typeof runContribute>>, Error>;
+
+  it("tries an idea twice, and only then is it a hole", async () => {
+    const r = await go(reading([MOVE]), { test: app(() => [moved]) });
+    const o = r.outcome as Done;
+    expect(r.inputs).toHaveLength(4);
+    expect(r.inputs[2]!.config).toMatch(/extra:\s+- POST \/notes\/\{id\}\/move/);
+    expect(r.inputs[2]!.config).toContain('to: "{marker}"');
+    expect(o.holes.map((h) => h.action)).toEqual(["POST /notes/{id}/move"]);
+    expect(o.ideas).toEqual({ by: "small", tried: [expect.objectContaining({ result: "shown", place: { file: "server.js", line: 2 } })] });
+    expect(o.reports[0]!.draft.credit).toMatch(/An AI \(small\) suggested trying this, and the test showed what happens\.$/);
+    // What was seen went along, and so did the code.
+    const asked = r.asked.find((a) => a.text.includes("Suggest up to"))!.text;
+    expect(asked).toContain("couldn't work out what it expects");
+    expect(asked).toContain('app.get("/notes/:id"');
+    // A fix is checked with the idea in it.
+    expect(readFileSync(join(o.folder, "sentinly.yml"), "utf8")).toContain('to: "{marker}"');
+  });
+
+  it("drops one that only happened once", async () => {
+    const r = await go(reading([MOVE]), { test: app((_c, n) => (n === 1 ? [moved] : [])) });
+    const o = r.outcome as Done;
+    expect(o.holes).toEqual([]);
+    expect(o.exit).toBe(0);
+    expect(o.dropped).toHaveLength(1);
+    expect(o.ideas!.tried[0]!.result).not.toBe("shown");
+  });
+
+  it("lists what can't be tested as worth reading, with no draft", async () => {
+    const r = await go(reading([{ kind: "read", why: "The nightly job trusts whatever is in a note.", file: "server.js", line: 3 }, { kind: "read", why: "Something about no file at all." }]), { test: app(() => [moved]) });
+    const o = r.outcome as Done;
+    expect(r.inputs).toHaveLength(2);
+    expect([o.holes, o.unsettled, o.reports, o.exit]).toEqual([[], [], [], 0]);
+    expect(o.ideas!.tried).toEqual([expect.objectContaining({ result: "untested", why: "The nightly job trusts whatever is in a note." })]);
+    expect(formatContribute(o)).toMatch(/Worth reading, from small\. No test showed this, so it isn't a finding:\n  - server\.js:3 {2}The nightly job/);
+  });
+
+  it("leaves it to a person whether a field with an ordinary name is anybody's to set", async () => {
+    const r = await go(reading([{ kind: "field", fields: ["featured"], why: "Featured notes are on the front page.", file: "server.js", line: 4 }]), { test: app(() => [extra(["featured"])]) });
+    const o = r.outcome as Done;
+    expect(o.holes).toEqual([]);
+    expect(o.exit).toBe(0);
+    expect(o.unsettled).toEqual([expect.objectContaining({ kind: "field", about: "featured" })]);
+    expect(formatContribute(o)).toContain("Fine if anybody may choose featured.");
+  });
+
+  it("doesn't let an idea change what was found without it", async () => {
+    const base = [entry({}), extra(["role"])];
+    const r = await go(reading([{ kind: "field", fields: ["colour"], why: "The colour is saved as it's sent.", file: "server.js", line: 4 }]), { test: app(() => [extra(["colour", "role"])], base.slice(0, 1).concat(base[1]!)) });
+    const o = r.outcome as Done;
+    expect(o.holes.map((h) => h.action).sort()).toEqual(["GET /notes/{id}", "POST /notes"]);
+    expect(o.holes.flatMap((h) => h.entries.flatMap((e) => e.stuck ?? []))).toEqual(["role"]);
+    expect(o.unsettled).toEqual([]);
+    expect(readFileSync(join(o.folder, "sentinly.yml"), "utf8")).not.toContain("colour");
+  });
+
+  it("keeps what it has when the app doesn't run with the ideas in it", async () => {
+    const r = await go(reading([MOVE]), { test: app(() => { throw new NotStartedError("It stopped by itself."); }, [entry({})]) });
+    const o = r.outcome as Done;
+    expect(o.holes).toHaveLength(1);
+    expect(o.ideas!.tried[0]!.result).toBe("untested");
+  });
+
+  it("goes on without ideas that make no sense", async () => {
+    const r = await go(reading([{ kind: "route", action: "GET /../../etc/passwd", why: "This goes outside the app." }, { kind: "field", fields: ["a b"], why: "Not a name for a field." }, { kind: "body", action: "POST /notes/{id}/move", body: { a: "x".repeat(4000) }, why: "Too long to send." }, "nothing"]), { test: app(() => [moved]) });
+    expect(r.inputs).toHaveLength(2);
+    expect((r.outcome as Done).ideas).toBeUndefined();
   });
 });
 
