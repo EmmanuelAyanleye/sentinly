@@ -154,7 +154,7 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
   else if (e.pass.startsWith("takes:") && through) yellows.push(`others can take it over, and the rule only looks at ${e.pass.slice(6).split(",").join(" and ")}`);
   else if ((e.stuck ?? []).length) reds.push(e.pass.startsWith("new_role:") ? `can make themselves ${e.pass.slice(9).replace(/_/g, " ")}` : e.pass.startsWith("moves:") ? `can choose their own ${e.pass.slice(6)}` : e.pass === "new_owner" ? "can change whose it is" : e.pass === "joins" ? "can let themselves in" : e.pass === "takes" ? "can make another account's record theirs" : `extra field stuck: ${e.stuck!.join(", ")}`);
   if (e.readBack === "changed" && e.status !== undefined && (e.status < 200 || e.status > 299)) reds.push(`answered ${e.status} but changed the record`);
-  if ((e.notes ?? []).includes("cors_any_origin")) reds.push("any website may call it with the user's credentials");
+  if ((e.notes ?? []).includes("cors_any_origin")) reds.push(ANY_WEBSITE);
 
   if (reds.length) {
     if (e.flaky) return { colour: "yellow", why: `flaky: ${reds[0]}, but not on the second try` };
@@ -184,6 +184,7 @@ export const SHARED_WORD = /^(is_?|visible_?|show_?)?(public|published|publish|v
 export const NO_EFFECT = "no effect to check";
 
 /** Why a read isn't judged when its answer was empty, for the record's owner as well. */
+export const ANY_WEBSITE = "any website may call it with the user's credentials";
 export const NOTHING_SHOWN = "nothing in it to see yet";
 export const showedNothing = (e: Pick<LockEntry, "action" | "result" | "noEffect">): boolean => e.result === "unclear" && Boolean(e.noEffect) && splitAction(e.action).method === "GET";
 

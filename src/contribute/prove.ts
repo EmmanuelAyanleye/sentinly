@@ -1,6 +1,6 @@
 // From two runs, each on a fresh copy, to what counts: something only does when it happened both times.
 import type { Assumption } from "../config/assumptions.js";
-import type { LockEntry } from "../lock/entries.js";
+import { ANY_WEBSITE, type LockEntry } from "../lock/entries.js";
 import { groupFindings } from "../report/findings.js";
 import { hint, ruleSentence, sentence } from "../report/hints.js";
 import type { RuleRef } from "../run/results.js";
@@ -63,7 +63,12 @@ const isFlaky = (e: LockEntry): boolean => Boolean(e.flaky) || e.why.startsWith(
 /** The same hole, however it was seen. */
 const sameThing = (e: LockEntry): string => (e.op ? `${e.rule?.file}:${e.rule?.line}:${e.action}` : `${e.action}\n${familyOf(e)}`);
 
-export function prove(first: LockEntry[], second: LockEntry[], assumptions: Assumption[] = []): Proof {
+/** @param byToken The app is signed in to with a token its own page adds. A browser sends cookies along for any website, and not that. */
+export function prove(first: LockEntry[], second: LockEntry[], assumptions: Assumption[] = [], byToken = false): Proof {
+  if (byToken) {
+    const harmless = (e: LockEntry): LockEntry => (e.colour === "red" && e.why === ANY_WEBSITE ? { ...e, colour: "yellow", why: "any website may read its answers, for someone who has the token" } : e);
+    [first, second] = [first.map(harmless), second.map(harmless)];
+  }
   const before = new Map(first.map((e) => [e.id, e]));
   const again = (e: LockEntry): boolean => {
     const was = before.get(e.id);

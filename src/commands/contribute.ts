@@ -3,6 +3,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { parse } from "yaml";
 import { stopWithUs } from "../copy/copy.js";
 import { copyLimits } from "../copy/run.js";
 import { installedIn, testOnComputer } from "../contribute/computer.js";
@@ -153,7 +154,7 @@ export async function runContribute(options: ContributeOptions = {}): Promise<Co
 }
 
 function finish(repo: Repo, folder: string, docker: boolean, first: Tested, second: Tested): ContributeOutcome {
-  const proof = clean(prove(first.lock.entries, second.lock.entries, second.assumptions));
+  const proof = clean(prove(first.lock.entries, second.lock.entries, second.assumptions, (parse(first.config) as { auth?: { type?: string } } | null)?.auth?.type !== "cookie"));
   const { result } = second;
   const skipped = result.skipped.length;
   const outcome: ContributeOutcome = {
@@ -182,6 +183,7 @@ export function formatContribute(o: ContributeOutcome): string {
   if (o.holes.length) {
     lines.push(`${many(o.holes.length, "hole")} proved`);
     for (const h of o.holes) lines.push(`  ${h.n}. ${h.sentence}${h.rule ? `\n     ${h.rule.file}:${h.rule.line}` : ""}`);
+    lines.push("Sentinly can't know what a project shares on purpose. Check each one against its README and docs first.");
   } else lines.push(o.unsettled.length ? "No hole proved for sure" : "No holes found");
   if (o.unsettled.length) {
     lines.push("", `${many(o.unsettled.length, "result")} you'd have to judge: it works, both times, and it could be on purpose`);

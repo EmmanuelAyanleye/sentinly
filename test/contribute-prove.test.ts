@@ -50,4 +50,13 @@ describe("what counts as proved", () => {
     const e = entry({ colour: "yellow", target: "own", why: "guessable ids" });
     expect(prove([e], [e])).toMatchObject({ holes: [], dropped: [], looks: [{ action: "GET /notes/{id}" }] });
   });
+
+  it("isn't that other websites may call an app they'd need the user's token for", () => {
+    const why = "any website may call it with the user's credentials";
+    const e = entry({ target: "none", notes: ["cors_any_origin"], why });
+    expect(prove([e], [e], [], true)).toMatchObject({ holes: [], dropped: [], looks: [{ action: "GET /notes/{id}" }] });
+    expect(prove([e], [e]).holes).toHaveLength(1);
+    const more = entry({ notes: ["cors_any_origin"], why: `allowed on another account's record; ${why}` });
+    expect(prove([more], [more], [], true).holes).toHaveLength(1);
+  });
 });
