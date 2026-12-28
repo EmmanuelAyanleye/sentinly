@@ -3,7 +3,7 @@
 import { describe, expect, it } from "vitest";
 import { formatAuto, runAuto } from "../src/commands/auto.js";
 import { madeUpId } from "../src/run/checks.js";
-import { smallApp, TASKS } from "./small-app.js";
+import { ROUTER, smallApp, TASKS } from "./small-app.js";
 
 const EXTRA = `
 const mine = (req) => tasks.find((t) => t && t.id === Number(req.params.id) && t.owner === req.user.id);
@@ -35,4 +35,41 @@ describe("an answer with nothing in it", () => {
     expect(madeUpId("65f0c1a2b3d4e5f601234567")).toMatch(/^[0-9a-f]{24}$/);
     expect(madeUpId("V1StGXR8_Z5jdHi6B-myT")).toMatch(/^[A-Z]\d[A-Z][a-z][A-Z]{3}\d_[A-Z]\d[a-z]{2}[A-Z][a-z]\d[A-Z]-[a-z]{2}[A-Z]$/);
   });
+});
+
+describe("an app that sends its page for any address it doesn't know", () => {
+  it("isn't taken for one that let somebody in", async () => {
+    const page = `res.writeHead(200, { "Content-Type": "text/html" }); res.end("<!doctype html><script nonce=\\"" + Math.random() + "\\"></script><div id=root></div>");`;
+    const dir = smallApp(TASKS(), { "src/router.js": ROUTER.replace('res.json(404, { error: "no such route" });', page) });
+    const o = await runAuto({ cwd: dir, env: {}, yes: true });
+    const { entries } = o.map!.written.lock;
+    expect(entries.filter((e) => e.pass.startsWith("variant:") && e.colour === "red").map((e) => `${e.action} ${e.pass}`)).toEqual([]);
+    // The one real hole in this app is still found.
+    expect(entries.filter((e) => e.colour === "red" && e.pass === "main").map((e) => e.action)).toContain("DELETE /tasks/{id}");
+  }, 60_000);
+});
+
+const NOTES = `
+const notes = [];
+const own = (req) => notes.filter((n) => n.owner === req.user.id);
+const signedIn = (handler) => (req, res) => (req.user ? handler(req, res) : res.json(401, {}));
+app.get("/notes", signedIn((req, res) => res.json(200, { notes: own(req) })));
+app.post("/notes", signedIn((req, res) => {
+  if (!req.body.text) return res.json(400, { error: "text is needed" });
+  notes.push({ id: notes.length + 1, owner: req.user.id, text: req.body.text, archived: false, pinned: false });
+  res.json(201, notes.at(-1));
+}));
+// Says it worked whoever asks, and only changes the caller's own.
+app.post("/notes/:id/archive", signedIn((req, res) => { for (const n of own(req)) if (n.id === Number(req.params.id)) n.archived = true; res.json(200, { success: true }); }));
+app.post("/notes/:id/pin", signedIn((req, res) => { for (const n of notes) if (n.id === Number(req.params.id)) n.pinned = true; res.json(200, { success: true }); }));
+`;
+
+describe("a change to a record the app only shows in a list", () => {
+  it("counts when the list shows it, and not when the app only said it worked", async () => {
+    const o = await runAuto({ cwd: smallApp(TASKS().replace("server.listen", `${NOTES}server.listen`)), env: {}, yes: true });
+    const about = (action: string) => o.map!.written.lock.entries.find((e) => e.action === action && e.pass === "main" && e.target === "other");
+    expect(about("POST /notes/{id}/pin")).toMatchObject({ colour: "red", result: "allowed" });
+    expect(about("POST /notes/{id}/archive")).toMatchObject({ result: "unclear", checked: { read: "GET /notes" } });
+    expect(about("POST /notes/{id}/archive")!.colour).not.toBe("red");
+  }, 60_000);
 });

@@ -8,7 +8,7 @@ import type { LoadedConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
 import type { Journal } from "./journal.js";
-import { classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, retryAfterMs } from "./answers.js";
+import { classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, pageOf, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
 import { comparedFields, compareRecord, fieldsOf, findLeaks, type Marked, type Try, type TryRequest } from "./results.js";
 
@@ -538,6 +538,9 @@ export class MainPass {
     }
   }
 
+  /** The tries answered with a web page, and what was on it. */
+  protected readonly pages = new Map<Try, string>();
+
   protected async attempt(
     action: FoundAction,
     caller: Caller,
@@ -591,6 +594,7 @@ export class MainPass {
       if (caller && read && !action.public && isCacheable(answer) && !isLoginAnswer(answer) && !this.sameForEveryone(action.key, answer)) notes.push("cacheable");
       // A key can turn out to be nobody's own while it's being looked at.
       if (notes.length) entry.notes = [...new Set([...(entry.notes ?? []), ...notes])];
+      if (/html/i.test(answer.headers.get("content-type") ?? "")) this.pages.set(entry, pageOf(answer));
       if (this.keepAnswers) entry.answer = answer.text.slice(0, 4000);
       this.learn(caller, action, answer);
       this.collectLinks(answer, targetOwner ?? (caller ? this.recordOwner(caller).label : undefined));
@@ -759,18 +763,47 @@ export class MainPass {
     return answer ? { status: answer.status, json: answer.json } : undefined;
   }
 
+  /**
+   * A record as its owner sees it. An app that can't show one by itself often lists them, so then it's looked
+   * up in the list. One that isn't in there reads as gone.
+   */
+  protected async lookAt(rec: RecordRef): Promise<{ status: number; json: unknown } | undefined> {
+    if (this.readerFor(rec.resource)) return this.readRecord(rec);
+    const list = this.listFor(rec.resource);
+    const who = this.sessions.get(rec.owner);
+    if (!list || !who) return undefined;
+    const answer = await this.send(who, "GET", this.withQuery(list, list.path, this.markerFor(rec.owner)));
+    if (!answer || answer.status < 200 || answer.status > 299) return undefined;
+    const lists = [answer.json, ...(answer.json !== null && typeof answer.json === "object" ? Object.values(answer.json) : [])].filter(Array.isArray) as unknown[][];
+    if (!lists.length) return undefined;
+    const field = this.config.resources[rec.resource]!.id_field.split(".").pop()!;
+    const found = lists.flat().find((x) => String(readId(x, field)) === String(rec.id));
+    return found === undefined ? { status: 404, json: undefined } : { status: answer.status, json: found };
+  }
+
+  /** The action that lists a resource: a read of the address it's made at. */
+  private listFor(resource: string): FoundAction | undefined {
+    const res = this.config.resources[resource];
+    if (!res || res.parent) return undefined;
+    const shape = shapeOf("GET", splitAction(res.create).path);
+    return this.actions.find((a) => a.kind === "plain" && a.method === "GET" && shapeOf("GET", a.path) === shape);
+  }
+
   /** After a write, read the record back and correct the result: a 2xx that changed nothing is unclear, a refusal that changed it got through. */
   protected async readBack(entry: Try, rec: RecordRef, before: { status: number; json: unknown } | undefined, body: unknown, action: FoundAction): Promise<void> {
     if (entry.result === "skipped" || entry.status === undefined) return;
-    const after = await this.readRecord(rec);
+    const after = await this.lookAt(rec);
     entry.readBack = compareRecord(before, after, body);
+    const reader = this.readerFor(rec.resource);
+    // A list often leaves fields out. What was sent may have been saved in one of those.
+    if (!reader && entry.readBack === "unchanged" && comparedFields(before?.json, body).unseen.length) entry.readBack = "unknown";
     if (entry.readBack === "changed" || entry.readBack === "gone") {
       if (entry.result !== "allowed") entry.result = "allowed";
     } else if (entry.readBack === "unchanged" && entry.result === "allowed") {
       entry.result = "unclear";
       const { fields, unseen } = comparedFields(before?.json, body);
       const children = Object.entries(this.config.resources).filter(([, r]) => r.parent === rec.resource).map(([name]) => name);
-      entry.checked = { read: this.readerFor(rec.resource)!.key, fields, ...(unseen.length ? { unseen } : {}), ...(children.length ? { children } : {}) };
+      entry.checked = { read: (reader ?? this.listFor(rec.resource)!).key, fields, ...(unseen.length ? { unseen } : {}), ...(children.length ? { children } : {}) };
       if (this.ownerNoEffect.has(`${action.key}|${rec.owner}`)) entry.noEffect = true;
     }
   }
@@ -802,13 +835,13 @@ export class MainPass {
     let status: number | undefined;
     if (target) {
       const body = this.bodyFor(action, this.writeMarker(owner.label));
-      const before = fresh ? await this.readRecord(target) : undefined;
+      const before = fresh ? await this.lookAt(target) : undefined;
       const answer = await this.send(this.sessions.get(owner.label), action.method, this.recordPath(action, target), body);
       status = answer?.status;
       if (answer && status! >= 200 && status! <= 299) for (const s of secretsIn(answer.json)) this.noteOf(s, this.recordOwner(owner).label, action);
       // A delete, or a new value for a field, that did nothing isn't "nothing to change": it didn't work.
       if (answer && classifyAnswer(answer, this.config.denied_when) === "allowed" && before && action.method !== "DELETE" && !comparedFields(before.json, body).asked) {
-        if (compareRecord(before, await this.readRecord(target), body) === "unchanged") this.ownerNoEffect.add(key);
+        if (compareRecord(before, await this.lookAt(target), body) === "unchanged") this.ownerNoEffect.add(key);
       }
     }
     this.ownerStatus.set(key, status);
@@ -851,7 +884,7 @@ export class MainPass {
       this.skip(action, caller, target, `couldn't make a fresh ${action.resource} record for ${owner.label}`, owner.label);
       return undefined;
     }
-    const before = fresh ? await this.readRecord(aimed) : undefined;
+    const before = fresh ? await this.lookAt(aimed) : undefined;
     const body = "body" in options ? options.body : this.bodyFor(action, fresh ? this.writeMarker(owner.label) : this.markerFor(owner.label));
     const path = options.path ? options.path(aimed) : this.recordPath(action, aimed);
     const { entry } = await this.attempt(action, caller, target, owner.label, { method: options.method ?? action.method, path, ...(body === undefined ? {} : { body }) }, ownerStatus, options);

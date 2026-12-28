@@ -58,6 +58,9 @@ export function matchesDeniedRule(rules: DeniedRule[], answer: HttpResponse): bo
 }
 
 /** The build spec's classes, then: a login redirect or page, or a denied_when match, is a refusal. */
+/** A page's status and text, without the parts made anew for every answer. A HEAD has no text, only its length. */
+export const pageOf = (answer: HttpResponse): string => `${answer.status} ${answer.headers.get("content-length") ?? ""} ${answer.text.replace(/(nonce|csrf[\w-]*|value|content)=("[^"]*"|'[^']*')/gi, "$1")}`;
+
 export function classifyAnswer(answer: HttpResponse, rules: DeniedRule[]): ResultClass {
   if (isLoginAnswer(answer) || matchesDeniedRule(rules, answer)) return "denied";
   return classify(answer.status);

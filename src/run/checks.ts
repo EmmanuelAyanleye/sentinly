@@ -4,7 +4,8 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { FoundAction } from "../actions/collect.js";
 import { readField } from "../auth/template.js";
 import { FullRun } from "./passes.js";
-import type { Try } from "./results.js";
+import { pageOf } from "./answers.js";
+import { classify, type Try } from "./results.js";
 import { looksLikeHole } from "./suspect.js";
 
 /** Sent as the Origin of a cross-site request. A reserved name, so it's never a real site. */
@@ -24,6 +25,14 @@ function replaceId(path: string, id: string | number, by: string): string {
   if (at === -1) return path;
   segs[at] = by;
   return segs.join("/") + query;
+}
+
+/** What was put in for the last {placeholder} of an action's path. */
+function lastIdIn(action: string, path: string): string | undefined {
+  const template = splitQuery(action)[0].split("/");
+  const segs = splitQuery(path)[0].split("/");
+  const at = template.map((s) => /^\{[^}]+\}$/.test(s)).lastIndexOf(true);
+  return at === -1 || segs.length !== template.length ? undefined : decodeURIComponent(segs[at]!);
 }
 
 /** An id no record has, written the way this one is: an app may refuse one of another kind before it looks. */
@@ -86,6 +95,26 @@ export class CheckedRun extends FullRun {
   }
 
   /**
+   * An app with pages often sends the same one for any address it doesn't know, with a 200. A request that got
+   * the page a made-up address beside it gets never reached the action, so it wasn't let in. Nothing is sent along.
+   */
+  async unknownAddressCheck(): Promise<void> {
+    const pages = new Map<string, Promise<string | undefined>>();
+    for (const [t, page] of this.pages) {
+      if (t.result !== "allowed" || t.leaks.length || !this.tries.includes(t)) continue;
+      const [bare, query] = splitQuery(t.request.path);
+      const segs = bare.split("/");
+      const last = segs.map((x) => x !== "").lastIndexOf(true);
+      if (last === -1) continue;
+      segs[last] = "sentinly-no-such-page";
+      const path = segs.join("/") + query;
+      const key = `${t.caller} ${t.request.method} ${path} ${JSON.stringify(t.request.headers ?? {})}`;
+      if (!pages.has(key)) pages.set(key, this.send(this.sessions.get(t.caller), t.request.method, path, undefined, t.request.headers).then((a) => a && pageOf(a)));
+      if ((await pages.get(key)) === page) t.result = classify(404);
+    }
+  }
+
+  /**
    * A read that answered yes to somebody else, with nothing in it: like an empty list, because the app only
    * looked among the caller's own. When a record that doesn't exist gets the very same answer, nobody got
    * through. And when its owner gets that answer too, there was nothing in it yet for anyone to see.
@@ -95,16 +124,17 @@ export class CheckedRun extends FullRun {
     const reads = this.tries.filter((t) => (t.pass === "main" || t.pass.startsWith("variant:")) && t.request.method === "GET" && t.result === "allowed" && !t.leaks.length && /^(other|mixed)/.test(t.target));
     for (const t of reads) {
       const action = byKey.get(t.action);
-      const rec = action?.kind === "record" && t.targetOwner ? this.mainRecord(action.resource!, t.targetOwner) : undefined;
-      if (!rec) continue;
-      const madeUp = madeUpId(rec.id);
-      const path = replaceId(t.request.path, rec.id, madeUp);
+      if (!action || !t.targetOwner) continue;
+      const id = action.kind === "record" ? this.mainRecord(action.resource!, t.targetOwner)?.id : action.kind === "unmatched" ? lastIdIn(action.path, t.request.path) : undefined;
+      if (id === undefined) continue;
+      const madeUp = madeUpId(id);
+      const path = replaceId(t.request.path, id, madeUp);
       if (path === t.request.path) continue;
       const caller = this.sessions.get(t.caller);
       const ask = async (who: typeof caller, at: string) => {
         const a = await this.send(who, "GET", at);
         // An answer may name the id it was asked for.
-        return a && `${a.status} ${a.text.replaceAll(madeUp, String(rec.id))}`;
+        return a && `${a.status} ${a.text.replaceAll(madeUp, String(id))}`;
       };
       // One that's refused by now got through once: that's for the repeat to tell.
       const [real, nobodys] = [await ask(caller, t.request.path), await ask(caller, path)];
