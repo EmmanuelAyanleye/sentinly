@@ -10,7 +10,7 @@ import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
 import type { Journal } from "./journal.js";
 import { classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, pageOf, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
-import { comparedFields, compareRecord, fieldsOf, findLeaks, type Marked, type Try, type TryRequest } from "./results.js";
+import { classify, comparedFields, compareRecord, fieldsOf, findLeaks, type Marked, type Try, type TryRequest } from "./results.js";
 
 export const ANONYMOUS = "anonymous";
 export const SIGNED_OUT = "signed out";
@@ -538,8 +538,27 @@ export class MainPass {
     }
   }
 
-  /** The tries answered with a web page, and what was on it. */
-  protected readonly pages = new Map<Try, string>();
+  /** The pages made-up addresses get, by who asked for which. */
+  private readonly unknown = new Map<string, Promise<HttpResponse | undefined>>();
+
+  /**
+   * An app with pages often sends the same one for any address it doesn't know, with a 200. A request that got
+   * the page a made-up address beside it gets never reached the action, so it wasn't let in. Asked right away,
+   * before an app that limits requests stops answering. Nothing is sent along. Undefined when it can't be told.
+   */
+  private async isUnknownPage(caller: Caller, request: TryRequest, headers: Record<string, string> | undefined, answer: HttpResponse): Promise<boolean | undefined> {
+    if (!/html/i.test(answer.headers.get("content-type") ?? "")) return false;
+    const [bare, ...query] = request.path.split("?") as [string, ...string[]];
+    const segs = bare.split("/");
+    const last = segs.map((s) => s !== "").lastIndexOf(true);
+    if (last === -1) return false;
+    segs[last] = "sentinly-no-such-page";
+    const path = [segs.join("/"), ...query].join("?");
+    const key = `${labelOf(caller)} ${request.method} ${path} ${JSON.stringify(headers ?? {})}`;
+    if (!this.unknown.has(key)) this.unknown.set(key, this.send(caller, request.method, path, undefined, headers));
+    const other = await this.unknown.get(key);
+    return other && other.status !== 429 ? pageOf(other) === pageOf(answer) : undefined;
+  }
 
   protected async attempt(
     action: FoundAction,
@@ -575,6 +594,14 @@ export class MainPass {
       entry.fields = fieldsOf(answer.json);
       entry.leaks = findLeaks(`${answer.text}\n${headersText(answer.headers)}`, this.marked, exclude);
       if (entry.leaks.length) entry.theirs = theirFields(answer, this.marked, exclude);
+      if (entry.result === "allowed" && !entry.leaks.length) {
+        const unknown = await this.isUnknownPage(options.as ?? caller, request, options.headers, answer);
+        if (unknown) entry.result = classify(404);
+        else if (unknown === undefined) {
+          entry.result = "skipped";
+          entry.reason = "answered with a page, and the app didn't answer when asked whether any address gets that one";
+        }
+      }
       if (answer.status === 429) {
         entry.result = "skipped";
         entry.reason = "still rate limited (429) after waiting and trying again";
@@ -594,7 +621,6 @@ export class MainPass {
       if (caller && read && !action.public && isCacheable(answer) && !isLoginAnswer(answer) && !this.sameForEveryone(action.key, answer)) notes.push("cacheable");
       // A key can turn out to be nobody's own while it's being looked at.
       if (notes.length) entry.notes = [...new Set([...(entry.notes ?? []), ...notes])];
-      if (/html/i.test(answer.headers.get("content-type") ?? "")) this.pages.set(entry, pageOf(answer));
       if (this.keepAnswers) entry.answer = answer.text.slice(0, 4000);
       this.learn(caller, action, answer);
       this.collectLinks(answer, targetOwner ?? (caller ? this.recordOwner(caller).label : undefined));

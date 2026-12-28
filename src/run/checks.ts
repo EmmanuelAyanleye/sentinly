@@ -4,8 +4,7 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { FoundAction } from "../actions/collect.js";
 import { readField } from "../auth/template.js";
 import { FullRun } from "./passes.js";
-import { pageOf } from "./answers.js";
-import { classify, type Try } from "./results.js";
+import type { Try } from "./results.js";
 import { looksLikeHole } from "./suspect.js";
 
 /** Sent as the Origin of a cross-site request. A reserved name, so it's never a real site. */
@@ -91,26 +90,6 @@ export class CheckedRun extends FullRun {
       if (path === t.request.path) continue;
       const answer = await this.send(this.sessions.get(t.caller), "GET", path);
       if (answer && answer.status !== t.status) this.addNote(t, "exists_differs");
-    }
-  }
-
-  /**
-   * An app with pages often sends the same one for any address it doesn't know, with a 200. A request that got
-   * the page a made-up address beside it gets never reached the action, so it wasn't let in. Nothing is sent along.
-   */
-  async unknownAddressCheck(): Promise<void> {
-    const pages = new Map<string, Promise<string | undefined>>();
-    for (const [t, page] of this.pages) {
-      if (t.result !== "allowed" || t.leaks.length || !this.tries.includes(t)) continue;
-      const [bare, query] = splitQuery(t.request.path);
-      const segs = bare.split("/");
-      const last = segs.map((x) => x !== "").lastIndexOf(true);
-      if (last === -1) continue;
-      segs[last] = "sentinly-no-such-page";
-      const path = segs.join("/") + query;
-      const key = `${t.caller} ${t.request.method} ${path} ${JSON.stringify(t.request.headers ?? {})}`;
-      if (!pages.has(key)) pages.set(key, this.send(this.sessions.get(t.caller), t.request.method, path, undefined, t.request.headers).then((a) => a && pageOf(a)));
-      if ((await pages.get(key)) === page) t.result = classify(404);
     }
   }
 
