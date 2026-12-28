@@ -1,6 +1,6 @@
 # Changelog
 
-## Next
+## 0.1.3 (2026-12-28)
 
 Firestore projects get new checks, so `check` may list findings that weren't there before.
 
