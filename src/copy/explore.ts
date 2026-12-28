@@ -7,7 +7,7 @@ import { csrfHeaders, fetchCsrf, setCookies, type CsrfConfig } from "../auth/csr
 import { signIn } from "../auth/signin.js";
 import { fillPath, fillValue, readField, readId, splitAction } from "../auth/template.js";
 import { TEST_EMAIL_DOMAIN } from "../auth/test-email.js";
-import { guessResources, readRoles, type Route } from "../commands/init.js";
+import { guessResources, isHealth, nameApart, readRoles, thingOf, type Route } from "../commands/init.js";
 import type { Decision } from "../config/assumptions.js";
 import type { AuthConfig, Config } from "../config/schema.js";
 import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
@@ -16,6 +16,7 @@ import type { RouteBody } from "./bodies.js";
 import type { Copy } from "./copy.js";
 import { canReadDatabases, NEEDS_NODE, rolesNamedIn, userTableOf } from "./database.js";
 import type { ApiProject } from "./project.js";
+import type { HiddenRoute } from "./routes.js";
 import { markerField, workOut } from "./values.js";
 import { ME } from "../version.js";
 
@@ -61,6 +62,10 @@ export function recordTypes(routes: Route[]) {
     // The list under its parent stays with the parent's own routes.
     out.push({ name, create, routes: own, parent: parent.name });
   }
+  const names = new Map(out.map((r) => [r, r.name]));
+  nameApart(out);
+  // Whoever is under a renamed one goes with it.
+  for (const r of out) r.parent &&= [...names].find(([p, name]) => name === r.parent && r.create.path.startsWith(`${p.create.path.replace(/\/+$/, "")}/{`))?.[0].name ?? r.parent;
   const claimed = new Set<Route>();
   for (const r of [...out].reverse()) {
     r.routes = r.routes.filter((x) => !claimed.has(x) && !out.some((o) => o.create === x));
@@ -93,7 +98,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   const reads = routes.filter((r) => r.method === "GET" && !r.path.includes("{") && !/log-?out|sign-?out/i.test(r.path)).slice(0, 12);
   let prefix = d.prefix ?? "";
   let most = -1;
-  for (const p of new Set([d.prefix ?? "", "", "/api", "/api/v1", "/v1"])) {
+  for (const p of d.fullPaths ? [""] : new Set([d.prefix ?? "", "", "/api", "/api/v1", "/v1"])) {
     let found = 0;
     for (const r of reads) {
       const res = await http.request("GET", joinUrl(copy.origin, p + r.path)).catch(() => undefined);
@@ -102,8 +107,21 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
     if (found > most) [prefix, most] = [p, found];
   }
   const base = `${copy.origin}${prefix}`;
-  const ready = reads.find((r) => /health|ping|status|ready/i.test(r.path))?.path;
+  const ready = reads.find((r) => isHealth(r, Boolean(d.fullPaths)))?.path;
+  if (d.under && most > 0) log(`Your routes are mounted at ${d.under.text} (${d.under.where}), which Sentinly can't read. It found them under ${prefix || "/"} by trying`);
 
+  // Named rather than guessed: signing in is needed for everything else.
+  const unread = (what: string, re: RegExp) => {
+    const r = [(x: HiddenRoute) => x.rest, (x: HiddenRoute) => x.action].map((part) => d.hidden?.find((x) => x.method === "POST" && re.test(part(x)))).find(Boolean);
+    if (!r) return;
+    throw new ExploreError(
+      r.why === "unread"
+        ? `the ${what} route, ${r.action}, is behind a mount path Sentinly can't read (${r.where}). Write that path out in the code, like app.use("/api/auth", …)`
+        : `Sentinly couldn't find where your app mounts the router of the ${what} route, ${r.action} (${r.where})`,
+    );
+  };
+  if (!d.login) unread("sign-in", /log-?in|sign-?in|session|auth\/token/i);
+  if (!d.signup) unread("sign-up", /sign-?up|register/i);
   if (!d.login) throw new ExploreError("no sign-in route was found in the code (like POST /login)");
   if (!d.signup) throw new ExploreError("no sign-up route was found in the code (like POST /signup), so there's no way to make test users");
 
@@ -150,6 +168,9 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   // Said by SQLite, by Prisma and by most query builders, in the answer or only in the app's own output.
   if (!signedUp.ok && signedUp.status >= 500 && /no such table|table\b.{0,80}\bdoes(n't| not) exist|\bP2021\b/i.test(`${signedUp.text}\n${copy.output()}`)) {
     throw new ExploreError(`your app's database has no tables in the copy, so nobody can sign up. The copy starts with an empty database, and ${project.prepare ? `${project.prepare} didn't make them all` : "Sentinly didn't find what makes them"}. Put the command that does in ${project.folder === "." ? "" : `${project.folder}/`}package.json, as a script called db:migrate, and run ${ME} again`);
+  }
+  if (!signedUp.ok && signedUp.status === 404 && d.under) {
+    throw new ExploreError(`your routes are mounted at a path Sentinly can't read, ${d.under.text} (${d.under.where}), and signing a test user up with ${signupRoute} wasn't there under any path it tried. Write that path out in the code, like app.use("/api", …)`);
   }
   if (!signedUp.ok) throw new ExploreError(`signing a test user up with ${signupRoute} answered ${signedUp.status} ${snippet(signedUp.text)}`.trim());
   const signupBody = { ...signedUp.body };
@@ -233,13 +254,14 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
     const at = fillPath(type.create.path, Object.fromEntries(params.map((p, i) => [p, parentIds[parentIds.length - params.length + i]])));
     const made = await workOut(schema, fixed, info?.from !== "schema", (body) => send("POST", at, body));
     if (!made.ok) continue;
-    let id = readId(made.json, "id", [type.name, singular(type.name)]);
+    const thing = thingOf(type.create.path);
+    let id = readId(made.json, "id", [thing, singular(thing)]);
     let idField: string | undefined;
     if (id === undefined && made.json !== null && typeof made.json === "object") {
       // Its own name for it: jobId, job_id, _id, uuid, maybe one level down.
       const top = made.json as Record<string, unknown>;
       const paths = [...Object.keys(top), ...Object.entries(top).filter(([, v]) => v !== null && typeof v === "object" && !Array.isArray(v)).flatMap(([k, v]) => Object.keys(v as object).map((x) => `${k}.${x}`))];
-      const one = singular(type.name).toLowerCase();
+      const one = singular(thing).toLowerCase();
       idField = paths.find((p) => new RegExp(`(^|\\.)(${one}_?id|_id|uuid)$`, "i").test(p));
       const v = idField ? readField(made.json, idField) : undefined;
       if (typeof v === "string" || typeof v === "number") id = v;

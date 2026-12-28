@@ -3,7 +3,7 @@
 // run down. Read from the project's files; nothing is run.
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
-import { detect, sourceFiles, type Detected } from "../commands/init.js";
+import { detect, sourceFiles, sourcesIn, type Detected } from "../commands/init.js";
 import { prismaFiles, schemasIn } from "./prisma.js";
 
 export interface ApiProject {
@@ -108,8 +108,8 @@ export function rateLimitSettings(code: string): string[] {
   return [...new Set(names)].filter((n) => /(LIMIT|THROTTLE|MAX_REQUESTS|REQUESTS)/.test(n) && /(RATE|PER_(SEC|SECOND|MIN|MINUTE|HOUR|DAY)|THROTTLE|MAX_REQUESTS)/.test(n) && !/(WINDOW|_MS$|SECONDS$|MINUTES$|ENABLED|MESSAGE)/.test(n)).sort();
 }
 
-/** Every source file's text, by path from a folder. */
-export const sourcesIn = (dir: string): Map<string, string> => new Map(sourceFiles(dir).map((f) => [relative(dir, f).split(sep).join("/"), readFileSync(f, "utf8")]));
+/** All the routes it has, with the ones whose full path can't be read. */
+const routeCount = (d: Detected) => d.routes.length + (d.hidden?.length ?? 0);
 
 export function findApi(dir: string): ApiProject | undefined {
   let best: { at: string; pkg: Package; detected: Detected; score: number } | undefined;
@@ -118,8 +118,8 @@ export function findApi(dir: string): ApiProject | undefined {
     if (!pkg) continue;
     const deps = Object.keys(pkg.dependencies ?? {});
     const detected = detect(at);
-    const score = (SERVER.some((s) => deps.includes(s)) ? 1000 : 0) + detected.routes.length;
-    if (detected.routes.length === 0) continue;
+    const score = (SERVER.some((s) => deps.includes(s)) ? 1000 : 0) + routeCount(detected);
+    if (routeCount(detected) === 0) continue;
     // A deeper folder wins only when it holds the server itself; its parent sees the same routes.
     if (!best || score > best.score) best = { at, pkg, detected, score };
   }
@@ -167,7 +167,7 @@ export function withoutServer(dir: string): "firebase" | "functions" | "pages" |
 export function apiIn(dir: string, folder: string): ApiProject | undefined {
   const at = join(dir, folder);
   const detected = detect(at);
-  return detected.routes.length ? projectAt(dir, at, readPackage(at) ?? {}, detected) : undefined;
+  return routeCount(detected) ? projectAt(dir, at, readPackage(at) ?? {}, detected) : undefined;
 }
 
 function projectAt(dir: string, at: string, pkg: Package, detected: Detected): ApiProject {

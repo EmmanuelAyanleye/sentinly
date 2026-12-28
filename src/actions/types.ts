@@ -73,3 +73,6 @@ export function compareActions(a: { method: string; path: string }, b: { method:
   if (a.path !== b.path) return a.path < b.path ? -1 : 1;
   return (METHOD_ORDER[a.method] ?? 9) - (METHOD_ORDER[b.method] ?? 9);
 }
+
+/** Whether a route wasn't tried as nobody can tell where it is. */
+export const isUnplaced = (reason: string): boolean => /at a path Sentinly can't read|^Sentinly couldn't find where your app mounts/.test(reason);
