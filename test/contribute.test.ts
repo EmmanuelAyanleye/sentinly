@@ -10,7 +10,7 @@ import { clone, entry, git } from "./clone.js";
 import { tempDir } from "./helpers.js";
 import { smallApp, TASKS } from "./small-app.js";
 
-const EXPRESS = { "package.json": JSON.stringify({ scripts: { start: "node server.js" }, dependencies: { express: "5" } }), "server.js": 'app.get("/notes/:id", (req, res) => res.json({}));\napp.post("/login", login);\n' };
+const EXPRESS = { "package.json": JSON.stringify({ scripts: { start: "node server.js" }, dependencies: { express: "5" } }), "server.js": 'app.get("/notes/:id", (req, res) => res.json({}));\napp.post("/login", login);\napp.post("/signup", signup);\n' };
 
 
 const tested = (entries: LockEntry[]): Tested => ({

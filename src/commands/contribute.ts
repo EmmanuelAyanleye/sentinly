@@ -11,7 +11,9 @@ import { prove, type Proof } from "../contribute/prove.js";
 import { ContributeError, copyTracked, needsPackages, nodeFor, repoAt, stepsFor, type Repo } from "../contribute/source.js";
 import { folderFor, hasAgreed, rememberAgreed, saveResults } from "../contribute/store.js";
 import type { Hooks, Tested, TestInput } from "../contribute/test.js";
-import { clean, plain } from "../contribute/text.js";
+import { clean } from "../contribute/text.js";
+import { plain } from "../said.js";
+import { sayNothingShown } from "../report/findings.js";
 import { ME } from "../version.js";
 import { AutoError, canRun } from "./auto.js";
 
@@ -155,7 +157,7 @@ function finish(repo: Repo, folder: string, docker: boolean, first: Tested, seco
     firebase: second.firebase,
     ...proof,
     tried: { actions: result.actions.length, roles: clean(result.roles), tries: result.tries.filter((t) => t.result !== "skipped").length },
-    limits: [...copyLimits(result).map(forContribute), ...(skipped ? [`${many(skipped, "action")} couldn't be tried. The reasons are in the results.`] : [])],
+    limits: [...clean(sayNothingShown(second.lock.entries)), ...copyLimits(result).map(forContribute), ...(skipped ? [`${many(skipped, "action")} couldn't be tried. The reasons are in the results.`] : [])],
     folder,
     exit: proof.holes.length ? 1 : 0,
   };

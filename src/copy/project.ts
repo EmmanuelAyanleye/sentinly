@@ -61,8 +61,12 @@ const SERVER_DATABASES: Array<[RegExp, string]> = [
   [/^(oracledb)$/, "Oracle"],
 ];
 
+/** The clients of SQLite, which is a file. An app with one of these too lets whoever runs it choose, and most start with the file. */
+const FILE_DATABASES = /^(better-sqlite3(-multiple-ciphers)?|sqlite3|sqlite|@[\w-]+\/sqlite3|@libsql\/client|sql\.js)$/;
+
 function serverDatabaseOf(dir: string, pkg: Package): string | undefined {
   const deps = Object.keys(pkg.dependencies ?? {});
+  if (deps.some((d) => FILE_DATABASES.test(d))) return schemasIn(dir).find((schema) => schema.server)?.server;
   for (const [name, what] of SERVER_DATABASES) if (deps.some((d) => name.test(d))) return what;
   // Prisma says which in its schema, which can be one file or a folder of them (prisma/schema/).
   return schemasIn(dir).find((schema) => schema.server)?.server;

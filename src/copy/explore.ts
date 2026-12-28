@@ -89,6 +89,24 @@ function tokenFieldOf(json: unknown): string | undefined {
   return all.sort((a, b) => Number(/access/i.test(b)) - Number(/access/i.test(a)))[0];
 }
 
+/** Sentinly makes its own test users, so an app has to have a way to sign up and in. Known from its code, before it's started. */
+export function needsSignIn(d: ApiProject["detected"]): asserts d is ApiProject["detected"] & Required<Pick<ApiProject["detected"], "login" | "signup">> {
+  // Named rather than guessed: signing in is needed for everything else.
+  const unread = (what: string, re: RegExp) => {
+    const r = [(x: HiddenRoute) => x.rest, (x: HiddenRoute) => x.action].map((part) => d.hidden?.find((x) => x.method === "POST" && re.test(part(x)))).find(Boolean);
+    if (!r) return;
+    throw new ExploreError(
+      r.why === "unread"
+        ? `the ${what} route, ${r.action}, is behind a mount path Sentinly can't read (${r.where}). Write that path out in the code, like app.use("/api/auth", …)`
+        : `Sentinly couldn't find where your app mounts the router of the ${what} route, ${r.action} (${r.where})`,
+    );
+  };
+  if (!d.login) unread("sign-in", /log-?in|sign-?in|session|auth\/token/i);
+  if (!d.signup) unread("sign-up", /sign-?up|register/i);
+  if (!d.login) throw new ExploreError("no sign-in route was found in the code (like POST /login)");
+  if (!d.signup) throw new ExploreError("no sign-up route was found in the code (like POST /signup), so there's no way to make test users");
+}
+
 export async function explore(copy: Copy, project: ApiProject, bodies: Map<string, RouteBody>, log: (line: string) => void): Promise<Found> {
   const http = new HttpClient();
   const d = project.detected;
@@ -110,20 +128,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   const ready = reads.find((r) => isHealth(r, Boolean(d.fullPaths)))?.path;
   if (d.under && most > 0) log(`Your routes are mounted at ${d.under.text} (${d.under.where}), which Sentinly can't read. It found them under ${prefix || "/"} by trying`);
 
-  // Named rather than guessed: signing in is needed for everything else.
-  const unread = (what: string, re: RegExp) => {
-    const r = [(x: HiddenRoute) => x.rest, (x: HiddenRoute) => x.action].map((part) => d.hidden?.find((x) => x.method === "POST" && re.test(part(x)))).find(Boolean);
-    if (!r) return;
-    throw new ExploreError(
-      r.why === "unread"
-        ? `the ${what} route, ${r.action}, is behind a mount path Sentinly can't read (${r.where}). Write that path out in the code, like app.use("/api/auth", …)`
-        : `Sentinly couldn't find where your app mounts the router of the ${what} route, ${r.action} (${r.where})`,
-    );
-  };
-  if (!d.login) unread("sign-in", /log-?in|sign-?in|session|auth\/token/i);
-  if (!d.signup) unread("sign-up", /sign-?up|register/i);
-  if (!d.login) throw new ExploreError("no sign-in route was found in the code (like POST /login)");
-  if (!d.signup) throw new ExploreError("no sign-up route was found in the code (like POST /signup), so there's no way to make test users");
+  needsSignIn(d);
 
   // 2. A CSRF guard: which field or cookie really holds the token.
   let csrf: CsrfConfig | undefined;

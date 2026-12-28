@@ -7,7 +7,8 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { isPublic, publicAddress, startGateway } from "../src/contribute/gateway.js";
 import { copyTracked, githubOf, nodeFor, repoAt, stepsFor, takesNode } from "../src/contribute/source.js";
-import { clean, plain, tail, whatFailed } from "../src/contribute/text.js";
+import { clean } from "../src/contribute/text.js";
+import { plain, tail } from "../src/said.js";
 import { clone, git } from "./clone.js";
 import { tempDir } from "./helpers.js";
 
@@ -149,7 +150,5 @@ describe("text from somebody else's repo", () => {
     expect(plain("two\nlines\tand a tab")).toBe("two\nlines\tand a tab");
     expect(clean({ "a\u001b[1m": ["b\u0007", { c: 1, d: null }] })).toEqual({ a: ["b", { c: 1, d: null }] });
     expect(tail(`first\n\n${"x".repeat(300)}\nlast`, 2)).toBe(`${"x".repeat(240)}…\nlast`);
-    expect(whatFailed("npm warn old\nnpm error code E404\nnpm error 404 Not Found: thing\n    at Error (x.js:1)\nnpm error A complete log of this run is in: /x\nbye")).toBe("npm error code E404\nnpm error 404 Not Found: thing");
-    expect(whatFailed("one\ntwo")).toBe("one\ntwo");
   });
 });

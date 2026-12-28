@@ -12,7 +12,8 @@ import { DEFAULT_CONFIG, loadConfig, type LoadedConfig } from "../config/load.js
 import { runsApart } from "../config/schema.js";
 import { routeBodies } from "../copy/bodies.js";
 import { checkStart, CopyError, makeCopy, NotStartedError, startCopy, UnguardedError, unwatchedIn } from "../copy/copy.js";
-import { configFrom, explore, ExploreError, StopError } from "../copy/explore.js";
+import { configFrom, explore, ExploreError, needsSignIn, StopError } from "../copy/explore.js";
+import { cantGuard } from "../copy/scripts.js";
 import { apiIn, findApi, withoutServer, type ApiProject } from "../copy/project.js";
 import { startFolder } from "../copy/folder.js";
 import { copyLimits } from "../copy/run.js";
@@ -25,7 +26,7 @@ import { ruleKey } from "../firebase/run.js";
 import { findFirebase, NoRulesError, type FirebaseProject } from "../firebase/project.js";
 import { buildEntries, type LockEntry } from "../lock/entries.js";
 import { lockPath } from "../lock/file.js";
-import { groupFindings, withoutEffect } from "../report/findings.js";
+import { groupFindings, sayNothingShown, withoutEffect } from "../report/findings.js";
 import { article, ruleAt, ruleSentence, sentence } from "../report/hints.js";
 import { formatCheck, runCheck, type CheckOutcome } from "./check.js";
 import { applyFixes, FixError } from "./fix.js";
@@ -139,6 +140,7 @@ function startsOf(dir: string, project: ApiProject, options: AutoOptions): strin
 async function workOutApp(dir: string, project: ApiProject, options: AutoOptions, log: (l: string) => void, detail: (l: string) => void) {
   const commands = startsOf(dir, project, options);
   const problems: string[] = [];
+  const started: string[] = [];
   const unwatched = new Set<string>();
   for (const standIn of [false, true]) {
     for (const command of commands) {
@@ -149,7 +151,7 @@ async function workOutApp(dir: string, project: ApiProject, options: AutoOptions
         const bodies = routeBodies(files, project);
         const copy = await startCopy(files, { command, folder: project.folder, prepare: project.prepare, env: project.limits });
         try {
-          if (!standIn || problems.length) log("Your app's copy is running. Working out how it signs people up and in");
+          if (!standIn || problems.length || started.length) log("Your app's copy is running. Working out how it signs people up and in");
           const found = await explore(copy, project, bodies, detail);
           if (copy.problem()) throw new UnguardedError(copy.problem());
           return { found, command, standIn };
@@ -163,7 +165,7 @@ async function workOutApp(dir: string, project: ApiProject, options: AutoOptions
         if (err instanceof StopError) throw new AutoError(`${err.message}. Nothing of yours was changed. Run Sentinly with a newer Node, or use its single-file download, which has one inside: https://github.com/EmmanuelAyanleye/sentinly/releases/latest`);
         if (err instanceof UnguardedError) throw new AutoError(`${err.message}. ${GUIDED}`);
         if (!(err instanceof CopyError || err instanceof ExploreError)) throw err;
-        problems.push(err.message);
+        (err instanceof ExploreError ? started : problems).push(err.message);
         detail(err.message);
       } finally {
         for (const name of unwatchedIn(files)) unwatched.add(name);
@@ -171,9 +173,9 @@ async function workOutApp(dir: string, project: ApiProject, options: AutoOptions
       }
     }
   }
-  const [first, ...rest] = [...new Set(problems)];
-  const exploring = rest.at(-1) ?? first!;
-  throw new AutoError(`Sentinly couldn't work your app out by itself: ${exploring}\n${unwatched.size ? copyLimits({ unwatched: [...unwatched] })[0] : "Nothing of yours was changed."} ${options.start ? "" : `If it starts another way, say how: ${ME} --start "<command>". `}${GUIDED}`);
+  // The one that got furthest says most: an app that started, over one that didn't.
+  const exploring = started.at(-1) ?? problems.at(-1)!;
+  throw new AutoError(`Sentinly couldn't work your app out by itself: ${exploring}\n${unwatched.size ? copyLimits({ unwatched: [...unwatched] })[0] : "Nothing of yours was changed."} ${options.start || started.length ? "" : `If it starts another way, say how: ${ME} --start "<command>". `}${GUIDED}`);
 }
 
 /** Which kinds of user may see other people's things, from their names. A name that could be either counts as not. */
@@ -342,6 +344,14 @@ export function canRun(dir: string, options: Pick<AutoOptions, "folder" | "start
   const project = projectOf(dir, options.folder);
   if (project.serverDatabase) throw new AutoError(needsDatabase(project.serverDatabase));
   if (!options.start && !project.commands.length) throw new AutoError(`Sentinly couldn't tell how your app starts. Say how, like: ${ME} --start "node server.js"`);
+  // Bun and Deno need no packages to be recognised. Any other command might be one an install brings.
+  const other = (options.start ? [options.start] : project.commands).map((command) => cantGuard(command, project.folder, dir));
+  if (other.every((why) => why && /\bruns (Bun|Deno)\b/.test(why))) throw new AutoError(`${other[0]}. ${GUIDED}`);
+  try {
+    needsSignIn(project.detected);
+  } catch (err) {
+    throw err instanceof ExploreError ? new AutoError(`Sentinly signs itself up as test users, and ${err.message}. ${GUIDED}`) : err;
+  }
   return { folder: project.folder, firebase: false };
 }
 
@@ -453,6 +463,7 @@ export function formatAuto(o: AutoOutcome): string {
   if (looks) lines.push(`${many(looks, "thing")} worth a look, in the report.`);
   const quiet = withoutEffect(entries).length;
   if (quiet) lines.push(`${many(quiet, "action")} had nothing to change on a new record, so ${quiet === 1 ? "its" : "their"} effect wasn't checked. The report says what would show it.`);
+  lines.push(...sayNothingShown(entries));
   lines.push(...copyLimits(result));
   if (result.skipped.length) lines.push(`${many(result.skipped.length, "action")} not tried. The report says why.`);
   if (guesses.length) lines.push("", ...guesses);
