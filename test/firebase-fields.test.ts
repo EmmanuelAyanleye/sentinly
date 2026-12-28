@@ -1,7 +1,9 @@
 // What people may do to the fields of a record of their own: take out one the rules protect, choose it at the
 // start, put in one nobody named, or leave out what the app always sends. And lists of people in a record.
+import { cpSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
-import { runAuto } from "../src/commands/auto.js";
+import { formatAuto, runAuto } from "../src/commands/auto.js";
 import { readCode } from "../src/firebase/code.js";
 import { groupFindings, together } from "../src/report/findings.js";
 import { ruleSentence } from "../src/report/hints.js";
@@ -179,6 +181,25 @@ describe("a record with only what the rule asks for", () => {
   });
 });
 
+describe("the job board", () => {
+  const demo = (name: string) => {
+    const dir = tempDir();
+    cpSync(join("demos", name), dir, { recursive: true, filter: (p) => !/HOLES\.md$|README\.md$/.test(p) });
+    return look(dir);
+  };
+  it("has its one hole red, and the two the rules can't settle unsure", async () => {
+    const { red, yellow } = await demo("firebase-jobs");
+    expect(red.said).toEqual(["A user can delete suspended from their own job, though your rules won't let them change it."]);
+    expect(yellow.said).toEqual(["A user can add a question without jobId and text. Backend code that reads it may fail.", "A user can put fields your rules don't name in their own question, even a list with somebody else's ID in it."]);
+  });
+  it("comes back with nothing at all when its rules are safe", async () => {
+    const { red, yellow, o } = await demo("firebase-jobs-safe");
+    expect([...red.said, ...yellow.said]).toEqual([]);
+    expect(formatAuto(o)).toContain("Nothing looks risky");
+    expect(formatAuto(o)).not.toContain("Not tested: part of");
+  });
+});
+
 describe("a list of people in somebody's record", () => {
   const FIELDS = "title, owner: user.uid, followers: []";
   const ONLY_ME = `${only("'followers'")} && ${NEW}.followers.toSet().difference(${OLD}.followers.toSet()).hasOnly([request.auth.uid]) && ${OLD}.followers.toSet().difference(${NEW}.followers.toSet()).hasOnly([request.auth.uid])`;
@@ -241,4 +262,8 @@ describe("what's said about the parts nobody got in by", () => {
     const all = Array.from({ length: 5 }, (_, i) => `${OLD}.a${i} * 2 + ${OLD}.b == ${i}1`).join(" || ");
     expect((await items(`(${all})`)).halves[0]).toMatch(/, and on \d more like these,/);
   });
+});
+
+it("the job board's demo rules don't say where the problems are", () => {
+  expect(readFileSync("demos/firebase-jobs/firestore.rules", "utf8")).not.toMatch(/hole|bug|insecure|J\d/i);
 });
