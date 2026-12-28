@@ -2,7 +2,7 @@
 // emulator decides what the rules allow. This is only for knowing what to try, and for saying which
 // rule let something through.
 
-export type Expr = { at: number; end: number } & (
+export type Expr = { at: number; end: number; /** Where the brackets around it are, when it has some. */ paren?: [number, number] } & (
   | { k: "lit"; v: string | number | boolean | null }
   | { k: "id"; name: string }
   | { k: "get"; of: Expr; name: string }
@@ -381,7 +381,7 @@ class Reader {
       this.at++;
       const e = this.expr();
       this.need(")");
-      return e;
+      return { ...e, paren: [at, this.at] };
     }
     if (c === "[") {
       this.at++;
@@ -474,6 +474,30 @@ export function readRules(text: string): Rules {
     return path?.length ? [{ ...a, path }] : [];
   });
   return { text, allows, quote: (at, end, instead) => r.quote(at, end, instead), secrets: [] };
+}
+
+/** Where an expression starts and ends in the file, with every bracket that goes with it. Its own "at" and "end" leave out the ones inside it. */
+export function spanOf(e: Expr): [number, number] {
+  const from = (x: Expr) => (x.paren ?? spanOf(x))[0];
+  const to = (x: Expr) => (x.paren ?? spanOf(x))[1];
+  switch (e.k) {
+    case "bin":
+      return [from(e.a), to(e.b)];
+    case "if":
+      return [from(e.c), to(e.e)];
+    case "un":
+      return [e.at, to(e.e)];
+    case "is":
+      return [from(e.e), e.end];
+    case "get":
+    case "idx":
+    case "slice":
+      return [from(e.of), e.end];
+    case "call":
+      return [from(e.fn), e.end];
+    default:
+      return [e.at, e.end];
+  }
 }
 
 export const alwaysTrue = (a: Allow): boolean => !a.condition || (a.condition.k === "lit" && a.condition.v === true);

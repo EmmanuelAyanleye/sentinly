@@ -11,7 +11,7 @@ import type { Emulator, Answer, Filter, Write } from "./emulator.js";
 import { fixFor, sayRule, sayStricter, type Hole } from "./fixes.js";
 import { withoutSecrets } from "./hidden.js";
 import { aboutCaller, envOf, fieldsIn, fillIn, rulesFor, singular, tiesAt, type Collection, type Fact, type Kind, type Model, type Part, type Tie } from "./model.js";
-import { neverTrue, OPS, type Allow, type Op } from "./rules.js";
+import { neverTrue, OPS, spanOf, type Allow, type Op } from "./rules.js";
 import { stricterThan, type Locked } from "./stricter.js";
 import { copyData, holds, isData, mendAll, other, refOf, sameValue, solve, Time, unmet, valueAt, waysOf, type Data, type Leaf, type Me, type Ref, type State, type V, type Wishes } from "./solve.js";
 
@@ -1117,7 +1117,7 @@ export class RulesRun {
             const key = `${allow.line}|${allow.text}`;
             const one = found.get(key) ?? { allow, does: new Set<string>(), asks: new Set<string>() };
             one.does.add({ get: "read", list: "read", create: "add", update: "change", delete: "delete" }[op]);
-            for (const l of asks) one.asks.add(withoutSecrets(this.go.rulesText.slice(l.expr.at, l.expr.end).replace(/\s+/g, " "), this.go.model.rules.secrets));
+            for (const l of asks) one.asks.add(withoutSecrets(this.go.rulesText.slice(...spanOf(l.expr)).replace(/\s+/g, " "), this.go.model.rules.secrets));
             found.set(key, one);
           }
         }
@@ -1125,7 +1125,9 @@ export class RulesRun {
     }
     const list = (all: Set<string>) => [...all].join(", ").replace(/, ([^,]*)$/, " and $1");
     return [...found.values()].map(({ allow, does, asks }) => {
-      const texts = [...asks].slice(0, 3).map((t) => (t.length > 160 ? `${t.slice(0, 160)}…` : t));
+      const texts = [...asks].slice(0, 3);
+      const more = asks.size - texts.length;
+      if (more) texts.push(more === 1 ? "one more like these" : `${more} more like these`);
       return `part of the rule on line ${allow.line} of ${this.go.file}. It also lets somebody ${list(does)} records depending on ${texts.join(", and on ")}, and nobody Sentinly tried got in by that part alone. Look at that part yourself`;
     });
   }
