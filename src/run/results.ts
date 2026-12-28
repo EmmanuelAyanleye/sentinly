@@ -96,7 +96,17 @@ export interface Try {
   /** The start of the answer, kept only for replay and for a report. */
   answer?: string;
   /** With the answer, for security rules: what was in the database, and the request as it was sent. */
-  sent?: { docs: Array<{ path: string; fields: unknown }>; method: string; path: string; body?: unknown; as?: { uid: string; claims: Record<string, unknown> } };
+  sent?: Sent;
+  /** With the answer, for extra fields: the ones that reading it back shows at all, whatever is in them. */
+  shows?: string[];
+}
+
+export interface Sent {
+  docs: Array<{ path: string; fields: unknown }>;
+  method: string;
+  path: string;
+  body?: unknown;
+  as?: { uid: string; claims: Record<string, unknown> };
 }
 
 /** { "booking": { … } } → the booking. */

@@ -12,6 +12,7 @@ import { mergeScoped, type Scope } from "../lock/scope.js";
 import { runAndBuild, type RunOptionsBase } from "./check.js";
 import { frameworkOf } from "./init.js";
 import { writeReport } from "../report/write.js";
+import type { Sent } from "../run/results.js";
 
 export interface MapOptions {
   configPath?: string;
@@ -26,6 +27,8 @@ export interface MapOptions {
   scope?: Scope;
   /** Keep the start of each answer in the result. */
   keepAnswers?: boolean;
+  /** For security rules: requests to send once more, each to a database like the one it met before. */
+  again?: Sent[];
   /** See RunOptionsBase. */
   decide?: RunOptionsBase["decide"];
 }

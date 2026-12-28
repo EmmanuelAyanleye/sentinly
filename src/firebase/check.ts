@@ -6,6 +6,7 @@ import type { LoadedConfig } from "../config/load.js";
 import { findApi } from "../copy/project.js";
 import type { Scope } from "../lock/scope.js";
 import type { RunResult } from "../run/engine.js";
+import type { Sent } from "../run/results.js";
 import { codeIn, readCode } from "./code.js";
 import { EmulatorError, findTools, startEmulator } from "./emulator.js";
 import { modelOf, type Model } from "./model.js";
@@ -55,7 +56,7 @@ export function leftOut(dir: string, rulesPath: string, model: Model, roles: str
   return out;
 }
 
-export async function runFirebase(loaded: LoadedConfig, options: { scope?: Scope; keepAnswers?: boolean; log?: (line: string) => void }): Promise<RunResult> {
+export async function runFirebase(loaded: LoadedConfig, options: { scope?: Scope; keepAnswers?: boolean; again?: Sent[]; log?: (line: string) => void }): Promise<RunResult> {
   const { config, dir } = loaded;
   const log = options.log ?? (() => {});
   const file = config.firebase!.rules;
@@ -70,6 +71,9 @@ export async function runFirebase(loaded: LoadedConfig, options: { scope?: Scope
     const run = new RulesRun({ rulesText: rules.text, file, model, roles: config.roles, staff: config.can_access_others ?? [], emulator, scope: options.scope ?? {}, log, keepAnswers: Boolean(options.keepAnswers) });
     const { tries, people, partly, halves, about, wild, locked } = await run.run();
     loaded.firestore = { about, wild, locked };
+    // Last: each of these empties the database first.
+    const again: number[] = [];
+    for (const sent of options.again ?? []) again.push(await emulator.repeat(sent));
     const actions = model.collections.flatMap((c) => actionsOf(c).map((a) => a.action));
     return {
       version: 1,
@@ -81,6 +85,7 @@ export async function runFirebase(loaded: LoadedConfig, options: { scope?: Scope
       accounts: people.map((p) => ({ label: p.label, role: p.role, tenant: 1 as const })),
       actions,
       records: [],
+      ...(again.length ? { again } : {}),
       tries,
       skipped: [],
       ...(partly.length ? { partly } : {}),

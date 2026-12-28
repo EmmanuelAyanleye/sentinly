@@ -20,6 +20,7 @@ import { copyLimits, withCopy } from "../copy/run.js";
 import { ensureGitignore } from "../run/store.js";
 import { saveRun } from "../run/store.js";
 import { ME } from "../version.js";
+import type { Sent } from "../run/results.js";
 
 export class CheckError extends Error {}
 
@@ -64,7 +65,7 @@ export interface CheckOutcome {
 }
 
 /** Run the app and build its entries, saving the raw results. Shared by map, check and replay. */
-export async function runAndBuild(loaded: LoadedConfig, options: RunOptionsBase & { keepAnswers?: boolean; save?: boolean; old?: Lock }) {
+export async function runAndBuild(loaded: LoadedConfig, options: RunOptionsBase & { keepAnswers?: boolean; again?: Sent[]; save?: boolean; old?: Lock }) {
   const http = new HttpClient(options.fetchImpl);
   // With start in the config, the run gets a throwaway copy of the app, gone when it's done.
   const result = loaded.config.framework === "firebase" ? await runFirebase(loaded, options) : await withCopy(loaded, options.log ?? (() => {}), () =>
