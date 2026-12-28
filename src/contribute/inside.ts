@@ -2,11 +2,12 @@
 // install through. Bundled into one file (scripts/bundle-inside.mjs), so nothing else has to go in.
 import { createInterface } from "node:readline";
 import { startGateway, startRelay } from "./gateway.js";
+import { CantStartError } from "../commands/auto.js";
 import { redact } from "../secrets.js";
 import { testHere, type TestInput } from "./test.js";
 
 /** What it says on the way out, one JSON object on a line, after a mark only this run knows. */
-export type Said = { type: "log" | "detail"; line: string } | { type: "ask"; question: string } | { type: "done"; tested: unknown } | { type: "failed"; message: string; known: boolean };
+export type Said = { type: "log" | "detail"; line: string } | { type: "ask"; question: string } | { type: "done"; tested: unknown } | { type: "failed"; message: string; known: boolean; start?: true };
 
 async function test(): Promise<void> {
   const lines = createInterface({ input: process.stdin })[Symbol.asyncIterator]();
@@ -27,7 +28,7 @@ async function test(): Promise<void> {
     await say({ type: "done", tested: { ...(JSON.parse(redact(JSON.stringify(rest))) as object), config } });
   } catch (err) {
     // Errors made to be read say so themselves. Anything else is ours.
-    await say({ type: "failed", message: redact(String((err as Error).message ?? err)), known: err instanceof Error && err.constructor !== Error && !/^(Type|Reference|Range|Syntax)Error$/.test(err.name) });
+    await say({ type: "failed", message: redact(String((err as Error).message ?? err)), known: err instanceof Error && err.constructor !== Error && !/^(Type|Reference|Range|Syntax)Error$/.test(err.name), ...(err instanceof CantStartError ? { start: true as const } : {}) });
   }
   process.exit(0);
 }

@@ -3,13 +3,17 @@
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
+import { Ai } from "../ai/ask.js";
+import { aiFrom } from "../ai/settings.js";
+import { adviceOn, howToStart } from "../ai/setup.js";
+import { shareable } from "../ai/share.js";
 import { copyLimits } from "../copy/run.js";
 import { prove, type Proof } from "../contribute/prove.js";
 import { lookOnGitHub, sayReport, isTaken, type GitHubOptions, type Looked } from "../contribute/github.js";
 import { findingOf, installFor, placesIn, reportOn, sayMark, type Reportable } from "../contribute/report.js";
 import { readRules, sayRules, type ProjectRules } from "../contribute/rules.js";
-import { forContribute, withTests, type ContributeOptions } from "../contribute/run.js";
-import { ContributeError, printOf, repoAt, stepsFor, type Repo } from "../contribute/source.js";
+import { forContribute, withTests, type ContributeOptions, type Ready } from "../contribute/run.js";
+import { ContributeError, NotStartedError, printOf, repoAt, stepsFor, type Repo } from "../contribute/source.js";
 import { folderFor, readResults, RESULTS, saveResults } from "../contribute/store.js";
 import type { Tested } from "../contribute/test.js";
 import { clean } from "../contribute/text.js";
@@ -52,17 +56,49 @@ const many = (n: number, one: string, more = `${one}s`): string => `${n} ${n ===
 export async function runContribute(options: ContributeOptions = {}): Promise<ContributeOutcome> {
   const log = options.log ?? (() => {});
   const detail = options.detail ?? (() => {});
-  return withTests(options, async ({ repo, results, files, what, docker, input, hooks, test }) => {
-    const rules = readRules(files);
-    for (const line of sayRules(rules)) log(line);
-    if (repo.changed) log("This clone has changes that aren't committed. What's tested is how it is now, with them.");
-    const first = await test(input, hooks);
-    log("Trying it all again on a fresh copy, to be sure");
-    const second = await test({ config: first.config, yes: true }, { log: detail, detail });
-    const known = { rules, install: what.firebase ? [] : installFor(stepsFor(files, what.folder)), placeOf: what.firebase ? () => undefined : placesIn(files, what.folder) };
-    const how = { ...(options.start ? { start: options.start } : {}), ...(options.folder ? { folder: options.folder } : {}) };
-    return await finish(repo, results, docker, first, second, known, { print: printOf(files), how }, { ...fromEnv(), log, ...options.github });
+  // A mistake in the AI's settings is said before anything else happens.
+  const settings = aiFrom(options.env ?? process.env);
+  const ai = settings && new Ai(settings, { log, ...(options.yes ? { yes: true } : options.ask ? { ask: options.ask } : {}) });
+  let rules: ProjectRules = { files: [], lines: [], issues: { blank: true } };
+  /** What the AI may read. Undefined when there's none, or the project doesn't take AI help. */
+  let open: Map<string, string> | undefined;
+  const look = ({ repo, files }: { repo: Repo; files: string }) => {
+    rules = readRules(files);
+    open = ai && !rules.noAi ? shareable(repo.root, files) : undefined;
+  };
+  // Only the questions about the app. Whether to run it at all isn't an AI's to say anything about.
+  const ask = options.ask && (async (question: string): Promise<string> => {
+    const advice = ai && open && / On purpose\? | staff, who may /.test(question) ? await adviceOn(ai, question, open) : undefined;
+    if (advice) log(advice);
+    return options.ask!(question);
   });
+  const run = (o: ContributeOptions) => withTests({ ...o, ...(ask ? { ask } : {}) }, (ready) => scan(ready, rules, o, log, detail), look);
+  try {
+    return await run(options);
+  } catch (err) {
+    if (!(err instanceof NotStartedError) || !ai || !open?.size) throw err;
+    const how = await howToStart(ai, err.message, open);
+    if (!how) throw err;
+    const said = [how.start ? `with ${how.start}` : "", how.folder ? `in ${how.folder}` : ""].filter(Boolean).join(" ");
+    log(`${ai.settings.name} suggests starting it ${said}. Trying that`);
+    try {
+      return await run({ ...options, ...how });
+    } catch (again) {
+      if (!(again instanceof ContributeError)) throw again;
+      throw new ContributeError(`${err.message}\nStarting it ${said}, as ${ai.settings.name} suggested, didn't work either.`);
+    }
+  }
+}
+
+async function scan({ repo, results, files, what, docker, input, hooks, test }: Ready, rules: ProjectRules, options: ContributeOptions, log: (l: string) => void, detail: (l: string) => void): Promise<ContributeOutcome> {
+  for (const line of sayRules(rules)) log(line);
+  if (repo.changed) log("This clone has changes that aren't committed. What's tested is how it is now, with them.");
+  const first = await test(input, hooks);
+  log("Trying it all again on a fresh copy, to be sure");
+  const second = await test({ config: first.config, yes: true }, { log: detail, detail });
+  const known = { rules, install: what.firebase ? [] : installFor(stepsFor(files, what.folder)), placeOf: what.firebase ? () => undefined : placesIn(files, what.folder) };
+  const how = { ...(options.start ? { start: options.start } : {}), ...(options.folder ? { folder: options.folder } : {}) };
+  return await finish(repo, results, docker, first, second, known, { print: printOf(files), how }, { ...fromEnv(), log, ...options.github });
 }
 
 /** GitHub answers more with a token. Only one somebody set for that is used: none is looked for. */

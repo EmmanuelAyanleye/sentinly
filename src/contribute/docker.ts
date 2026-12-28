@@ -11,7 +11,7 @@ import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { stopWithUs } from "../copy/copy.js";
 import type { Said } from "./inside.js";
-import { ContributeError, InstallError, type Step } from "./source.js";
+import { ContributeError, InstallError, NotStartedError, type Step } from "./source.js";
 import { tail, whatFailed } from "../said.js";
 import { clean } from "./text.js";
 import type { Hooks, Tested, TestInput } from "./test.js";
@@ -314,7 +314,7 @@ function converse(container: string, input: TestInput, hooks: Hooks): Promise<Te
         void answer.then((a) => child.stdin.write(`${JSON.stringify({ answer: a })}\n`));
       } else if (said.type === "failed") {
         const message = clean(String(said.message));
-        end(() => bad(said.known ? new ContributeError(message) : new Error(message)));
+        end(() => bad(said.start === true ? new NotStartedError(message) : said.known ? new ContributeError(message) : new Error(message)));
       } else if (said.type === "done") {
         const { config, ...rest } = said.tested as Tested;
         const tested = { ...clean(rest), config: String(config) };

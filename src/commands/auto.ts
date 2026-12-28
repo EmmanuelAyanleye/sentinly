@@ -39,6 +39,8 @@ import type { Sent } from "../run/results.js";
 
 /** Something the developer has to know or do. The message is the whole story, in plain words. */
 export class AutoError extends Error {}
+/** It couldn't be started, or found. Somebody who knows the app could say how. */
+export class CantStartError extends AutoError {}
 
 export interface AutoOptions {
   cwd?: string;
@@ -119,13 +121,13 @@ function projectOf(dir: string, given?: string): ApiProject {
   if (none === "firebase") throw new AutoError(`This is a Firebase project without Firestore rules in it. Of Firebase, Sentinly tests Firestore's security rules so far, not Realtime Database or Storage, so there's nothing here for it to run. If your Firestore rules are only in the Firebase console, copy them into firestore.rules and run ${ME} again. ${elsewhere}`);
   if (none === "functions") throw new AutoError(`This is a Firebase project whose server code is Cloud Functions, without Firestore rules in it. Of Firebase, Sentinly tests Firestore's security rules so far, so there's nothing here for it to run. If your Firestore rules are only in the Firebase console, copy them into firestore.rules and run ${ME} again. ${elsewhere}`);
   if (none === "pages") throw new AutoError(`These are web pages without a server of their own. Sentinly tests what each kind of user may do in an API, so there's nothing here for it to run. ${elsewhere}`);
-  throw new AutoError(`Sentinly couldn't find an API here: a Node.js server with routes like app.get("/things"). Run it in the project's folder. ${GUIDED}`);
+  throw new CantStartError(`Sentinly couldn't find an API here: a Node.js server with routes like app.get("/things"). Run it in the project's folder. ${GUIDED}`);
 }
 
 /** The commands Sentinly may try: the ones it can run with its protection on. Decided before anything is started. */
 function startsOf(dir: string, project: ApiProject, options: AutoOptions): string[] {
   const all = options.start ? [options.start] : project.commands;
-  if (!all.length) throw new AutoError(`Sentinly couldn't tell how your app starts. Say how, like: ${ME} --start "node server.js"`);
+  if (!all.length) throw new CantStartError(`Sentinly couldn't tell how your app starts. Say how, like: ${ME} --start "node server.js"`);
   let why: string | undefined;
   const commands = all.filter((command) => {
     try {
@@ -137,7 +139,7 @@ function startsOf(dir: string, project: ApiProject, options: AutoOptions): strin
       return false;
     }
   });
-  if (!commands.length) throw new AutoError(`${why}.\nNothing was started or changed. If your app can start with plain Node.js, say how: ${ME} --start "node server.js". ${GUIDED}`);
+  if (!commands.length) throw new CantStartError(`${why}.\nNothing was started or changed. If your app can start with plain Node.js, say how: ${ME} --start "node server.js". ${GUIDED}`);
   return commands;
 }
 
@@ -181,7 +183,7 @@ async function workOutApp(dir: string, project: ApiProject, options: AutoOptions
   }
   // The one that got furthest says most: an app that started, over one that didn't.
   const exploring = started.at(-1) ?? problems.at(-1)!;
-  throw new AutoError(`Sentinly couldn't work your app out by itself: ${exploring}\n${unwatched.size ? copyLimits({ unwatched: [...unwatched] })[0] : "Nothing of yours was changed."} ${options.start || started.length ? "" : `If it starts another way, say how: ${ME} --start "<command>". `}${GUIDED}`);
+  throw new (started.length ? AutoError : CantStartError)(`Sentinly couldn't work your app out by itself: ${exploring}\n${unwatched.size ? copyLimits({ unwatched: [...unwatched] })[0] : "Nothing of yours was changed."} ${options.start || started.length ? "" : `If it starts another way, say how: ${ME} --start "<command>". `}${GUIDED}`);
 }
 
 /** Which kinds of user may see other people's things, from their names. A name that could be either counts as not. */
@@ -349,7 +351,7 @@ export function canRun(dir: string, options: Pick<AutoOptions, "folder" | "start
   if (firebaseOf(dir, options)) return { folder: ".", firebase: true };
   const project = projectOf(dir, options.folder);
   if (project.serverDatabase) throw new AutoError(needsDatabase(project.serverDatabase));
-  if (!options.start && !project.commands.length) throw new AutoError(`Sentinly couldn't tell how your app starts. Say how, like: ${ME} --start "node server.js"`);
+  if (!options.start && !project.commands.length) throw new CantStartError(`Sentinly couldn't tell how your app starts. Say how, like: ${ME} --start "node server.js"`);
   // Bun and Deno need no packages to be recognised. Any other command might be one an install brings.
   const other = (options.start ? [options.start] : project.commands).map((command) => cantGuard(command, project.folder, dir));
   if (other.every((why) => why && /\bruns (Bun|Deno)\b/.test(why))) throw new AutoError(`${other[0]}. ${GUIDED}`);

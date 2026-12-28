@@ -3,14 +3,14 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { AutoError, canRun } from "../commands/auto.js";
+import { AutoError, canRun, CantStartError } from "../commands/auto.js";
 import { stopWithUs } from "../copy/copy.js";
 import { plain } from "../said.js";
 import { ME } from "../version.js";
 import { installedIn, testOnComputer } from "./computer.js";
 import { dockerProblem, inDocker } from "./docker.js";
 import type { GitHubOptions } from "./github.js";
-import { ContributeError, copyTracked, InstallError, mayUse22, needsPackages, nodeFor, repoAt, stepsFor, type Repo } from "./source.js";
+import { ContributeError, copyTracked, InstallError, mayUse22, needsPackages, nodeFor, NotStartedError, repoAt, stepsFor, type Repo } from "./source.js";
 import { folderFor, hasAgreed, rememberAgreed } from "./store.js";
 import type { Hooks, Tested, TestInput } from "./test.js";
 
@@ -35,6 +35,8 @@ export interface ContributeOptions {
   /** For tests: what Docker is like here, and one test of the repo. */
   docker?: () => Promise<string | undefined>;
   runs?: <T>(repo: Repo, use: (test: Test) => Promise<T>) => Promise<T>;
+  /** Where the AI's key and address are, when there are any. The shell's, unless a test says otherwise. */
+  env?: NodeJS.ProcessEnv;
 }
 
 /** The repo, ready to be tested. */
@@ -66,7 +68,7 @@ function whatIsIt(files: string, repo: Repo, options: ContributeOptions): { fold
   try {
     return canRun(files, { ...(options.folder ? { folder: options.folder } : {}), ...(options.start ? { start: options.start } : {}) });
   } catch (err) {
-    if (err instanceof AutoError) throw new ContributeError(`Sentinly can't test ${plain(repo.name)}. None of its code was run.\n${forContribute(err.message)}`);
+    if (err instanceof AutoError) throw new (err instanceof CantStartError ? NotStartedError : ContributeError)(`Sentinly can't test ${plain(repo.name)}. None of its code was run.\n${forContribute(err.message)}`);
     throw err;
   }
 }
@@ -117,7 +119,7 @@ export async function withTests<T>(options: ContributeOptions, use: (ready: Read
     const useDocker = await agree(repo, results, options, log);
 
     const input: TestInput = { ...(options.start ? { start: options.start } : {}), ...(options.folder ? { folder: options.folder } : {}), ...(options.ask ? {} : { yes: true }) };
-    const hooks: Hooks = { log: (l) => log(forContribute(l)), detail: (l) => detail(plain(l)), ...(options.ask ? { ask: (q: string) => options.ask!(forContribute(q)) } : {}) };
+    const hooks: Hooks = { log: (l) => log(forContribute(l)), detail: (l) => detail(plain(l)), ...(options.ask ? { ask: (q: string) => options.ask!(q.replace(/\S[\s\S]*\S/, (all) => forContribute(all))) } : {}) };
     const ready = (test: Test, buildFailed?: string): Ready => ({
       repo, results, files, what, docker: useDocker, input, hooks,
       test: async (i, h) => {
@@ -125,7 +127,7 @@ export async function withTests<T>(options: ContributeOptions, use: (ready: Read
           return await test(i, h);
         } catch (err) {
           if (!(err instanceof ContributeError || err instanceof AutoError)) throw err;
-          throw new ContributeError(`Sentinly couldn't test ${plain(repo.name)}.\n${forContribute(err.message)}${buildFailed ? `\nIts build failed before that:\n${buildFailed}` : ""}`);
+          throw new (err instanceof NotStartedError || err instanceof CantStartError ? NotStartedError : ContributeError)(`Sentinly couldn't test ${plain(repo.name)}.\n${forContribute(err.message)}${buildFailed ? `\nIts build failed before that:\n${buildFailed}` : ""}`);
         }
       },
     });
