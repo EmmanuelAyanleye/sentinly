@@ -1,0 +1,186 @@
+// Did a fix work? From what the runs showed, down to the fixes that only look like one.
+// e2e/contribute-checks.mjs does it with real fixes on real apps and rules.
+import { readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { formatPr, formatVerify, runPr, runVerify } from "../src/commands/contribute-fix.js";
+import { formatShow, runContribute, runShow, type ContributeOptions } from "../src/commands/contribute.js";
+import { prove, type Finding } from "../src/contribute/prove.js";
+import { promptFor, pullTitle } from "../src/contribute/pull.js";
+import type { Tested } from "../src/contribute/test.js";
+import { holeIn, judge, sentOf, type After } from "../src/contribute/verify.js";
+import type { LockEntry } from "../src/lock/entries.js";
+import type { RunResult } from "../src/run/engine.js";
+import type { Try } from "../src/run/results.js";
+import { clone, entry, git } from "./clone.js";
+import { tempDir } from "./helpers.js";
+
+const hole = entry({ action: "DELETE /notes/{id}" });
+const fine = (over: Partial<LockEntry>) => entry({ target: "own", colour: "green", why: "allowed on its own record", ...over });
+const refused = (over: Partial<LockEntry>) => entry({ result: "denied", status: 404, colour: "green", why: "refused", ...over });
+const owner = fine({ action: "DELETE /notes/{id}" });
+const before = [hole, owner, fine({ action: "GET /notes/{id}" }), refused({ action: "GET /notes/{id}" }), fine({ action: "POST /notes", target: "none" })];
+const closed = [refused({ action: "DELETE /notes/{id}" }), ...before.slice(1)];
+
+const finding = (...entries: LockEntry[]): Finding => ({ n: 1, sentence: "", hint: "", action: entries[0]!.action, entries });
+const run = (entries: LockEntry[], over: Partial<After> = {}): After => ({ entries, tries: [], ...over });
+const judged = (after: LockEntry[], second = after, was = before) => judge(finding(hole), [was, was], [run(after), run(second)], prove(after, second));
+const swap = (list: LockEntry[], ...by: LockEntry[]) => list.map((e) => by.find((b) => b.id === e.id) ?? e);
+
+describe("a fix", () => {
+  it("passes when the hole is refused and everything else is as it was", () => {
+    expect(judged(closed)).toEqual({ hole: "closed", opened: [], broken: [], smaller: [] });
+  });
+
+  it("doesn't when the hole is still there, even once", () => {
+    expect(judged(before).hole).toBe("open");
+    expect(judged(closed, before).hole).toBe("open");
+    // Answering another way now and then isn't closed either.
+    expect(judged(swap(closed, entry({ ...hole, colour: "yellow", why: "flaky: allowed on another account's record, but not on the second try" }))).hole).toBe("open");
+  });
+
+  it("doesn't when it opens something else, or the same thing by another spelling", () => {
+    const read = entry({ action: "GET /notes/{id}" });
+    expect(judged(swap(closed, read)).opened).toEqual(["A user read a user's note."]);
+    const variant = entry({ action: "DELETE /notes/{id}", pass: "variant:trailing_slash", why: "a trailing slash variant gets through a refusal" });
+    expect(judged([...closed, variant]).opened).toHaveLength(1);
+    // Once isn't proof, and what was there before isn't the fix's doing.
+    expect(judged(swap(closed, read), closed).opened).toEqual([]);
+    expect(judged(swap(closed, read), swap(closed, read), swap(before, read)).opened).toEqual([]);
+  });
+
+  it("doesn't when it takes away what people could do with their own things", () => {
+    const mine = refused({ ...owner, result: "error", status: 500, colour: "yellow", why: "server error" });
+    expect(judged(swap(closed, mine))).toMatchObject({ hole: "closed", broken: ["A user could delete their own note with DELETE /notes/{id} before, and now can't (500)."], smaller: ["DELETE /notes/{id}: server error"] });
+    // Not when it only failed once.
+    expect(judged(swap(closed, mine), closed).broken).toEqual([]);
+  });
+
+  it("has to be seen to work: nothing tried isn't closed", () => {
+    expect(judged(before.slice(1)).hole).toBe("untested");
+    expect(judged(swap(closed, entry({ ...hole, result: "skipped", colour: "grey" }))).hole).toBe("untested");
+    expect(judged(swap(closed, entry({ ...hole, result: "unclear", colour: "yellow", why: "couldn't tell" }))).hole).toBe("untested");
+    // Unless the route is gone from the code.
+    expect(judge(finding(hole), [before, before], [run(before.slice(2)), run(before.slice(2))], prove([], []), [], (a) => a === hole.action)).toMatchObject({ hole: "closed", broken: [] });
+  });
+
+  it("isn't leaving a field out of the answers while it's still saved", () => {
+    const stuck = entry({ action: "PATCH /me", target: "none", pass: "extra_fields", stuck: ["role"], why: "extra field stuck: role" });
+    const now = fine({ action: "PATCH /me", target: "none", pass: "extra_fields" });
+    const t = (shows: string[]): Try => ({ action: "PATCH /me", role: "user", target: "none", pass: "extra_fields", caller: "user 1", result: "allowed", request: { method: "PATCH", path: "/me" }, fields: [], leaks: [], shows });
+    expect(holeIn(finding(stuck), run([now], { tries: [t(["name", "role"])] }))).toBe("closed");
+    expect(holeIn(finding(stuck), run([now], { tries: [t(["name"])] }))).toBe("untested");
+    // Refusing the whole request closes it too.
+    expect(holeIn(finding(stuck), run([refused({ ...now, result: "rejected", status: 400 })], { tries: [t([])] }))).toBe("closed");
+  });
+
+  it("of a rule goes by the same request sent again, since what's tried comes from the rules", () => {
+    const e = entry({ action: "PATCH /jobs/{id}", target: "own", pass: "removes", op: "update", stuck: ["suspended"], why: "can delete a field the rules won't let them change: suspended" });
+    const found = finding(e);
+    const sent = sentOf(found, { tries: [{ ...e, caller: "user 1", request: { method: "PATCH", path: "/jobs/1" }, sent: { docs: [], method: "POST", path: "/x" } }] } as unknown as RunResult);
+    expect(sent).toHaveLength(1);
+    const others = [fine({ action: "PATCH /jobs/{id}", op: "update" })];
+    // The rule doesn't protect the field any more, so nobody would try deleting it.
+    expect(holeIn(found, run(others, { again: [200] }), sent)).toBe("open");
+    expect(holeIn(found, run(others, { again: [403] }), sent)).toBe("closed");
+    expect(holeIn(found, run(others, { again: [404] }), sent)).toBe("untested");
+    expect(holeIn(found, run(others))).toBe("untested");
+  });
+
+  it("of a smaller thing closes that one", () => {
+    const small = entry({ colour: "yellow", target: "own", why: "cacheable; guessable ids" });
+    expect(holeIn(finding(small), run([entry({ ...small, why: "guessable ids" })]))).toBe("open");
+    expect(holeIn(finding(small), run([entry({ ...small, why: "server error" })]))).toBe("closed");
+    expect(holeIn(finding(small), run([fine({})]))).toBe("closed");
+  });
+});
+
+describe("the words for it", () => {
+  const title = (text: string) => pullTitle({ title: text } as Parameters<typeof pullTitle>[0]);
+  it.each([
+    ["Any signed-in user can delete another user's note, with DELETE /notes/{id}", "Stop users from deleting another user's note"],
+    ["Anyone, without signing in, can read another user's note, with GET /notes/{id}", "Stop people who aren't signed in from reading another user's note"],
+    ["Any signed-in user can set `role` by adding it to PATCH /me", "Stop users from setting `role` by adding it to PATCH /me"],
+    ["Any signed-in user gets other users' email from GET /users", "Stop users from getting other users' email from GET /users"],
+    ["A customer can change and delete other people's reviews", "Stop customers from changing and deleting other people's reviews"],
+    ["A customer can make themselves an admin: they may write role in their own user record", "Stop customers from making themselves an admin"],
+    ["A user can add a question without jobId and text. Backend code that reads it may fail", "Stop users from adding a question without jobId and text"],
+    ["GET /notes accepts a sign-in token that was changed (expired).", "Fix: GET /notes accepts a sign-in token that was changed (expired)."],
+  ])("%s", (from, to) => expect(title(from)).toBe(to));
+
+  it("tell a coding agent what's wrong and how to check itself", () => {
+    const prompt = promptFor(2, { wrong: "Any user can read it.", fix: "Check the owner." } as Parameters<typeof promptFor>[1]);
+    expect(prompt).toMatch(/Any user can read it\.[\s\S]*Check the owner\.[\s\S]*npx sentinly contribute verify 2$/);
+  });
+});
+
+describe("sentinly contribute verify and pr", () => {
+  const t = (e: LockEntry): Try => ({ action: e.action, role: e.role, target: e.target, pass: e.pass, caller: "user 1", ...(e.target === "other" ? { targetOwner: "user 2" } : {}), request: { method: "DELETE", path: "/notes/7" }, status: e.status!, result: e.result, fields: [], leaks: [], readBack: e.result === "allowed" ? "gone" : "unchanged" });
+  const tested = (entries: LockEntry[]): Tested => ({ config: "version: 1\n", lock: { entries } as Tested["lock"], result: { roles: ["anonymous", "user"], accounts: [], records: [], actions: ["DELETE /notes/{id}"], tries: entries.map(t), skipped: [], leftovers: [] } as unknown as Tested["result"], assumptions: [], firebase: false });
+  const setUp = async (files: Record<string, string> = {}) => {
+    const cwd = clone(tempDir({ "package.json": JSON.stringify({ scripts: { start: "node server.js" }, dependencies: { express: "5" } }), "server.js": 'app.delete("/notes/:id", (req, res) => res.json({}));\napp.post("/login", login);\napp.post("/signup", signup);\n', ...files }), "https://github.com/some-one/notes");
+    const home = tempDir();
+    const said: string[] = [];
+    const now = { entries: before, runs: 0 };
+    const options: ContributeOptions = { cwd, home, yes: true, log: (l) => said.push(l), docker: async () => undefined, github: { fetch: (async () => new Response("[]")) as unknown as typeof fetch }, runs: (_repo, use) => use(async () => (now.runs++, tested(now.entries))) };
+    await runContribute(options);
+    now.runs = 0;
+    const change = (text = "// fixed\n") => writeFileSync(join(cwd, "server.js"), readFileSync(join(cwd, "server.js"), "utf8") + text);
+    return { cwd, said, now, options, change, verify: (n = "1") => runVerify(n, options), pr: () => runPr("1", options) };
+  };
+
+  it("runs nothing while the code is the same, and nothing more once the hole is seen again", async () => {
+    const s = await setUp();
+    await expect(s.verify()).rejects.toThrow(/code is the same.*Nothing was run/);
+    await expect(s.verify("9")).rejects.toThrow("There's no finding 9.");
+    s.change();
+    const o = await s.verify();
+    expect(o).toMatchObject({ exit: 1, hole: "open", passed: false });
+    expect(s.now.runs).toBe(1);
+    expect(formatVerify(o)).toMatch(/^Finding 1 is still open/);
+    expect(() => s.pr()).toThrow(/didn't pass/);
+  });
+
+  it("passes a real fix, and only then has the pull request's text, for that code", async () => {
+    const s = await setUp({ "CONTRIBUTING.md": "We don't accept AI-written pull requests.\n", ".github/pull_request_template.md": "## Why\n" });
+    expect(() => s.pr()).toThrow(/hasn't been checked yet.*contribute verify 1/);
+    s.change();
+    s.now.entries = closed;
+    writeFileSync(join(s.cwd, "new.js"), "");
+    const o = await s.verify();
+    expect(o).toMatchObject({ exit: 0, passed: true, untracked: ["new.js"] });
+    expect(s.now.runs).toBe(2);
+    expect(s.said.join("\n")).toMatch(/new\.js isn't in Git yet/);
+    const text = formatPr(s.pr());
+    expect(text).toMatch(/public the moment you open it.*timing with the maintainer/);
+    expect(text).toMatch(/its own form for this: \.github\/pull_request_template\.md/);
+    expect(text).toMatch(/doesn't take AI help/);
+    expect(text).toContain("Stop users from deleting another user's note");
+    expect(text).toContain("- `server.js` (1 added, 0 removed)");
+    expect(text).toContain("| As user 1, `DELETE /notes/{id}` on the note of user 2 | allowed (200), and the record was gone | refused (404), and nothing changed |");
+    expect(text).toContain("| The owner, `DELETE /notes/{id}` on their own note | allowed (200), and the record was gone | allowed (200), and the record was gone |");
+    // Committing it changes nothing. Another edit does.
+    git(s.cwd, "commit", "-qam", "fix");
+    expect(s.pr().title).toMatch(/^Stop users/);
+    s.change("// and more\n");
+    expect(() => s.pr()).toThrow(/has changed since your fix was checked/);
+  });
+
+  it("fails a fix that opens another hole, and says when nothing could be told", async () => {
+    const s = await setUp();
+    s.change();
+    s.now.entries = swap(closed, entry({ action: "GET /notes/{id}" }));
+    const o = await s.verify();
+    expect(o).toMatchObject({ exit: 1, hole: "closed", opened: ["A user read a user's note."] });
+    expect(formatVerify(o)).toContain("Something opened that wasn't there before");
+    s.now.entries = before.slice(1);
+    expect(await s.verify()).toMatchObject({ exit: 2, hole: "untested", passed: false });
+  });
+
+  it("gives a prompt for a coding agent, unless the project doesn't take AI help", async () => {
+    const yes = await setUp();
+    expect(formatShow(runShow("1", yes.options))).toMatch(/coding agent, paste this/);
+    const no = await setUp({ "CONTRIBUTING.md": "We don't accept AI-written pull requests.\n" });
+    expect(formatShow(runShow("1", no.options))).not.toMatch(/coding agent/);
+  });
+});
