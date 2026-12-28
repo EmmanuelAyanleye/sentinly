@@ -7,14 +7,15 @@ import { Ai } from "../ai/ask.js";
 import { aiFrom } from "../ai/settings.js";
 import { adviceOn, howToStart } from "../ai/setup.js";
 import { shareable } from "../ai/share.js";
+import { clearer } from "../ai/write.js";
 import { copyLimits } from "../copy/run.js";
 import { prove, type Proof } from "../contribute/prove.js";
 import { lookOnGitHub, sayReport, isTaken, type GitHubOptions, type Looked } from "../contribute/github.js";
-import { findingOf, installFor, placesIn, reportOn, sayMark, type Reportable } from "../contribute/report.js";
+import { findingOf, installFor, placesIn, reportOn, reworded, sayMark, type Reportable } from "../contribute/report.js";
 import { readRules, sayRules, type ProjectRules } from "../contribute/rules.js";
-import { forContribute, withTests, type ContributeOptions, type Ready } from "../contribute/run.js";
+import { forContribute, lookAt, withTests, type ContributeOptions, type Ready } from "../contribute/run.js";
 import { ContributeError, NotStartedError, printOf, repoAt, stepsFor, type Repo } from "../contribute/source.js";
-import { folderFor, readResults, RESULTS, saveResults } from "../contribute/store.js";
+import { folderFor, readResults, RESULTS, saveBeside, saveResults } from "../contribute/store.js";
 import type { Tested } from "../contribute/test.js";
 import { clean } from "../contribute/text.js";
 import { plain } from "../said.js";
@@ -150,7 +151,7 @@ async function finish(repo: Repo, folder: string, docker: boolean, first: Tested
     "runs/1.json": JSON.stringify(first.result, null, 2) + "\n",
     "runs/entries.json": JSON.stringify([first.lock.entries, second.lock.entries]) + "\n",
     "runs/2.json": JSON.stringify(second.result, null, 2) + "\n",
-    ...Object.fromEntries(reports.map((r) => [`drafts/${r.n}.md`, `# ${r.draft.title}\n\n${r.text}\n`])),
+    ...Object.fromEntries(reports.map((r) => [`drafts/${r.n}.md`, draftFile(r)])),
   });
   return outcome;
 }
@@ -211,6 +212,28 @@ export interface ShowOutcome {
   file: string;
 }
 
+/** Put a finding's draft in an AI's words, when there's an AI and the project takes its help. Once is enough: it's kept. */
+export async function rewordDraft(n: string, options: Pick<ContributeOptions, "cwd" | "home" | "log" | "ask" | "yes" | "env"> = {}): Promise<void> {
+  const log = options.log ?? (() => {});
+  const settings = aiFrom(options.env ?? process.env);
+  if (!settings) return;
+  const repo = repoAt(options.cwd ?? process.cwd());
+  const folder = folderFor(repo, options.home ?? homedir());
+  const last = readResults<ContributeOutcome>(folder);
+  const report = findingOf(n, last, repo.name);
+  if (last!.rules.noAi || report.draft.ai) return;
+  const { print, open } = lookAt(repo.root);
+  if (print !== last!.print) return log(`The code has changed since finding ${report.n} was found, so its draft stays as it was.`);
+  const ai = new Ai(settings, { log, ...(options.yes ? { yes: true } : options.ask ? { ask: options.ask } : {}) });
+  const words = await clearer(ai, report, open);
+  if (!words) return;
+  const now = clean(reworded(report, words, settings.model));
+  saveBeside(folder, "results.json", JSON.stringify({ ...last, reports: last!.reports.map((r) => (r.n === report.n ? now : r)) }, null, 2) + "\n");
+  saveBeside(folder, `drafts/${report.n}.md`, draftFile(now));
+}
+
+const draftFile = (r: Reportable): string => `# ${r.draft.title}\n\n${r.text}\n`;
+
 /** One finding from the last run here, as it goes in a report. Runs nothing and sends nothing. */
 export function runShow(n: string, options: Pick<ContributeOptions, "cwd" | "home"> = {}): ShowOutcome {
   const repo = repoAt(options.cwd ?? process.cwd());
@@ -232,6 +255,7 @@ export function formatShow(o: ShowOutcome): string {
   if (r.mark.reports.length) lines.push(...(r.mark.state === "none" || r.mark.state === "unchecked" ? ["The closest ones:"] : []), ...r.mark.reports.map((x) => `  ${sayReport(x)} ${x.title}\n    ${x.url}`));
   if (o.moved) lines.push("", `This is from commit ${o.commit.slice(0, 7)}, and the clone has moved since. Run ${ME} contribute again before you report it.`);
   if (o.noAi) lines.push("", `The project doesn't take AI help: ${o.noAi}. This draft is from a template, with no AI in it.`);
+  if (r.draft.ai) lines.push("", `${r.draft.ai} worded what's wrong, why it matters and the suggested fix. Sentinly didn't test that fix. The steps and the proof are from the tests.`);
   lines.push("", line("Where to send it"), r.where.say, ...(r.where.url ? [r.where.url] : []));
   if (r.where.text) lines.push("", r.where.text);
   lines.push("", "Read the draft and try its steps before you send it. It goes out in your name.");

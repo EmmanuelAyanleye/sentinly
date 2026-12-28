@@ -153,8 +153,8 @@ function contentOf(text: string): string {
 
 /** The JSON in an answer, with or without the marks and words some models put around it. */
 export function jsonIn(text: string): unknown {
-  const inner = /```(?:json)?\s*([\s\S]*?)```/.exec(text)?.[1] ?? text;
-  for (const t of [inner, inner.slice(inner.indexOf("{"), inner.lastIndexOf("}") + 1)]) {
+  // As a whole first: there may be a block of code inside the JSON too.
+  for (const t of [text, text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1), /```(?:json)?\s*([\s\S]*?)```/.exec(text)?.[1] ?? ""]) {
     try {
       return JSON.parse(t);
     } catch {

@@ -1,17 +1,16 @@
 // `sentinly contribute verify <n>` and `pr <n>`: after the developer changed the code, is that hole
 // closed, and what to say about it. Neither one changes the repo or sends anything.
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { findingOf, placesIn } from "../contribute/report.js";
 import { pullText, pullTitle } from "../contribute/pull.js";
-import { withTests, type ContributeOptions } from "../contribute/run.js";
-import { changedSince, ContributeError, copyTracked, printOf, repoAt, untracked } from "../contribute/source.js";
+import { lookAt, withTests, type ContributeOptions } from "../contribute/run.js";
+import { changedSince, ContributeError, printOf, repoAt, untracked } from "../contribute/source.js";
 import { folderFor, readResults, readSaved, saveBeside } from "../contribute/store.js";
 import type { Tested } from "../contribute/test.js";
 import { clean } from "../contribute/text.js";
 import { holeIn, judge, rowsFor, sentOf, type After, type Judged, type Row } from "../contribute/verify.js";
-import { stopWithUs } from "../copy/copy.js";
 import type { LockEntry } from "../lock/entries.js";
 import { listed } from "../report/hints.js";
 import type { RunResult } from "../run/engine.js";
@@ -132,7 +131,7 @@ export function runPr(n: string, options: Pick<ContributeOptions, "cwd" | "home"
   const checked = readSaved<VerifyOutcome>(folder, savedAs(report.n));
   const verify = `${ME} contribute verify ${report.n}`;
   if (!checked) throw new ContributeError(`Your fix for finding ${report.n} hasn't been checked yet. Run this first: ${verify}`);
-  if (checked.print !== printNow(repo.root)) throw new ContributeError(`The code has changed since your fix was checked. Check it again: ${verify}`);
+  if (checked.print !== lookAt(repo.root).print) throw new ContributeError(`The code has changed since your fix was checked. Check it again: ${verify}`);
   if (!checked.passed) throw new ContributeError(`The last check of your fix didn't pass. Change it and run this again: ${verify}`);
 
   const files = changedSince(repo.root, last!.commit);
@@ -151,19 +150,6 @@ export function runPr(n: string, options: Pick<ContributeOptions, "cwd" | "home"
   const file = join(folder, "fixes", `${report.n}.md`);
   saveBeside(folder, `fixes/${report.n}.md`, `# ${title}\n\n${text}\n`);
   return { n: report.n, repo: plain(repo.name), title, text, first, file };
-}
-
-function printNow(root: string): string {
-  const temp = mkdtempSync(join(tmpdir(), "sentinly-repo-"));
-  const remove = () => rmSync(temp, { recursive: true, force: true });
-  const forget = stopWithUs(remove);
-  try {
-    copyTracked(root, join(temp, "repo"));
-    return printOf(join(temp, "repo"));
-  } finally {
-    forget();
-    remove();
-  }
 }
 
 export function formatPr(o: PrOutcome): string {

@@ -8,14 +8,14 @@ import { entryKey, tryKey } from "../lock/entries.js";
 import type { RunResult } from "../run/engine.js";
 import { ME, version } from "../version.js";
 import { plain } from "../said.js";
-import { draftBoxes, draftText, isHarmless, makeDraft, type Draft, type Place } from "./draft.js";
+import { draftBoxes, draftText, inWords, isHarmless, makeDraft, type Draft, type Place } from "./draft.js";
 import { isTaken, sayReport, type Looked, type Mark } from "./github.js";
 import type { Finding, Proof } from "./prove.js";
 import { promptFor } from "./pull.js";
 import type { ProjectRules } from "./rules.js";
 import { ContributeError, type Repo, type Step } from "./source.js";
 import { apiSteps, ruleSteps } from "./steps.js";
-import { whereTo, type Where } from "./where.js";
+import { rewritten, whereTo, type Where } from "./where.js";
 
 export interface Reportable {
   n: number;
@@ -85,6 +85,13 @@ export function reportOn(input: ReportInput): Reportable[] {
     return { n: f.n, level, sentence: f.sentence, action: f.action, ...(place ? { place } : {}), mark: looked?.marks.get(f.n) ?? { state: "unchecked", reports: [] }, where, draft, text, ...(where.kind === "form" ? { boxes: draftBoxes(draft) } : {}), ...(rules.noAi ? {} : { prompt: promptFor(f.n, draft) }) };
   };
   return [...proof.holes.map((f) => one(f, "hole")), ...proof.unsettled.map((f) => one(f, "judge")), ...proof.looks.map((f) => one(f, "small"))];
+}
+
+/** The same finding with its draft in an AI's words. */
+export function reworded(r: Reportable, words: Pick<Draft, "wrong" | "matters" | "fix">, ai: string): Reportable {
+  const draft = inWords(r.draft, words, ai);
+  const text = draftText(draft);
+  return { ...r, draft, text, where: rewritten(r.where, text), ...(r.boxes ? { boxes: draftBoxes(draft) } : {}), ...(r.prompt ? { prompt: promptFor(r.n, draft) } : {}) };
 }
 
 /** A finding of the last run, by its number. */

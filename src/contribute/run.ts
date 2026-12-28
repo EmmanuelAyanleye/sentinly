@@ -3,6 +3,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
+import { shareable } from "../ai/share.js";
 import { AutoError, canRun, CantStartError } from "../commands/auto.js";
 import { stopWithUs } from "../copy/copy.js";
 import { plain } from "../said.js";
@@ -10,7 +11,7 @@ import { ME } from "../version.js";
 import { installedIn, testOnComputer } from "./computer.js";
 import { dockerProblem, inDocker } from "./docker.js";
 import type { GitHubOptions } from "./github.js";
-import { ContributeError, copyTracked, InstallError, mayUse22, needsPackages, nodeFor, NotStartedError, repoAt, stepsFor, type Repo } from "./source.js";
+import { ContributeError, copyTracked, InstallError, mayUse22, needsPackages, nodeFor, NotStartedError, printOf, repoAt, stepsFor, type Repo } from "./source.js";
 import { folderFor, hasAgreed, rememberAgreed } from "./store.js";
 import type { Hooks, Tested, TestInput } from "./test.js";
 
@@ -52,6 +53,21 @@ export interface Ready {
   input: TestInput;
   hooks: Hooks;
   test: Test;
+}
+
+/** The repo as it is now, read from a copy of what Git tracks: its print, and what an AI may see of it. */
+export function lookAt(root: string): { print: string; open: Map<string, string> } {
+  const temp = mkdtempSync(join(tmpdir(), "sentinly-repo-"));
+  const remove = () => rmSync(temp, { recursive: true, force: true });
+  const forget = stopWithUs(remove);
+  try {
+    const files = join(temp, "repo");
+    copyTracked(root, files);
+    return { print: printOf(files), open: shareable(root, files) };
+  } finally {
+    forget();
+    remove();
+  }
 }
 
 /** A message made for `npx sentinly` in your own project, for somebody using contribute on another's. */

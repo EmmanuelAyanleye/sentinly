@@ -190,6 +190,7 @@ describe("asking", () => {
   it("takes JSON with words around it, asks again once for something else, and then does without", async () => {
     expect(jsonIn('Sure!\n```json\n{"a": 1}\n```')).toEqual({ a: 1 });
     expect(jsonIn('Here: {"a": 1}.')).toEqual({ a: 1 });
+    expect(jsonIn('```json\n{"a": "```js\\nx\\n```"}\n```')).toEqual({ a: "```js\nx\n```" });
     let n = 0;
     expect((await asking(() => (n++ ? { word: "hi" } : "no idea"))).got).toEqual([{ word: "hi" }]);
     const r = await asking(() => ({ word: "much longer than that" }));

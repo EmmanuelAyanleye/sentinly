@@ -16,6 +16,8 @@ export interface Draft {
   matters: string;
   fix: string;
   credit: string;
+  /** Which AI helped word it. */
+  ai?: string;
 }
 
 export interface Place {
@@ -155,6 +157,9 @@ export function makeDraft(input: DraftInput): Draft {
     credit: `Found with Sentinly ${input.version}, on commit ${input.commit.slice(0, 12)}${input.changed ? " with local changes" : ""}.`,
   };
 }
+
+/** The same draft in an AI's words, which it says. The title, the steps and the proof aren't theirs to change. */
+export const inWords = (d: Draft, words: Pick<Draft, "wrong" | "matters" | "fix">, ai: string): Draft => ({ ...d, wrong: words.wrong, matters: words.matters, fix: words.fix, credit: `${d.credit} An AI (${ai}) helped with the wording and the suggested fix.`, ai });
 
 /** The draft in one piece, for an issue or an email. */
 export const draftText = (d: Draft): string => [d.wrong, "## Steps to see it", stepsToText(d.steps).trimEnd(), "## The request and the answer", d.proof, "## Why it matters", d.matters, "## Suggested fix", d.fix, d.credit].join("\n\n");

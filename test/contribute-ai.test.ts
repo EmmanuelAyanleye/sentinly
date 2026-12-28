@@ -1,8 +1,8 @@
 // What `sentinly contribute` does with an AI key, with somebody answering in the AI's place.
-import { readdirSync, readFileSync } from "node:fs";
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { runContribute, type ContributeOptions } from "../src/commands/contribute.js";
+import { formatShow, rewordDraft, runContribute, runShow, type ContributeOptions } from "../src/commands/contribute.js";
 import { NotStartedError } from "../src/contribute/source.js";
 import type { Tested, TestInput } from "../src/contribute/test.js";
 import type { LockEntry } from "../src/lock/entries.js";
@@ -81,6 +81,59 @@ describe("AI in setting up", () => {
     expect(r.inputs).toHaveLength(1);
     const two = await go(() => ({ start: "node b.js" }), { test: async () => { throw new NotStartedError("It stopped by itself."); } });
     expect((two.outcome as Error).message).toMatch(/It stopped by itself\.\nStarting it with node b\.js, as small suggested, didn't work either\./);
+  });
+});
+
+describe("AI in writing", () => {
+  const WORDS = { wrong: "Signed-in users can open notes that other people wrote.", matters: "Notes are private to whoever wrote them.", fix: "In `server.js` line 2, check the owner:\n\n```js\nif (note.owner !== req.user.id) return res.status(404).end();\n```" };
+  const reword = async (answer: object, change?: (cwd: string) => void, over: Partial<ContributeOptions> = {}, files = EXPRESS) => {
+    const r = await go(() => ({}), { files });
+    change?.(r.cwd);
+    const server = await fakeAi(() => answer);
+    const said: string[] = [];
+    const again = () => rewordDraft("1", { cwd: r.cwd, home: r.home, yes: true, log: (l) => said.push(l), env: { SENTINLY_AI_URL: server.url, SENTINLY_AI_MODEL: "small" }, ...over });
+    const before = runShow("1", r).report;
+    await again();
+    const after = runShow("1", r);
+    await again();
+    await server.close();
+    return { before, after, asked: server.asked, said: said.join("\n"), text: formatShow(after), file: readFileSync(after.file, "utf8") };
+  };
+
+  it("words the draft and suggests a fix, and leaves the title, the steps and the proof", async () => {
+    const r = await reword(WORDS);
+    const { draft } = r.after.report;
+    expect(draft).toMatchObject({ ...WORDS, ai: "small", title: r.before.draft.title, steps: r.before.draft.steps, proof: r.before.draft.proof });
+    expect(draft.credit).toMatch(/^Found with Sentinly .* An AI \(small\) helped with the wording and the suggested fix\.$/);
+    expect(r.file).toContain(WORDS.fix);
+    expect(r.file).toContain("An AI (small) helped");
+    expect(r.text).toMatch(/small worded what's wrong.*Sentinly didn't test that fix/);
+    expect(r.asked[0]!.text).toContain("server.js");
+    // Kept, so it's asked once.
+    expect(r.asked).toHaveLength(1);
+  });
+
+  it.each([
+    { ...WORDS, wrong: "See https://example.com for what's wrong." },
+    { ...WORDS, matters: "Ask @somebody about why this matters." },
+    { ...WORDS, fix: "Do this: <img src=x> and that's it." },
+    { ...WORDS, fix: "```js\nnever closed" },
+    { wrong: "Only this one thing." },
+  ])("keeps its own draft when the answer has something in it that doesn't belong", async (answer) => {
+    const r = await reword(answer);
+    expect(r.after.report.draft).toEqual(r.before.draft);
+    expect(r.text).not.toMatch(/ AI /);
+  });
+
+  it("stays out of it once the code has changed, without a yes, and where AI isn't wanted", async () => {
+    const changed = await reword(WORDS, (cwd) => writeFileSync(join(cwd, "server.js"), "// fixed\n"));
+    expect(changed.asked).toEqual([]);
+    expect(changed.said).toMatch(/has changed since finding 1 was found/);
+    const no = await reword(WORDS, undefined, { yes: false, ask: async () => "n" });
+    expect(no.asked).toEqual([]);
+    const banned = await reword(WORDS, undefined, {}, { ...EXPRESS, "CONTRIBUTING.md": "We do not accept AI-generated reports or code.\n" } as typeof EXPRESS);
+    expect(banned.asked).toEqual([]);
+    expect(banned.text).toMatch(/doesn't take AI help/);
   });
 });
 
