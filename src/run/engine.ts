@@ -300,6 +300,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
     // 6. Answer checks that need a request of their own, then the repeat of every
     //    likely hole, before extra fields can change the test accounts themselves.
     await run.corsCheck();
+    await run.nothingShownCheck();
     await run.existsCheck();
     await run.countsCheck();
     run.guessableCheck();

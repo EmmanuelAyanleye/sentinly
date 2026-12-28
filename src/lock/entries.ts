@@ -163,11 +163,13 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
   // Someone who may use it, on a record with nothing to change. For anyone else a 2xx still needs a look.
   const mayUse = isPublic || ((!only || only.includes(e.role)) && (e.target === "own" ? e.role !== "broken_token" : OTHER_TENANT.test(e.target) ? mayTenants.has(e.role) : CROSS.test(e.target) && Boolean(mayCross?.includes(e.role))));
   const nothingToSee = e.result === "unclear" && Boolean(e.noEffect) && mayUse;
-  if (e.result === "unclear" && !nothingToSee) yellows.push("unclear: answered 2xx but nothing changed");
+  const nothingShown = showedNothing(e);
+  if (e.result === "unclear" && !nothingToSee && !nothingShown) yellows.push("unclear: answered 2xx but nothing changed");
   if (e.result === "rejected" && CROSS.test(e.target)) yellows.push("unclear: rejected the owner's own valid body");
   if (e.result === "error") yellows.push("server error");
   for (const n of e.notes ?? []) if (YELLOW_NOTES.has(n)) yellows.push(n === "private_field" && e.exposed?.length ? `private field: ${e.exposed.join(", ")}` : n.replace(/_/g, " "));
   if (yellows.length) return { colour: "yellow", why: [...new Set(yellows)].join("; ") };
+  if (nothingShown) return { colour: "grey", why: NOTHING_SHOWN };
   if (nothingToSee) return { colour: "grey", why: NO_EFFECT };
   if (isPublic && through) return { colour: "expected", why: guessed(config, "public", e.action) ? "public on purpose, by Sentinly's guess" : "public on purpose" };
   if (expected) return { colour: "expected", why: expected };
@@ -180,6 +182,10 @@ export const SHARED_WORD = /^(is_?|visible_?|show_?)?(public|published|publish|v
 
 /** Why a write that had nothing to change isn't judged. */
 export const NO_EFFECT = "no effect to check";
+
+/** Why a read isn't judged when its answer was empty, for the record's owner as well. */
+export const NOTHING_SHOWN = "nothing in it to see yet";
+export const showedNothing = (e: Pick<LockEntry, "action" | "result" | "noEffect">): boolean => e.result === "unclear" && Boolean(e.noEffect) && splitAction(e.action).method === "GET";
 
 type Uncoloured = Omit<LockEntry, "colour" | "why" | "id" | "verdict" | "approved">;
 
