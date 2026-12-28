@@ -170,8 +170,7 @@ describe("other ways to write rules", () => {
   });
 
   it("says which rules nobody got through on, rather than calling them safe", async () => {
-    // Deleting sends nothing, so a rule that looks at what's sent never allows it.
-    const o = await auto(project(inRules("match /posts/{p} { allow delete: if request.resource.data.authorId == request.auth.uid; }")));
+    const o = await auto(project(inRules("match /posts/{p} { allow delete: if resource.data.level == 1 && resource.data.level == 2 && request.auth != null; }")));
     expect(o.map!.result.partly?.map((p) => p.action)).toEqual(["DELETE /posts/{p}"]);
     expect(formatAuto(o)).toContain("Nobody got through on 1 action your rules allow somebody");
   });

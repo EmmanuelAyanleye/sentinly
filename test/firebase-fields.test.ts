@@ -38,6 +38,26 @@ const only = (fields: string) => `${DIFF}.hasOnly([${fields}])`;
 describe("what's said about the parts nobody got in by", () => {
   const items = (ask: string, more = "") => tryRules(inRules(`match /items/{id} { allow read, write: if ${MINE} || (request.auth != null && ${ask}); allow create: if ${NEW}.owner == request.auth.uid; ${more} }`));
 
+  it("leaves out deleting where the rule looks at what's sent: Firestore always refuses that", async () => {
+    const r = await items(`${NEW}.a * 2 + ${NEW}.b == 41`);
+    expect(r.halves).toHaveLength(1);
+    expect(r.halves[0]).toContain("change records");
+    expect(r.halves[0]).not.toMatch(/delete|read records/);
+  });
+
+  it("leaves out a delete nothing lets through at all", async () => {
+    const r = await tryRules(inRules(`match /items/{id} { allow read: if ${MINE}; allow write: if ${NEW}.owner == request.auth.uid; }`));
+    expect(r.tries.filter((t) => t.action === "DELETE /items/{id}" && t.result === "allowed")).toEqual([]);
+    expect(JSON.stringify([r.partly, r.halves])).not.toMatch(/delete/i);
+  });
+
+  it("still says so when a delete really wasn't tried", async () => {
+    const half = await items(`${OLD}.a * 2 + ${OLD}.b == 41`);
+    expect(half.halves[0]).toMatch(/delete records depending on/);
+    const none = await tryRules(inRules(`match /items/{id} { allow delete: if request.auth != null && ${OLD}.a * 2 + ${OLD}.b == 41; }`));
+    expect(none.partly.map((p) => p.action)).toEqual(["DELETE /items/{id}"]);
+  });
+
   it("shows a whole condition, however long, with all its brackets", async () => {
     const long = `((${Array.from({ length: 12 }, (_, i) => `(${OLD}.field${i} + ${i})`).join(" * ")}) == (${OLD}.c - (${OLD}.d + 41)))`;
     expect(long.length).toBeGreaterThan(300);

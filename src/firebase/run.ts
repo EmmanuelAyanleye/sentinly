@@ -13,7 +13,7 @@ import { withoutSecrets } from "./hidden.js";
 import { aboutCaller, envOf, fieldsIn, fillIn, rulesFor, singular, tiesAt, type Collection, type Fact, type Kind, type Model, type Part, type Tie } from "./model.js";
 import { neverTrue, OPS, spanOf, type Allow, type Op } from "./rules.js";
 import { stricterThan, type Locked } from "./stricter.js";
-import { copyData, holds, isData, mendAll, other, refOf, sameValue, solve, Time, unmet, valueAt, waysOf, type Data, type Leaf, type Me, type Ref, type State, type V, type Wishes } from "./solve.js";
+import { copyData, holds, isData, mendAll, neverFor, other, refOf, sameValue, solve, Time, unmet, valueAt, waysOf, type Data, type Leaf, type Me, type Ref, type State, type V, type Wishes } from "./solve.js";
 
 export interface Person {
   label: string;
@@ -1052,6 +1052,12 @@ export class RulesRun {
     );
   }
 
+  /** Does every way in ask about something that isn't there for this operation? A delete sends nothing, so Firestore refuses all of them. */
+  private never(allow: Allow, vars: Record<string, string>, op: Op, path: string): boolean {
+    const st = { ...this.state(op, path, undefined), vars };
+    return waysOf(allow.condition, envOf(allow)).every((way) => neverFor(way, st));
+  }
+
   /** Where the rules let somebody do something, and nobody Sentinly made got to: its record may not be what they ask for. */
   private partly(): Tries["partly"] {
     if (this.go.scope.roles?.length) return [];
@@ -1061,7 +1067,7 @@ export class RulesRun {
       return actionsOf(c)
         .filter(({ op, action }) => {
           if (!this.wants(action) || through(action) || !this.tries.some((t) => t.action === action)) return false;
-          const rules = rulesFor(this.go.model.rules, op, segments(path)).filter(({ allow, vars }) => this.concerns(allow, vars, op, path));
+          const rules = rulesFor(this.go.model.rules, op, segments(path)).filter(({ allow, vars }) => this.concerns(allow, vars, op, path) && !(op === "delete" && this.never(allow, vars, op, path)));
           // A rule about one document's own id, for reading it, is never true of a whole list. That's how it's meant.
           return op === "list" && through(`GET ${c.shown}`) ? rules.some(({ allow }) => !allow.ops.includes("get")) : rules.length > 0;
         })
@@ -1101,6 +1107,7 @@ export class RulesRun {
         for (const { allow, vars } of rulesFor(this.go.model.rules, op, segments(path))) {
           if (!this.concerns(allow, vars, op, path)) continue;
           for (const way of waysOf(allow.condition, envOf(allow))) {
+            if (neverFor(way, { ...states[0]!, vars })) continue;
             let nearest: Leaf[] | undefined;
             // Somebody who's let in as staff anyway says nothing about others this lets in.
             const staff = way.flatMap((l) => this.go.model.alongside.get(l.expr.at) ?? []);
