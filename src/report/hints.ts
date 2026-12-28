@@ -113,6 +113,7 @@ export function ruleSentence(list: LockEntry[]): string {
   if (e.pass.startsWith("takes")) return `${who} ${can} make somebody else's ${one} their own${e.stuck?.length ? `, by putting themselves in ${listed(e.stuck)}` : ""}.`;
   if (e.pass === "removes") return `${who} ${can} delete ${listed(e.stuck!)} from their own ${one}, though your rules won't let them change ${e.stuck!.length > 1 ? "any of those" : "it"}.`;
   if (e.pass === "sets") return `${who} ${can} choose ${listed(e.stuck!)} when they add their own ${one}, though your rules won't let them change ${e.stuck!.length > 1 ? "those" : "it"} later, and your app never sends ${e.stuck!.length > 1 ? "them" : "it"}.`;
+  if (e.pass === "extras") return `${who} ${can} put fields your rules don't name in ${e.unowned ? `${article(one)} ${one} they add` : `their own ${one}`}, even a list with somebody else's ID in it.`;
   if (e.pass === "new_owner") return `${who} ${can} give their own ${one} to somebody else${e.stuck?.length ? `, by changing ${listed(e.stuck)}` : ""}.`;
 
   const verbs = [...new Set(list.map((x) => DOES[x.op!]))];

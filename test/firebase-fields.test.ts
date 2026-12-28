@@ -103,6 +103,59 @@ describe("choosing a protected field when the record is added", () => {
   });
 });
 
+describe("a field nobody named", () => {
+  const loose = `allow create: if ${NEW}.owner == request.auth.uid && ${NEW}.keys().hasAll(['title', 'owner']);`;
+  const said = "A user can put fields your rules don't name in their own post, even a list with somebody else's ID in it.";
+
+  it("is unsure and never red, with the rule's line, and what's suggested stops it", async () => {
+    const { red, yellow, entries } = await run(posts("", loose));
+    expect([red.said, yellow.said]).toEqual([[], [said]]);
+    expect(yellow.rules[0]!.line).toBeGreaterThan(0);
+    expect(entries.find((e) => e.pass === "extras")!.why).toBe("unsure: the rule accepts fields nobody named");
+    const after = await run(posts("", line(yellow.fixes[0]!)!));
+    expect([...after.red.said, ...after.yellow.said]).toEqual([]);
+  });
+
+  it("holds the other account's id, in a list", async () => {
+    const r = await tryRules(inRules(posts("", loose)), app("title, owner: user.uid"));
+    const t = r.tries.find((x) => x.pass === "extras")!;
+    const other = r.people.find((p) => p.label !== t.caller && p.role === "user")!;
+    expect(JSON.stringify(t.request.body)).toContain(`["${other.me.uid}"]`);
+  });
+
+  it("is said once for adding and changing, and for changing alone when only that lets it in", async () => {
+    const update = `allow update: if ${MINE} && ${NEW}.owner == ${OLD}.owner;`;
+    const both = await run(posts(update, loose));
+    expect(both.yellow.said).toEqual([said]);
+    expect(both.yellow.fixes[0]).toContain("The rule for changing it lets them in too");
+    const one = await run(posts(update));
+    expect(one.yellow.said).toEqual([said]);
+    expect(line(one.yellow.fixes[0]!)).toContain(only("'title'"));
+  });
+});
+
+describe("what's suggested for a record a team shares", () => {
+  const team = (d: string) => `${d}.teamId in request.auth.token.teamIds`;
+  const files = (writes: string) => `match /posts/{p} { allow read, delete: if ${team(OLD)}; ${writes} }`;
+  const suggested = async (field: string) => {
+    const { entries } = await run(files(`allow create, update: if ${team(NEW)} && ${NEW}.${field} == request.auth.uid;`), `title, teamId, ${field}: user.uid`);
+    return /allow update[^;]*;/.exec(entries.find((e) => e.pass === "extras")!.rule!.fix)![0];
+  };
+  // Whoever changes it next has to put their own name there, so it has to be among the ones that may change.
+  it.each(["updatedBy", "who"])("lets the next one put their own name in %s, and not another team", async (field) => {
+    expect(await suggested(field)).toContain(`hasOnly(['title', '${field}'])`);
+  });
+  it("keeps the team out of it too when it's looked up in a membership", async () => {
+    const member = (d: string) => `exists(/databases/$(database)/documents/memberships/$(request.auth.uid + '_' + ${d}.teamId))`;
+    const { entries } = await run(`match /posts/{p} { allow read, delete: if ${member(OLD)}; allow create, update: if ${member(NEW)} && ${NEW}.updatedBy == request.auth.uid; }`, "title, teamId, updatedBy: user.uid");
+    expect(entries.find((e) => e.pass === "extras")!.rule!.fix).toContain(only("'title', 'updatedBy'"));
+  });
+  it("keeps whose it is out of it", async () => {
+    const { yellow } = await run(posts(`allow update: if ${MINE};`));
+    expect(yellow.fixes.join()).toContain(only("'title'"));
+  });
+});
+
 describe("a list of people in somebody's record", () => {
   const FIELDS = "title, owner: user.uid, followers: []";
   const ONLY_ME = `${only("'followers'")} && ${NEW}.followers.toSet().difference(${OLD}.followers.toSet()).hasOnly([request.auth.uid]) && ${OLD}.followers.toSet().difference(${NEW}.followers.toSet()).hasOnly([request.auth.uid])`;

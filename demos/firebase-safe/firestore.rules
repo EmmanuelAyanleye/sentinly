@@ -7,14 +7,21 @@ service cloud.firestore {
     function isAdmin() {
       return signedIn() && get(/databases/$(database)/documents/users/$(request.auth.uid)).data.role == 'admin';
     }
+    // Everything it needs, and nothing it doesn't.
+    function hasJust(fields) {
+      return request.resource.data.keys().hasAll(fields) && request.resource.data.keys().hasOnly(fields);
+    }
+    function changesOnly(fields) {
+      return request.resource.data.diff(resource.data).affectedKeys().hasOnly(fields);
+    }
     function unchanged(field) {
       return request.resource.data[field] == resource.data[field];
     }
 
     match /users/{uid} {
       allow read: if signedIn() && (request.auth.uid == uid || isAdmin());
-      allow create: if signedIn() && request.auth.uid == uid && request.resource.data.role == 'customer';
-      allow update: if signedIn() && request.auth.uid == uid && unchanged('role');
+      allow create: if signedIn() && request.auth.uid == uid && request.resource.data.role == 'customer' && hasJust(['name', 'email', 'role']);
+      allow update: if signedIn() && request.auth.uid == uid && unchanged('role') && changesOnly(['name', 'email', 'role']);
     }
 
     // What the shop sells. Anyone can look.
@@ -25,27 +32,27 @@ service cloud.firestore {
 
     match /orders/{orderId} {
       allow read, delete: if signedIn() && (resource.data.userId == request.auth.uid || isAdmin());
-      allow create: if signedIn() && request.resource.data.userId == request.auth.uid;
-      allow update: if signedIn() && (resource.data.userId == request.auth.uid || isAdmin()) && unchanged('userId');
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid && hasJust(['userId', 'items', 'address', 'total', 'status', 'createdAt']);
+      allow update: if signedIn() && (resource.data.userId == request.auth.uid || isAdmin()) && unchanged('userId') && changesOnly(['userId', 'address', 'status']);
     }
 
     match /addresses/{addressId} {
       allow read, delete: if signedIn() && resource.data.userId == request.auth.uid;
-      allow create: if signedIn() && request.resource.data.userId == request.auth.uid;
-      allow update: if signedIn() && resource.data.userId == request.auth.uid && unchanged('userId');
+      allow create: if signedIn() && request.resource.data.userId == request.auth.uid && hasJust(['userId', 'street', 'city']);
+      allow update: if signedIn() && resource.data.userId == request.auth.uid && unchanged('userId') && changesOnly(['userId', 'street', 'city']);
     }
 
     // Reviews are on the product's page, for everyone.
     match /reviews/{reviewId} {
       allow read: if true;
-      allow create: if signedIn() && request.resource.data.authorId == request.auth.uid;
-      allow update: if signedIn() && resource.data.authorId == request.auth.uid && unchanged('authorId');
+      allow create: if signedIn() && request.resource.data.authorId == request.auth.uid && hasJust(['authorId', 'productId', 'text', 'stars']);
+      allow update: if signedIn() && resource.data.authorId == request.auth.uid && unchanged('authorId') && changesOnly(['authorId', 'text', 'stars']);
       allow delete: if signedIn() && (resource.data.authorId == request.auth.uid || isAdmin());
     }
 
     // The contact form: anyone can write to the shop, and only staff read it.
     match /messages/{messageId} {
-      allow create: if request.resource.data.keys().hasOnly(['email', 'message'])
+      allow create: if hasJust(['email', 'message'])
         && request.resource.data.message is string && request.resource.data.message.size() < 2000;
       allow read, delete: if isAdmin();
     }

@@ -8,7 +8,7 @@ import type { RuleRef, Try } from "../run/results.js";
 import { SHARED_WORD } from "../lock/entries.js";
 import { actionInScope, type Scope } from "../lock/scope.js";
 import type { Emulator, Answer, Filter, Write } from "./emulator.js";
-import { fixFor, sayRule, sayStricter, type Hole } from "./fixes.js";
+import { fixFor, namesSender, sayRule, sayStricter, type Hole } from "./fixes.js";
 import { withoutSecrets } from "./hidden.js";
 import { aboutCaller, envOf, fieldsIn, fillIn, rulesFor, singular, tiesAt, type Collection, type Fact, type Kind, type Model, type OwnerField, type Part, type Tie } from "./model.js";
 import { heldIn, type Held } from "./held.js";
@@ -817,8 +817,8 @@ export class RulesRun {
   }
 
   /**
-   * What somebody may do to the fields of a record of their own: take out one the rules hold on to, or choose
-   * it when adding the record. Only the first is a hole by itself.
+   * What somebody may do to the fields of a record of their own: take out one the rules hold on to, or put
+   * in one nobody named. Only the first is a hole by itself.
    */
   private async tryFields(c: Collection, caller: Person): Promise<void> {
     // The other account of their kind would only show the same again.
@@ -852,15 +852,25 @@ export class RulesRun {
       }
       return !this.near(op, c, caller, paths[op], old, { ...copyData(fresh), [k]: next }, (s) => s.fresh?.[k] !== undefined && !(was !== undefined && sameValue(s.fresh[k]!, was))).some((w) => w.sure);
     };
-    const told = (op: "update" | "create") => this.tries.some((t) => t.action === actions.get(op) && t.caller === caller.label && t.pass === "main" && t.target === "own" && t.result === "allowed");
+    const told = (op: "update" | "create", target: "own" | "other") => this.tries.some((t) => t.action === actions.get(op) && t.caller === caller.label && t.pass === "main" && (t.target === "own") === (target === "own") && t.result === "allowed");
     // Whose it is and who's staff are tried by themselves.
-    const apart = new Set([...c.owners.map((o) => o.path[0]!), ...this.tied(c).map((t) => t.field[0]!)]);
+    const decides = new Set([...c.owners.map((o) => o.path[0]!), ...this.tied(c).map((t) => t.field[0]!)]);
+    const apart = new Set(decides);
     for (const f of this.factPlaces) if (f.startsWith(`${mine.path}|`)) apart.add(f.slice(mine.path.length + 1));
     for (const t of this.tries) if (t.caller === caller.label && t.stuck && (t.action === actions.get("update") || t.action === actions.get("create"))) for (const k of t.stuck) apart.add(k);
     const held = this.held("update", mine.path);
     const kept = [...new Set([...held.same, ...held.barred])].filter((k) => !apart.has(k));
+    const known = [...new Set([...(c.code?.added ?? []), ...Object.keys(mine.sent), ...fieldsIn(this.go.model.rules, segments(mine.path))])].filter((k) => k !== "sentinlyNote");
+    const barred = this.held("create", paths.create).barred;
+    // Whose it is, or which team's, has to stay as it was.
+    const may = { create: known.filter((k) => !barred.has(k)), update: known.filter((k) => !held.same.has(k) && !held.barred.has(k) && (namesSender(c, k) || !decides.has(k))) };
+    const someone = this.people.find((p) => p !== caller)!;
+    const extra = { sentinlyNote: "sentinly", sentinlyList: [someone.me.uid] };
+    const hasExtra = (s: State) => s.fresh?.sentinlyNote !== undefined && s.fresh.sentinlyList !== undefined;
     /** Held fields that really can't be changed later, for what may be put in them at first. */
     const locked: string[] = [];
+    // The same goes for changing a record as for adding it: once is enough, unless only changing does.
+    let changes: (() => Promise<void>) | undefined;
     try {
       if (this.owned(c) && this.wants(actions.get("update") ?? "")) {
         const now = this.db[mine.path]!;
@@ -881,6 +891,10 @@ export class RulesRun {
           if (all) last = { ...all, old: full };
           await tell("update", "removes", last, last.old, gone.sort(), { op: "update", drop: gone });
         }
+        if (told("update", "own") && !told("update", "other")) {
+          const got = await this.sends("update", c, caller, mine.path, now, { ...copyData(now), ...extra }, hasExtra);
+          if (got) changes = () => tell("update", "extras", got, now, [], { op: "update", extra: may });
+        }
         for (const k of this.changeable(c, mine.path, false)) {
           const got = await this.sends("update", c, caller, mine.path, now, { ...copyData(now), [k]: other(now[k], k) }, (s) => !sameValue(s.fresh!, now));
           if (!got) continue;
@@ -888,7 +902,11 @@ export class RulesRun {
           break;
         }
       }
-      const first = told("create") ? await this.sends("create", c, caller, paths.create, null, copyData(mine.sent), () => true) : undefined;
+      const first = told("create", "own") ? await this.sends("create", c, caller, paths.create, null, copyData(mine.sent), () => true) : undefined;
+      // Where anybody may change anybody's, what they put in their own is the least of it.
+      const got = first && !told("update", "other") && (await this.sends("create", c, caller, paths.create, null, { ...copyData(mine.sent), ...extra }, hasExtra));
+      if (got) await tell("create", "extras", got, null, [], { op: "create", extra: may, ...(changes ? { too: true as const } : {}) });
+      else await changes?.();
       if (!first) return;
 
       const added = c.code?.added ?? [];

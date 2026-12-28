@@ -149,6 +149,7 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
   const several = (e.stuck ?? []).length > 1;
   if (e.pass === "removes") reds.push(`can delete ${several ? "fields" : "a field"} the rules won't let them change: ${e.stuck!.join(", ")}`);
   else if (e.pass === "sets") yellows.push(`unsure: can choose ${e.stuck!.join(", ")} when adding it, and the rules won't let them change ${several ? "those" : "that"} later`);
+  else if (e.pass === "extras") yellows.push("unsure: the rule accepts fields nobody named");
   else if (e.pass.startsWith("takes:") && through) yellows.push(`others can take it over, and the rule only looks at ${e.pass.slice(6).split(",").join(" and ")}`);
   else if ((e.stuck ?? []).length) reds.push(e.pass.startsWith("new_role:") ? `can make themselves ${e.pass.slice(9).replace(/_/g, " ")}` : e.pass.startsWith("moves:") ? `can choose their own ${e.pass.slice(6)}` : e.pass === "new_owner" ? "can change whose it is" : e.pass === "joins" ? "can let themselves in" : e.pass === "takes" ? "can make another account's record theirs" : `extra field stuck: ${e.stuck!.join(", ")}`);
   if (e.readBack === "changed" && e.status !== undefined && (e.status < 200 || e.status > 299)) reds.push(`answered ${e.status} but changed the record`);
