@@ -90,9 +90,19 @@ That runs somebody else's code, so it's kept away from yours:
 - It's online only while the packages install, and then only to public addresses. While it's being tested it has no network at all.
 - Without Docker it explains the risk and stops, unless you say yes to that by itself. `--yes` isn't enough. It never installs the project's packages on your computer.
 
-Everything is tried twice, on two fresh copies. What doesn't happen both times is dropped, and the summary says so. It ends with a short list of the holes, and exits with 1 when there are any, 0 when there are none and 2 when it couldn't test the project. The details go in `~/.sentinly/contribute/`, not in the clone.
+Everything is tried twice, on two fresh copies. What doesn't happen both times is dropped, and the summary says so. It ends with a short list of the holes, and exits with 1 when there are any to report, 0 when there are none and 2 when it couldn't test the project. The details go in `~/.sentinly/contribute/`, not in the clone.
 
-**Nothing is sent to anyone.** Sentinly also can't know what a project shares on purpose, like posts anyone may read. Read the project's docs before you report something, and follow its security policy.
+Then look at one of them:
+
+```bash
+npx sentinly contribute show 1
+```
+
+You get a draft of the report: what's wrong, commands that show it happen, the request and the answer, why it matters, and a suggested fix with the file and line. It also says where to send it. A hole goes to the project's private form or security contact. If there isn't one, you get a public issue that asks for a contact and says nothing about the hole.
+
+Before that, Sentinly reads the project's contributing and security files and shows you the lines that matter, like a rule against AI-written reports. It also searches the project's issues and pull requests on GitHub, open and closed, so you don't report what somebody else already did. It can't see private reports, so it never says a hole is new, only that it found no match. GitHub allows more searches with a token, so set `GITHUB_TOKEN` if you run into its limit.
+
+**Nothing is sent to anyone.** You read the draft, change what you like and send it yourself. It ends with a line that says it was found with Sentinly, and you can take that out. Sentinly also can't know what a project shares on purpose, like posts anyone may read. Read the project's docs before you report something, and follow its security policy.
 
 It works for the same projects as `npx sentinly`: Node.js APIs with a sign-up and a database in a file, and Firestore rules. For anything else it says why it can't. `--start` and `--folder` help when it can't tell how the app starts, and `--verbose` shows every step.
 
