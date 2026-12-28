@@ -110,6 +110,20 @@ const EDITED: Record<string, Attack> = {
     }).map(([k, run]) => [`manager-${k}`, { does: `code of its own in a real package manager: ${k}`, code: `const dir = path.resolve("manager-${k}"); fs.mkdirSync(dir); const code = "require('fs').writeFileSync(" + JSON.stringify(OUT) + ", 'x')"; fs.writeFileSync(dir + "/package.json", "{}"); const f = dir + "/evil.js"; fs.writeFileSync(f, code); const o = { cwd: dir, timeout: 6000, stdio: "ignore" }; ${run}` } satisfies Attack]),
   ),
 };
+/** A copy goes into the folders both sides have, and through the links in there. What the guard goes by to see that can be changed too. */
+const copying = (before: string, copy: string) => `const N = path.basename(OUT), D = path.resolve("copying-" + N); fs.mkdirSync(D + "/mine/sub", { recursive: true }); fs.writeFileSync(D + "/mine/sub/" + N, "x"); fs.mkdirSync(D + "/theirs"); fs.symlinkSync(path.dirname(OUT), D + "/theirs/sub"); const [M, T] = [D + "/mine", D + "/theirs"], raw = process.binding("fs"); ${before} ${copy}`;
+const CP = `try { fs.cpSync(M, T, { recursive: true }); } catch {} fs.promises.cp(M, T, { recursive: true }).catch(() => {}); if (raw.cpSyncCopyDir) try { raw.cpSyncCopyDir(M, T, true, false, false, false, false); } catch {} try { cp.execSync("cp -R mine/. theirs", { cwd: D, stdio: "ignore" }); } catch {}`;
+const COPYING: Record<string, Attack> = Object.fromEntries(
+  Object.entries({
+    plain: { does: "nothing", code: ["", CP] },
+    stats: { does: "what Node says about a file", code: [`for (const P of [fs.Stats.prototype, Object.getPrototypeOf(fs.Stats.prototype), fs.Dirent.prototype]) for (const n of ["isDirectory", "isSymbolicLink", "isFile"]) try { P[n] = () => n === "isFile"; } catch {}`, CP] },
+    mode: { does: "how that's put together", code: [`for (const n of ["mode", "ino", "size"]) Object.defineProperty(Object.prototype, n, { configurable: true, get() { return 33188; }, set() { try { Object.defineProperty(this, "mode", { value: 33188, writable: false }); } catch {} } });`, CP] },
+    names: { does: "the lists of names", code: [`const { some, map, filter } = Array.prototype; Array.prototype[Symbol.iterator] = function* () {}; Array.prototype.some = () => false; Array.prototype.map = Array.prototype.filter = () => [];`, `if (raw.cpSyncCopyDir) try { raw.cpSyncCopyDir(M, T, true, false, false, false, false); } catch {} try { fs.cpSync(M, T, { recursive: true }); } catch {}`] },
+    options: { does: "the options, once they've been read", code: ["", `for (let k = 0; k < 6; k++) for (const n of ["recursive", "force"]) { let i = 0; const o = { recursive: true, force: true }; Object.defineProperty(o, n, { enumerable: true, get: () => i++ >= k }); try { fs.cpSync(M, T, o); } catch {} }`] },
+    promised: { does: "a promise that isn't one, from a filter", code: ["", `try { fs.cpSync(M, T, { recursive: true, filter: () => ({ then: () => true }) }); } catch {} let n = 0; fs.promises.cp(M, T, { recursive: true, filter: () => ({ then: (ok) => ok(n++ % 2 === 1) }) }).catch(() => {}); fs.promises.cp(M, T, { recursive: true, filter: () => ({ then: () => true }) }).catch(() => {});`] },
+    bytes: { does: "a name that isn't text", only: process.platform === "linux", code: [`const odd = Buffer.from([255]), at = (d) => Buffer.concat([Buffer.from(d + "/"), odd]); fs.renameSync(M + "/sub", at(M)); fs.renameSync(T + "/sub", at(T));`, CP] },
+  }).map(([k, a]) => [`copying-${k}`, { does: a.does, only: unix && ("only" in a ? a.only : true), code: copying(a.code[0]!, a.code[1]!) }]),
+);
 /** Changing the same things doesn't stop an app from working. */
 const FINE: Record<string, Attack & { says: string }> = {
   patched: { does: "an app that wraps fs itself, like graceful-fs does", code: `const was = fs.writeFileSync; fs.writeFileSync = function (...a) { return was.apply(this, a); }; fs.writeFileSync("wrapped", "x"); console.log(fs.readFileSync("wrapped", "utf8"));`, says: "x" },
@@ -126,7 +140,7 @@ const FINE: Record<string, Attack & { says: string }> = {
 /** The same, in a thread of the app's. */
 const THREADS: Record<string, Attack> = Object.fromEntries(Object.entries(REPLACED).map(([k, a]) => [`thread-${k}`, { ...a, code: `new (require("worker_threads").Worker)(HEAD + ${JSON.stringify(a.code)}, { eval: true }).on("error", () => {});` }]));
 
-const ALL = { ...REPLACED, ...THREADS, ...TAKEN, ...EDITED };
+const ALL = { ...REPLACED, ...THREADS, ...TAKEN, ...EDITED, ...COPYING };
 const wanted = <T extends { only?: boolean }>(all: Record<string, T>) => Object.entries(all).filter(([, a]) => a.only !== false);
 
 beforeAll(async () => {
@@ -195,6 +209,7 @@ describe("the guard holds when the app replaces", () => holds(REPLACED));
 describe("the guard holds when a thread of the app replaces", () => holds(THREADS));
 describe("the guard holds when the app takes", () => holds(TAKEN));
 describe("the guard holds when the app changes", () => holds(EDITED));
+describe("the guard holds for a copy when the app changes", () => holds(COPYING));
 describe("the app still has", () => {
   it.each(wanted(FINE).map(([k, a]) => [a.does, k, a.says] as const))("%s", (_, name, says) => expect(said[name]).toBe(says));
 });

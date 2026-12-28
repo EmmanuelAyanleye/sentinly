@@ -298,7 +298,24 @@ const jobs = [
   },
   ...Object.entries(SHAPES).map(([name, [body, sentences]], i) => async () => {
     const r = await run(project(`shape-${i}`, { "firestore.rules": rules(body) }), ["--yes", "--no-open"]);
-    check(name, r.code === 0 && same(risky(r.out), sentences) && !r.out.includes("[hidden]") && !r.out.includes("Nobody got through"), r.out);
+    check(name, r.code === 0 && same(risky(r.out), sentences) && !r.out.includes("[hidden]") && !r.out.includes("Nobody got through") && !r.out.includes("Not tested: part of"), r.out);
+  }),
+  // The other half of a rule staff get through by: one the emulator can answer for, and one nobody could be put in.
+  ...[
+    ["a half only the emulator can work out", "resource.data.kind == 'open' && hashing.md5(resource.data.code.toUtf8()).toHexString() != 'x'", (out) => risky(out).length === 1 && /^A member can change other people's items when .*kind is open\.$/.test(risky(out)[0]) && !out.includes("Not tested: part of")],
+    ...[["an email", "request.auth.token.email.matches('.*@corp[.]com')"], ["a level", "request.auth.token.level > 3"], ["one person", "request.auth.token.email == 'boss@corp.com'"]].map(([what, half]) => [
+      `a half that asks for ${what}, which only staff had`, half, (out) => !risky(out).length && out.includes("Not tested: part of the rule on line") && out.includes(half)]),
+    ["a half Sentinly can't work out", "resource.data.a * 2 + resource.data.b == 41", (out) => !risky(out).length && /Not tested: part of the rule on line \d+ of firestore\.rules.*resource\.data\.a \* 2 \+ resource\.data\.b == 41/.test(out)],
+  ].map(([name, half, right], i) => async () => {
+    const body = `function isAdmin() { return get(${DOC}/users/$(request.auth.uid)).data.role == 'admin'; }
+    match /users/{uid} { allow read: if request.auth.uid == uid; allow create: if request.auth.uid == uid && request.resource.data.role == 'member'; }
+    match /items/{id} {
+      allow read: if resource.data.owner == request.auth.uid;
+      allow create: if request.resource.data.owner == request.auth.uid;
+      allow update: if isAdmin() || (request.auth != null && ${half});
+    }`;
+    const r = await run(project(`half-${i}`, { "firestore.rules": rules(body) }), ["--yes", "--no-open"]);
+    check(name, r.code === 0 && right(r.out), r.out);
   }),
   // The fix, pasted in, on the emulator itself: whoever is in the team can still change it, whoever changed it last.
   ...[
@@ -328,6 +345,22 @@ const jobs = [
       check(`${name}: the last editor, a teammate and another team, ${what}`, said.out.includes(`GOT ${want}`), said.out);
     }
   }),
+  async () => {
+    // What the app adds has all of these fields. Older records may not.
+    const gone = { notes: ["!resource.data.keys().hasAny(['pk'])", "pk=none"], files: ["!resource.data.keys().hasAny(['pk', 'code'])", "code=none,pk=none"], tasks: ["!resource.data.keys().hasAll(['pk', 'code'])", "pk=none"], cards: ["!resource.data.meta.keys().hasAny(['pk'])", "meta.pk=none"], lists: ["!('pk' in resource.data)", "pk=none"] };
+    const has = (more) => `allow create: if request.resource.data.owner == request.auth.uid && ${more};`;
+    const body = [
+      ...Object.entries(gone).map(([name, [test]]) => `match /${name}/{id} { allow get: if resource.data.owner == request.auth.uid || (request.auth != null && ${test});
+      ${has("request.resource.data.pk is string && request.resource.data.code is string && request.resource.data.meta.pk is string")} }`),
+      `match /safe/{id} { allow get: if (resource.data.keys().hasAny(['pk']) && resource.data.pk == request.auth.uid) || (!resource.data.keys().hasAny(['pk']) && resource.data.owner == request.auth.uid);
+      ${has("request.resource.data.pk == request.auth.uid")} }`,
+    ].join("\n    ");
+    const dir = project("missing", { "firestore.rules": rules(body) });
+    const r = await run(dir, ["--yes", "--no-open"]);
+    const lock = join(dir, "sentinly/sentinly.lock");
+    const open = existsSync(lock) ? JSON.parse(readFileSync(lock, "utf8")).entries.filter((e) => e.op === "get" && e.target === "other" && e.result === "allowed").map((e) => `${e.action} ${e.pass}`) : [];
+    check("records without a field a rule asks about are open, and only those", r.code === 0 && same(open.sort(), Object.entries(gone).map(([name, [, when]]) => `GET /${name}/{id} when:${when}`)), `${open.join("\n")}\n${r.out}`);
+  },
   async () => {
     // Sentinly can read these. Firebase can't: there's no such type.
     const dir = project("refused", { "firestore.rules": rules("match /a/{b} { allow read: if resource.data.x is strin; }") });

@@ -3,7 +3,8 @@
 // - the copy listens on Sentinly's port and on 127.0.0.1, whatever port and host it asks for;
 // - it can only connect to itself: other machines and other local services (a database, a
 //   payment node, a mail server) are refused, and each refusal is written down;
-// - it can't change files outside the copy and the temp folder, and the home folder is empty;
+// - it can't change files outside the copy and the temp folder, and the home folder is empty. Its
+//   packages are links to the real ones, so what goes through a link counts as where it leads;
 // - a SQLite file outside the copy opens as a new, empty one inside it. Drivers are native code,
 //   so they're checked where Node loads them (process.dlopen): there's no way past that, however
 //   a driver was imported. A database driver that can't be checked isn't loaded;
@@ -183,20 +184,32 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
   }, 1000).unref();
 
   // Where a path really leads, through links, even when the end of it doesn't exist yet.
-  const realOf = (p) => {
-    let at = path.resolve(p);
+  const realOf = (p, left = { links: 40 }) => {
+    let at = direct(p, left);
     const rest = [];
-    for (let links = 0; ; ) {
+    for (;;) {
       try { return path.join(realpathSync(at), ...rest); } catch {}
       let to;
       try { to = readlinkSync(at); } catch {}
-      if (to !== undefined && links++ < 40) { at = path.resolve(path.dirname(at), to); continue; }
+      if (to !== undefined && left.links-- > 0) { at = direct(path.isAbsolute(to) ? to : path.dirname(at) + path.sep + to, left); continue; }
       const up = path.dirname(at);
       if (up === at) return path.join(at, ...rest);
       rest.unshift(path.basename(at));
       at = up;
     }
   };
+  // A path without "..". The system goes through a link before it goes up, so link/../x is next to
+  // where the link leads. Windows takes the ".." out first.
+  const direct = (p, left) => {
+    if (PLATFORM === "win32" || !/(^|\/)\.\.(\/|$)/.test(p)) return path.resolve(p);
+    let at = path.isAbsolute(p) ? "/" : path.resolve(".");
+    for (const part of p.split("/")) at = part === ".." ? path.dirname(realOf(at, left)) : path.join(at, part);
+    return at;
+  };
+  // A path from a folder, as it's written: working it out is left to the two above.
+  const from = (folder, p) => (PLATFORM === "win32" || path.isAbsolute(p) ? path.resolve(folder, p) : folder + "/" + p);
+  // Node and some programs do take ".." out first, so it's both places then.
+  const places = (p) => [...new Set([p, path.resolve(p)])];
   const same = PLATFORM === "win32" ? (p) => p.toLowerCase() : (p) => p;
   const under = (p, dir) => same(p) === same(dir) || same(p).startsWith(same(dir.endsWith(path.sep) ? dir : dir + path.sep));
   const textOf = (p) => (isUint8Array(p) ? apply(decode, utf8, [p]) : p);
@@ -316,7 +329,12 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
     if (typeof text !== "string") return true; // Already open, or not a path: Node says so itself.
     // How Node writes a path out for Windows.
     if (PLATFORM === "win32") text = text.replace(/^\\\\\?\\(UNC\\)?/i, (_, unc) => (unc ? "\\\\" : ""));
-    const full = follow ? realOf(text) : path.join(realOf(path.dirname(path.resolve(text))), path.basename(path.resolve(text)));
+    return (/(^|[\\/])\.\.([\\/]|$)/.test(text) ? places(text) : [text]).every((at) => leadsIn(at, follow, trusted, whole));
+  };
+  const leadsIn = (text, follow, trusted, whole) => {
+    const at = direct(text, { links: 40 });
+    // With a slash at the end it's the folder a link leads to, not the link.
+    const full = follow || /(^|[\\/])\.{0,2}$/.test(text) ? realOf(at) : path.join(realOf(path.dirname(at)), path.basename(at));
     // "whole" is for what takes a folder with everything in it.
     if (under(full, notes) || same(full) === same(itself) || (whole && under(notes, full))) return false;
     if (under(full, root) || /^(\/dev\/|\\\\[.?]\\pipe\\)/i.test(full)) return true;
@@ -341,9 +359,65 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
     copyFile: [[1], true], cp: [[1], true], link: [[0, 1], true], mkdir: [[0], true], mkdtemp: [[0], false], mkdtempDisposable: [[0], false],
     lchmod: [[0], false], lchown: [[0], false], lutimes: [[0], false], rmdir: [[0], false], rm: [[0], false], unlink: [[0], false], rename: [[0, 1], false], symlink: [[1], false],
   };
+  // What something is, by what can be done with it. What Node says about a file is an object the app can change.
+  const isLink = (p) => { try { readlinkSync(p); return true; } catch { return false; } };
+  const namesIn = (p) => texts(readdirSync(p, { __proto__: null, encoding: "utf8", withFileTypes: false, recursive: false }));
+  const isFolder = (p) => { try { namesIn(p); return true; } catch { return false; } };
+  // A name that can't be written as text can't be looked up either.
+  const unnamed = (name) => name.includes("\ufffd");
   // Making a folder that's there, or removing what isn't, changes nothing.
-  const changesNothing = (name, p) => (name === "mkdir" ? Boolean(there(realOf(textOf(p)))?.isDirectory()) : /^(rm|rmSync|rmdir|unlink)$/.test(name) && !there(p));
+  const changesNothing = (name, p) => (name === "mkdir" ? isFolder(realOf(textOf(p))) : /^(rm|rmSync|rmdir|unlink)$/.test(name) && !there(p));
   const TAKES_ALL = /^(rename|rm|rmdir|unlink|cp)(Sync\w*)?$/;
+  // Copying goes into every folder both sides have, and through the links in there: a package is one.
+  // Says what it would write outside the copy, if anything.
+  const copiesOut = (src, dest, o, trusted = managed, seen = new Set()) => {
+    if (!there(src)) return undefined;
+    const link = isLink(src);
+    if (link && o.dereference) try { realpathSync(src); } catch { return undefined; }
+    const copiesLink = link && !o.dereference;
+    const folder = !copiesLink && isFolder(src);
+    const met = there(dest) !== undefined;
+    // A folder that's there stays as it is. What's in it may not.
+    const stays = met && (folder ? isFolder(dest) : o.force === false);
+    if (!stays && !mayChange(dest, !copiesLink, trusted)) return dest;
+    if (!folder || !stays || !o.recursive) return undefined;
+    const both = realOf(src) + "\0" + realOf(dest);
+    if (seen.has(both)) return undefined;
+    seen.add(both);
+    let names;
+    try { names = namesIn(src); } catch { return undefined; }
+    for (const name of names) {
+      const to = path.join(dest, name);
+      const out = unnamed(name) ? to : copiesOut(path.join(src, name), to, o, trusted, seen);
+      if (out !== undefined) return out;
+    }
+    return undefined;
+  };
+  const refusedCopy = (args) => {
+    const [src, dest] = args;
+    if (isUint8Array(src) || isUint8Array(dest)) return refusal("cp", dest);
+    if (typeof src !== "string" || typeof dest !== "string") return undefined;
+    // Read once, and that's what Node is given.
+    const o = args[2] !== null && typeof args[2] === "object" ? (args[2] = { ...args[2] }) : {};
+    const { filter } = o;
+    if (typeof filter !== "function") {
+      const out = copiesOut(src, dest, o);
+      return out === undefined ? undefined : refusal("cp", out);
+    }
+    // Only what the filter lets through is copied, and it's to be asked once about each.
+    const look = (a, b) => {
+      const out = copiesOut(a, b, { ...o, recursive: false });
+      if (out !== undefined) throw refusal("cp", out);
+      return true;
+    };
+    const answer = async (yes, a, b) => Boolean(await yes) && look(a, b);
+    o.filter = given((a, b) => {
+      const yes = apply(filter, o, [a, b]);
+      if (yes !== null && (typeof yes === "object" || typeof yes === "function") && typeof yes.then === "function") return answer(yes, a, b);
+      return Boolean(yes) && look(a, b);
+    });
+    return undefined;
+  };
   const refusedChange = (name, args) => {
     // Every path there is, not only the ones that change: Node may not read one twice.
     for (const i of name === "copyFile" || name === "cp" || name === "link" || name === "symlink" || name === "rename" ? [0, 1] : [0]) if (i < args.length) args[i] = asPath(args[i]);
@@ -354,7 +428,7 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
       if (changesNothing(name, args[i])) continue;
       return refusal(name, args[i]);
     }
-    return undefined;
+    return name === "cp" ? refusedCopy(args) : undefined;
   };
   for (const name of ["open", ...Object.keys(CHANGES)]) {
     const [callback, sync, promise] = [files[name], files[name + "Sync"], files.promises[name]];
@@ -380,7 +454,7 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
   }
 
   // SQLite files: only inside the copy. A driver may read a name as a path or as an address, so both have to be.
-  const readings = (file, from) => {
+  const readings = (file, folder) => {
     const out = [file];
     if (/^file:/i.test(file)) {
       const plain = file.slice(5).replace(/[?#].*$/, "").replace(/^\/\/(localhost)?(?=\/)/, "");
@@ -389,10 +463,10 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
       for (const p of [...out]) if (/^\/[A-Za-z]:/.test(p)) out.push(p.slice(1));
       out.shift();
     }
-    return out.map((p) => realOf(path.resolve(from || ".", p)));
+    return out.flatMap((p) => places(from(folder || ".", p))).map((p) => realOf(p));
   };
   const nameless = (file) => /^(file:)?(:memory:)?([?].*)?$/i.test(file);
-  const isOurs = (file, from) => nameless(file) || readings(file, from).every((p) => under(p, root));
+  const isOurs = (file, folder) => nameless(file) || readings(file, folder).every((p) => under(p, root));
   const inside = (file) => {
     file = isUint8Array(file) ? textOf(new Uint8Array(file)) : file !== null && typeof file === "object" && file.href ? String(file.href) : file;
     if (typeof file !== "string" || isOurs(file.trim())) return file;
@@ -594,6 +668,11 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
         const paths = /^(rename|link)$/.test(name) ? args.slice(0, 2) : /^(symlink|copyFile|cpSync\w+)$/.test(name) ? [args[1]] : [args[0]];
         const looks = /^open/.test(name) && typeof args[1] === "number" && !forWriting(args[1]);
         for (const p of looks ? [] : paths) if (!mayChange(p, !/^(rename|unlink|rmdir|rmSync|symlink|lchown|lutimes)$/.test(name), managed, TAKES_ALL.test(name)) && !changesNothing(name, p)) throw refusal(name, p);
+        // It goes into the folders both sides have, and through the links in there. Its options come one by one.
+        if (name === "cpSyncCopyDir") {
+          const out = typeof args[0] === "string" && typeof args[1] === "string" ? copiesOut(args[0], args[1], { recursive: true, force: args[2] !== false, dereference: args[3] === true }) : args[1];
+          if (out !== undefined) throw refusal("cp", out);
+        }
         return apply(was, b, args);
       });
     }
@@ -865,7 +944,7 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
         // The file that says where the program goes. One that can't be read yet could say anything.
         for (const f of folders || ["."]) {
           let output;
-          try { output = JSON.parse(readFile(path.resolve(f, value.text))).output; } catch { return whole; }
+          try { output = JSON.parse(readFile(from(f, value.text))).output; } catch { return whole; }
           if (typeof output === "string" && leads({ text: output, known: true }, folders, true) !== "in") return whole + " (" + output + ")";
         }
       }
@@ -874,7 +953,7 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
         const file = name === "--experimental-default-config-file" ? "node.config.json" : value ? value.text : "";
         for (const f of folders || ["."]) {
           let text = "";
-          try { text = readFile(path.resolve(f, file)); } catch {}
+          try { text = readFile(from(f, file)); } catch {}
           if (/^env/.test(name.slice(2)) ? /^\s*(export\s+)?(NODE_V8_COVERAGE|NODE_REDIRECT_WARNINGS|NODE_COMPILE_CACHE)\s*=/m.test(text) : [...text.matchAll(/"([\w-]+)"\s*:/g)].some((m) => WRITES.test("--" + m[1]) || m[1] === "expose-internals" || (WRITES_HERE.test("--" + m[1]) && !here()))) return whole;
         }
       }
@@ -883,7 +962,7 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
       if (!(makes || WRITES.test(name)) || !value) continue;
       if (/^(stdout|stderr)$/.test(value.text)) continue;
       // A name goes in the folder given beside it.
-      const beside = /-(filename|name)$/.test(name) && into && into.known ? (folders || ["."]).map((f) => path.resolve(f, into.text)) : folders;
+      const beside = /-(filename|name)$/.test(name) && into && into.known ? (folders || ["."]).map((f) => from(f, into.text)) : folders;
       if (leads(value, folders, true) !== "in" || leads(value, beside, true) !== "in") return whole;
       if (/-dir(ectory)?$/.test(name)) into = value;
     }
@@ -900,7 +979,7 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
   const withGuard = (value, cwd) => { const rest = cleanOptions(value, cwd); return option + (rest ? " " + rest : ""); };
   const cleanEnv = (env, cwd) => {
     for (const name of Object.keys(env)) {
-      if (!WRITES_SETTING.test(name) || !env[name] || mayChange(path.resolve(asPath(cwd || "."), String(env[name])), true)) continue;
+      if (!WRITES_SETTING.test(name) || !env[name] || mayChange(from(path.resolve(asPath(cwd || ".")), String(env[name])), true)) continue;
       note("blocked", name + "=" + env[name]);
       delete env[name];
     }
@@ -932,32 +1011,109 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
   const FILES = /^(mkdir|md|cp|copy|xcopy|mv|move|ren|rename|rm|del|erase|rmdir|rd|unlink|touch|ln|mklink|tee|truncate|chmod)$/i;
   const SHELLS = /^(sh|bash|zsh|dash|ksh|cmd|powershell|pwsh)$/i;
 
+  // What a wildcard stands for right now, and maybe a little more than that. Undefined when it's too much to say.
+  const matches = (folder, pattern) => {
+    let at = [folder];
+    const inside = (dir, names, left) => {
+      for (const name of namesIn(dir)) {
+        if (left.n-- <= 0) return;
+        const at = dir + "/" + name;
+        names.push(at);
+        if (!isLink(at) && isFolder(at)) inside(at, names, left);
+      }
+    };
+    for (const part of pattern.split(WINDOWS ? /[\\/]+/ : /\/+/)) {
+      const wild = /[*?[]/.test(part);
+      // Up to the first [, whose end isn't looked for.
+      const re = wild && new RegExp("^" + part.replace(/\[[\s\S]*$/, "*").replace(/[\\^$.|+(){}\]]/g, "\\$&").replace(/\*+/g, "[\\s\\S]*").replace(/\?/g, "[\\s\\S]") + "$", WINDOWS ? "i" : "");
+      const left = { n: 5000 };
+      const next = [];
+      for (const dir of at) {
+        if (!wild) { next.push(dir + "/" + part); continue; }
+        try {
+          if (part === "**") { next.push(dir); inside(dir, next, left); }
+          else for (const name of namesIn(dir)) if (re.test(name)) next.push(dir + "/" + name);
+        } catch {}
+      }
+      if (left.n <= 0 || next.length > 5000 || next.some(unnamed)) return undefined;
+      at = next;
+    }
+    return at.filter((p) => there(p));
+  };
+
+  // A word with a wildcard: the folder it starts from, and the rest.
+  const split = (w) => {
+    const dir = w.text.slice(0, w.glob).replace(/[^\\/]*$/, "");
+    return [dir || ".", w.text.slice(dir.length)];
+  };
+
   // Where a word of a command leads: "in" the copy (or the temp folder), "out" of it, or "unsure".
   // The folders are all the ones the shell may be in by then, or undefined when that can't be told.
   const leads = (w, folders, follow, whole = false) => {
     if (/^(\/dev\/(null|zero|stdin|stdout|stderr|tty|fd\/\d+)|nul|con)$/i.test(w.text) || w.text === "") return "in";
     if (/^\/dev\//.test(w.text)) return "out";
-    if (!w.known) return "unsure";
-    let text = w.text;
-    if (w.glob !== undefined) {
-      if (/[\\/]/.test(text.slice(w.glob))) return "unsure";
-      text = text.slice(0, w.glob).replace(/[^\\/]*$/, "") || ".";
+    if (!w.known) {
+      // {a,b} stands for each of them.
+      const some = /^[^{}]*\{[^{}]*\}/.test(w.text) && !/[$\x60~]/.test(w.text) && (/^([^{}]*)\{([^{}]*,[^{}]*)\}([\s\S]*)$/.exec(w.text) || undefined);
+      for (const one of some ? some[2].split(",") : []) {
+        const text = some[1] + one + some[3];
+        const glob = text.search(/[*?[]/);
+        if (leads({ ...w, text, known: !text.includes("{"), glob: glob === -1 ? undefined : glob }, folders, follow, whole) === "out") return "out";
+      }
+      return "unsure";
+    }
+    const [text, pattern] = w.glob === undefined ? [w.text] : split(w);
+    if (!folders && !path.isAbsolute(text)) return "unsure";
+    const all = folders || ["."];
+    if (pattern !== undefined) {
+      const names = all.map((f) => matches(from(f, text), pattern));
+      if (names.some((list) => list && list.some((p) => !mayChange(p, follow, false, whole)))) return "out";
+      if (/[\\/]/.test(pattern) || names.includes(undefined)) return "unsure";
       follow = true;
     }
-    if (!folders && !path.isAbsolute(text)) return "unsure";
     // Once a link that leads out was moved, a name that isn't there yet may be it, or be inside it.
-    if ((follow || /[\\/]/.test(text)) && sets.links && (folders || ["."]).some((f) => !there(path.resolve(f, text)))) return "out";
-    return (folders || ["."]).every((f) => mayChange(path.resolve(f, text), follow || /[\\/]$/.test(text), false, whole)) ? "in" : "out";
+    if ((follow || /[\\/]/.test(text)) && sets.links && all.some((f) => !there(from(f, text)))) return "out";
+    return all.every((f) => mayChange(from(f, text), follow, false, whole)) ? "in" : "out";
   };
 
   // Whether it's a link that leads out of the copy, or a folder with one in it.
   const holdsLink = (at, left = { n: 5000 }) => {
-    let stat;
-    try { stat = lstatSync(at); } catch { return false; }
-    if (stat.isSymbolicLink()) return !mayChange(at, true, false);
-    if (!stat.isDirectory()) return false;
+    if (!there(at)) return false;
+    if (isLink(at)) return !mayChange(at, true, false);
+    let names;
+    // What can't be listed is a file, when it can be read. A folder that can't be may have anything in it.
+    try { names = namesIn(at); } catch { try { closeSync(openSync(at, constants.O_RDONLY | (constants.O_NONBLOCK || 0))); return false; } catch { return true; } }
     if ((left.n -= 1) < 0) return true;
-    try { return readdirSync(at, { withFileTypes: true }).some((e) => (e.isDirectory() || e.isSymbolicLink()) && holdsLink(path.join(at, e.name), left)); } catch { return true; }
+    return names.some((name) => unnamed(name) || holdsLink(path.join(at, name), left));
+  };
+  // cp writes to what's in the folder it copies to, and through the links in there.
+  const copiesTo = (name, to, given, folders, recursive) => {
+    if (!to.known || to.glob !== undefined || !folders) return;
+    const o = { recursive, dereference: true };
+    const sources = (w, f) => (!w.known ? [] : w.glob === undefined ? [from(f, w.text)] : matches(from(f, split(w)[0]), split(w)[1]) || []);
+    for (const f of folders) {
+      const dest = from(f, to.text);
+      for (const w of given) {
+        if (w === to) continue;
+        // Not known, or made by the same line: then it may be any of the links in there that it writes to.
+        // One that's in another folder the shell may be in is meant from there.
+        if (!folders.some((other) => sources(w, other).some((src) => there(src)))) {
+          let names = [];
+          try { names = namesIn(dest); } catch {}
+          if (w.known && names.some((n) => !mayChange(path.join(dest, n), true, false))) throw refuse(to.text);
+          if (recursive && holdsLink(dest)) unwatched(name);
+        }
+        for (const src of sources(w, f)) {
+          const named = path.join(dest, path.basename(path.resolve(src)));
+          if (!there(src) && there(named) && !mayChange(named, true, false)) throw refuse(named);
+          try { realpathSync(src); } catch { continue; }
+          const folder = isFolder(src);
+          // As src/. and on a Mac src/ do, what's in a folder may go straight into the other one.
+          const out = copiesOut(src, named, o, false) ?? (folder ? copiesOut(src, dest, o, false) : undefined);
+          if (out !== undefined) throw refuse(out);
+        }
+      }
+    }
   };
   const checkFiles = (name, rest, folders, windows) => {
     const given = [];
@@ -984,20 +1140,22 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
     const whole = stays || /^(cp|copy|xcopy)$/i.test(name);
     const found = (all ? given : given.slice(-1)).flatMap((w) => [[w, leads(w, folders, !stays, whole)], ...(w === last && /^(mv|move)$/i.test(name) ? [[w, leads(w, folders, true)]] : [])]);
     // What a new link leads to is read from the folder the link is in, not from the one the shell is in.
+    const into = rest.flatMap((w, i) => (/^(-\w*t|--target-directory)$/.test(rest[i - 1]?.text || "") ? [w] : /^(-\w*?t|--target-directory=)[^=]/.test(w.text) ? [{ ...w, text: w.text.replace(/^(-\w*?t|--target-directory=)/, "") }] : []))[0];
     if (/^(ln|mklink)$/i.test(name) || links) {
-      const into = rest.flatMap((w, i) => (/^(-\w*t|--target-directory)$/.test(rest[i - 1]?.text || "") ? [w] : /^(-\w*?t|--target-directory=)[^=]/.test(w.text) ? [{ ...w, text: w.text.replace(/^(-\w*?t|--target-directory=)/, "") }] : []))[0];
       const made = /^mklink$/i.test(name) ? given[0] : into || last;
-      const from = folders && made && made.known && made.glob === undefined ? folders.flatMap((f) => [path.resolve(f, made.text), path.dirname(path.resolve(f, made.text))]) : undefined;
-      for (const w of given) if (w !== made && w.text !== made?.text && !path.isAbsolute(w.text)) found.push([w, leads(w, from, true)]);
+      const near = folders && made && made.known && made.glob === undefined ? folders.flatMap((f) => [path.resolve(f, made.text), path.dirname(path.resolve(f, made.text))]) : undefined;
+      for (const w of given) if (w !== made && w.text !== made?.text && !path.isAbsolute(w.text)) found.push([w, leads(w, near, true)]);
     }
+    if (/^chmod$/i.test(name) && folders && rest.some((w) => /^-(?!-)\w*L/.test(w.text)) && given.some((w) => folders.some((f) => holdsLink(from(f, w.text))))) throw refuse(last.text);
     const out = found.find(([, where]) => where === "out");
     if (out) throw refuse(out[0].text);
+    if (/^(cp|copy|xcopy)$/i.test(name) && given.length) copiesTo(name, into || last, given, folders, /^xcopy$/i.test(name) || rest.some((w) => /^(-(?!-)\w*[aRr]|--(ar|rec))/.test(w.text)));
     if (found.some(([, where]) => where === "unsure")) unwatched(name);
     // Moved or copied, a link that leads out gets a name nobody can look up before the line runs.
     if (keepsLinks || /^(mv|move)$/i.test(name)) for (const w of given) {
       // With a wildcard, the folder it looks in.
       const at = w.glob === undefined ? w.text : w.text.slice(0, w.glob).replace(/[^\\/]*$/, "");
-      if (w.known && folders && folders.some((f) => holdsLink(path.resolve(f, at)))) sets.links = true;
+      if (w.known && folders && folders.some((f) => holdsLink(from(f, at)))) sets.links = true;
     }
   };
 
@@ -1079,14 +1237,15 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
 
   // A line that sets HOME decides where a plain cd goes, and one that sets CDPATH where cd name does.
   // Once either is set, by any command and for any shell the line starts, that can't be told.
-  let sets = { HOME: false, CDPATH: false, links: false };
+  let sets = { HOME: false, CDPATH: false, links: false, physical: false };
   const notice = (text) => {
     for (const name of ["HOME", "CDPATH"]) if (new RegExp("(^|[^\\w$" + "{])" + name + "(?!\\w)|\\{" + name + ":?=").test(text)) sets[name] = true;
   };
   const checkShell = (text, env, folders, windows) => {
     if (RUNTIME.test(text) || SKIPS.test(text)) stop(text.slice(0, 120));
     if (!windows) notice(text);
-    const vars = windows ? Object.fromEntries(Object.entries(env).map(([k, v]) => [k.toUpperCase(), v])) : env;
+    // The shell sets PWD itself, to the folder it's in.
+    const vars = windows ? Object.fromEntries(Object.entries(env).map(([k, v]) => [k.toUpperCase(), v])) : { ...env, OLDPWD: undefined, PWD: folders && folders.length === 1 && !/cd|pushd|popd/.test(text) ? folders[0] : undefined };
     const outer = [];
     for (const { words, writes, scope } of readShell(text, vars, windows)) {
       if (scope === "in") outer.push(folders);
@@ -1130,6 +1289,7 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
       const line = words.map((w) => w.text).join(" ");
       if (SKIPS.test(line)) stop(line.slice(0, 120));
       if (!windows) notice(line);
+      if (/^set\s(.*\s)?(-\w*P|-o\s+physical)/.test(line)) sets.physical = true;
       // What it sets can't be told when the name can't: it could be the setting that loads this guard.
       const names = /^printf$/i.test(nameOf(words[0].text)) ? words.slice(1).filter((w, i, all) => i > 0 && all[i - 1].text === "-v") : words.slice(1);
       const end = names.findIndex((w) => w.text === "--" && /^set$/i.test(words[0].text));
@@ -1164,7 +1324,8 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
       const place = to && to.text;
       if (!windows && (to ? (sets.CDPATH || env.CDPATH) && !path.isAbsolute(place) && !/^\.\.?(\/|$)/.test(place) : sets.HOME)) return undefined;
       // It may fail, or not be reached, so the folder it was in still counts.
-      const after = [...new Set([...folders, ...folders.map((f) => (to ? path.resolve(f, to.text) : windows ? f : env.HOME))])];
+      const physical = sets.physical || rest.some((w) => /^-\w*P/.test(w.text));
+      const after = [...new Set([...folders, ...folders.flatMap((f) => (to ? [path.resolve(f, to.text), ...(physical ? [realOf(from(f, to.text))] : [])] : windows ? [f] : [env.HOME]))])];
       return after.length > 64 ? undefined : after;
     }
     if (/^(eval|trap)$/i.test(name)) {
@@ -1178,7 +1339,7 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
       return undefined;
     }
     // A file of the app's own with the name of a well-known program isn't that program.
-    const own = /[\\/]/.test(first.text) && (!folders || folders.some((f) => under(realOf(path.resolve(f, first.text)), root)));
+    const own = /[\\/]/.test(first.text) && (!folders || folders.some((f) => under(realOf(from(f, first.text)), root)));
     // Node takes these from its settings too, wherever the shell has gone by then.
     if (!(LOOKS.test(name) || FILES.test(name)) || own) {
       const setting = Object.keys(env).find((k) => (WINDOWS ? k.toUpperCase() : k) === "NODE_OPTIONS");
@@ -1195,10 +1356,12 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
   };
 
   const checkProgram = (file, args, env, cwd) => {
-    sets = { HOME: false, CDPATH: false, links: false };
+    sets = { HOME: false, CDPATH: false, links: false, physical: false };
     const name = nameOf(String(file));
     const list = (args || []).map(String);
-    const from = path.resolve(asPath(cwd || "."));
+    const folder = path.resolve(asPath(cwd || "."));
+    // A shell may take the folder it's started in by either name.
+    const starts = [...new Set([folder, ...places(asPath(cwd || ".")).map((p) => realOf(p))])];
     if (/^query-engine/i.test(name)) stop("Prisma's separate query engine");
     else if (/^(schema|migration)-engine/i.test(name)) {
       const value = (flag) => { const i = list.findIndex((a) => flag.test(a)); return i === -1 ? undefined : list[i + 1]; };
@@ -1206,11 +1369,11 @@ const GUARD = String.raw`(function (app, require, module, __filename) {
       if (given !== undefined) {
         let url = given;
         if (/^\s*\{/.test(given)) url = JSON.parse(given).url;
-        if (url !== undefined) checkPrismaUrl(url, from);
+        if (url !== undefined) checkPrismaUrl(url, folder);
       }
       const schemas = value(/^(-d|--datamodels?)$/);
-      for (const f of schemas ? schemas.split(",") : []) if (path.isAbsolute(f) && there(f)?.isFile()) checkPrisma(readFile(f), undefined, env, path.dirname(f));
-    } else checkCommand([String(file), ...list].map((text) => ({ text, known: true })), env, [from], WINDOWS);
+      for (const f of schemas ? schemas.split(",") : []) if (path.isAbsolute(f) && there(f) && !isFolder(f)) checkPrisma(readFile(f), undefined, env, path.dirname(f));
+    } else checkCommand([String(file), ...list].map((text) => ({ text, known: true })), env, starts, WINDOWS);
   };
   const checkLine = (text, shell, env, cwd) => {
     const file = typeof shell === "string" ? shell : WINDOWS ? "cmd" : "sh";
