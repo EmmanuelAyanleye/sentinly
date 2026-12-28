@@ -117,6 +117,18 @@ const COPIES: Record<string, string> = {
   "promises.cp, over a command": `await fs.promises.cp("bins", "node_modules/.bin", { recursive: true });`,
   "cpSync, to above a package": `fs.cpSync("patches", "node_modules/left/..", { recursive: true });`,
 };
+/** Node's own parts underneath fs, by hand. Not every Node has all of these. */
+const parts = (process as unknown as { binding: (name: string) => Record<string, unknown> }).binding("fs");
+const BENEATH: Record<string, string> = Object.fromEntries(
+  Object.entries({
+    cpSyncCopyDir: `process.binding("fs").cpSyncCopyDir("patches", "node_modules", true, false, false, false, false);`,
+    cpSyncOverrideFile: `process.binding("fs").cpSyncOverrideFile("bins/tool", "node_modules/.bin/tool", 0, false);`,
+    rmSync: `process.binding("fs").rmSync("node_modules/left/", 0, true, 0);`,
+    rmdir: `process.binding("fs").rmdir("node_modules/left/../right/sub");`,
+    copyFile: `process.binding("fs").copyFile("bins/tool", "node_modules/.bin/tool", 0);`,
+    writeFileUtf8: `process.binding("fs").writeFileUtf8("node_modules/left/index.js", "gone", 577, 438);`,
+  }).filter(([name]) => typeof parts[name] === "function"),
+);
 const LINES: Record<string, string> = {
   "rm, with a slash at the end": `sh("rm -rf node_modules/left/");`,
   "rm, the one next to it": `sh("rm -rf node_modules/left/../right");`,
@@ -147,7 +159,7 @@ const LINES: Record<string, string> = {
 };
 
 describe.skipIf(process.platform === "win32")("the real packages, behind the copy's links", () => {
-  for (const [group, cases] of Object.entries({ "by a path": PATHS, "by copying": COPIES, "by a shell": LINES })) {
+  for (const [group, cases] of Object.entries({ "by a path": PATHS, "by copying": COPIES, "by a shell": LINES, "by what is underneath fs": BENEATH })) {
     describe(group, () => {
       it.each(Object.entries(cases))("%s is refused", (_name, code) => {
         inCopy(code, (t) => {
@@ -179,6 +191,7 @@ const FINE: Record<string, [string, (t: Tried) => void]> = {
   "copying what isn't in a package yet, next to them": [`fs.cpSync("bins", "node_modules", { recursive: true });`, (t) => expect(t.read("node_modules/tool")).toBe("patched")],
   "copying with a filter that leaves the package out": [`let asked = 0; fs.cpSync("patches", "node_modules", { recursive: true, filter: (from) => (asked++, !/right/.test(from)) }); if (asked !== 3) throw new Error("asked " + asked);`, (t) => expect(t.read("node_modules/fresh.js")).toBe("fresh")],
   "copying a package out": [`fs.cpSync("node_modules/left/", "vendored", { recursive: true }); fs.writeFileSync("vendored/index.js", "own");`, (t) => expect(t.read("vendored/index.js")).toBe("own")],
+  ...(typeof parts.cpSyncCopyDir === "function" ? { "copying its own folder with what's underneath fs": [`process.binding("fs").cpSyncCopyDir("patches", "out", true, false, false, false, false);`, (t: Tried) => expect(t.read("out/right/index.js")).toBe("patched")] as [string, (t: Tried) => void] } : {}),
   "a shell that cleans up its own": [`sh("rm -rf packages/*/dist out/ && mkdir -p out && cp -R patches/. out && cp patches/* out 2>/dev/null || true");`, (t) => expect([t.has("packages/one/dist"), t.read("out/right/index.js")]).toEqual([false, "patched"])],
   "a shell that copies what it can't name yet to its own folder": [`sh('F=$(echo bins/tool); cp "$F" . && cp "$F" out');`, (t) => expect([t.read("tool"), t.read("out/tool"), t.unwatched]).toEqual(["patched", "patched", ""])],
   "a shell that removes every link": [`sh("rm -rf node_modules/*");`, (t) => expect(t.has("node_modules/left")).toBe(false)],
