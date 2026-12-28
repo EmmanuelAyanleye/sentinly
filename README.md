@@ -54,7 +54,7 @@ It needs two free programs, and says how to install whichever is missing: Java 2
 
 1. It starts Firebase's own Firestore emulator on your computer, with a copy of your rules and an empty database.
 2. It works out your collections, whose each record is, and the kinds of user, from your rules and your code. It asks only about what it isn't sure of.
-3. It reads, lists, creates, updates and deletes as each kind of user and signed out, on their own records and on others'. It also tries to give a record away, take one over, and make itself an admin.
+3. It reads, lists, creates, updates and deletes as each kind of user and signed out, on their own records and on others'. It also tries to give a record away, take one over, make itself an admin, delete fields your rules protect, add ones they don't name, and leave out ones your app always sends.
 4. The report names the rule that let each finding through, with its line, and what to write instead.
 
 **Your real Firebase project isn't used.** The emulator runs under a made-up project name, without your sign-in or keys, so it can't reach your data.
@@ -157,7 +157,7 @@ npm ci && npm test && npm run build
 npm run build:binary      # bin/sentinly-<os>-<arch>, one file with Node inside
 ```
 
-The demo apps in [`demos/`](demos) have planted holes, and [`e2e/demo-checks.mjs`](e2e/demo-checks.mjs) checks Sentinly finds each one. [`e2e/firebase-checks.mjs`](e2e/firebase-checks.mjs) does the same for the two Firebase demos, on Firebase's real emulator. [`e2e/realapp`](e2e/realapp) maps a real open-source app it wasn't built for. [`e2e/acceptance.mjs`](e2e/acceptance.mjs) runs both and goes through version 1's acceptance list item by item. CI runs it on every pull request.
+The demo apps in [`demos/`](demos) have planted holes, and [`e2e/demo-checks.mjs`](e2e/demo-checks.mjs) checks Sentinly finds each one. [`e2e/firebase-checks.mjs`](e2e/firebase-checks.mjs) does the same for the four Firebase demos, on Firebase's real emulator. [`e2e/realapp`](e2e/realapp) maps a real open-source app it wasn't built for. [`e2e/acceptance.mjs`](e2e/acceptance.mjs) runs both and goes through version 1's acceptance list item by item. CI runs it on every pull request.
 
 Want to help? Read [CONTRIBUTING.md](CONTRIBUTING.md). To report a security problem, follow [SECURITY.md](SECURITY.md) and don't open a public issue.
 
