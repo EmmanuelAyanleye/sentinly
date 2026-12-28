@@ -97,7 +97,7 @@ if (groups.includes("apps")) {
   check("--json has the same three, and says nothing else", json.code === 1 && parsed.holes.length === 3 && parsed.docker === true && json.err === "", json.all);
   check("the results are in ~/.sentinly, and the clone is as it was", readdirSync(join(home, ".sentinly", "contribute")).length === 5 && git(join(work, "holes"), "status", "--porcelain") === "", readdirSync(join(home, ".sentinly", "contribute")).join());
 
-  const stopped = await run(clone("contribute/safe", {}, "stopped"), ["--yes"], { stopAt: /Found your API|Found its API/ });
+  const stopped = await run(clone("contribute/safe", {}, "stopped"), ["--yes"], { stopAt: /Found the API/ });
   check("Ctrl+C in the middle stops it", stopped.code === 130, stopped.all);
   // A PATH with Node and Git, and no Docker.
   if (process.platform !== "win32") {
