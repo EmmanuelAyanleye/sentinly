@@ -1,7 +1,7 @@
 // Routes whose work is done in other files: controllers, and express-validator's rules.
 import { describe, expect, it } from "vitest";
 import { followed, validatorSchema } from "../src/copy/follow.js";
-import { fieldsFromHandler } from "../src/copy/bodies.js";
+import { fieldsFromHandler, valuesInCode } from "../src/copy/bodies.js";
 
 const files = (o: Record<string, string>) => new Map(Object.entries(o));
 const fields = (route: string, sources: Map<string, string>, file = "routes/auth.js") => followed(route, file, sources).flatMap((t) => fieldsFromHandler(t));
@@ -52,5 +52,12 @@ describe("express-validator's rules", () => {
     });
     const route = 'router.post("/signup", valid, auth.signup);';
     expect(followed(route, "routes/auth.js", files({ "routes/auth.js": `const { valid } = require("../rules");\n${route}`, "rules/index.js": rules }))[0]).toContain("body('plan')");
+  });
+});
+
+describe("the values a field is compared with", () => {
+  it("are listed once each", () => {
+    expect(valuesInCode("role", 'if (role === "admin") a(); else if (role === "admin") b();', "")).toEqual(["admin"]);
+    expect(valuesInCode("role", "", "")).toEqual([]);
   });
 });

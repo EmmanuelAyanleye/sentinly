@@ -77,7 +77,7 @@ export function valuesInCode(field: string, handler: string, code: string): stri
     // Not typeof hours !== "number": that's its type (see typeInCode).
     [...handler.matchAll(new RegExp(String.raw`(?<!typeof\s+(?:[\w$]+\s*\??\.\s*)*)\b${f}\s*[!=]==?\s*["']([^"']{1,40})["']`, "g"))].map((m) => m[1]!),
   ];
-  return lists.find((l) => l.length) ?? [];
+  return [...new Set(lists.find((l) => l.length))];
 }
 
 /** The type the code checks a field for: typeof hours !== "number", Number.isInteger(body.seats), Array.isArray(tags). */
