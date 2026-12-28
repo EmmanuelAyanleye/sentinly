@@ -817,8 +817,8 @@ export class RulesRun {
   }
 
   /**
-   * What somebody may do to the fields of a record of their own: take out one the rules hold on to, or put
-   * in one nobody named. Only the first is a hole by itself.
+   * What somebody may do to the fields of a record of their own: take out one the rules hold on to, put in one
+   * nobody named, or leave out what the app always sends. Only the first is a hole by itself.
    */
   private async tryFields(c: Collection, caller: Person): Promise<void> {
     // The other account of their kind would only show the same again.
@@ -923,6 +923,14 @@ export class RulesRun {
         const all = await this.sends("create", c, caller, paths.create, null, fresh, (s) => sets.every((k) => s.fresh?.[k] !== undefined));
         if (all) await tell("create", "sets", all, null, sets.sort(), { op: "create", set: sets });
       }
+
+      // With only what the rule asks for. What it won't do without stays in.
+      let least = copyData(first.state.fresh!);
+      for (const k of Object.keys(least)) if (await passes("create", without(least, [k]), null)) least = without(least, [k]);
+      const lacks = added.filter((k) => least[k] === undefined).sort();
+      if (!lacks.length) return;
+      const answer = await send("create", least, null)();
+      if (answer.status === 200) await tell("create", "half", { state: { ...first.state, fresh: least }, answer }, null, lacks, { op: "create", need: [...added].sort() });
     } finally {
       await this.restore([...new Set(Object.values(paths))]);
     }

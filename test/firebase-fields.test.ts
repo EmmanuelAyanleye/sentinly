@@ -156,6 +156,29 @@ describe("what's suggested for a record a team shares", () => {
   });
 });
 
+describe("a record with only what the rule asks for", () => {
+  const loose = `allow create: if ${NEW}.owner == request.auth.uid && ${NEW}.keys().hasOnly(['title', 'owner', 'text']);`;
+
+  it("is unsure, says what's missing and that code reading it may fail, and what's suggested stops it", async () => {
+    const { red, yellow, entries } = await run(posts("", loose), "title, text, owner: user.uid");
+    expect([red.said, yellow.said]).toEqual([[], ["A user can add a post without text and title. Backend code that reads it may fail."]]);
+    expect(entries.find((e) => e.pass === "half")!.why).toMatch(/^unsure: .*backend code that reads it may fail$/);
+    const after = await run(posts("", line(yellow.fixes[0]!)!), "title, text, owner: user.uid");
+    expect([...after.red.said, ...after.yellow.said]).toEqual([]);
+  });
+
+  it("goes by what the app sends when it adds one, not by what it changes later", () => {
+    const [c] = readCode(new Map([["a.js", `import "firebase/firestore"; addDoc(collection(db, "posts"), { title }); updateDoc(doc(db, "posts", id), { likes: 1 }); setDoc(doc(db, "posts", id), { seen: true }, { merge: true });`]]));
+    expect(c!.added).toEqual(["title"]);
+    expect(Object.keys(c!.fields).sort()).toEqual(["likes", "seen", "title"]);
+  });
+
+  it("says nothing when there's no code to go by", async () => {
+    const { yellow } = await look(tempDir({ "firestore.rules": inRules(posts("", loose)) }));
+    expect(yellow.said).toEqual([]);
+  });
+});
+
 describe("a list of people in somebody's record", () => {
   const FIELDS = "title, owner: user.uid, followers: []";
   const ONLY_ME = `${only("'followers'")} && ${NEW}.followers.toSet().difference(${OLD}.followers.toSet()).hasOnly([request.auth.uid]) && ${OLD}.followers.toSet().difference(${NEW}.followers.toSet()).hasOnly([request.auth.uid])`;
