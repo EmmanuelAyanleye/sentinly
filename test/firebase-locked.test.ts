@@ -682,7 +682,7 @@ describe("a closed document beside a looser rule that asks for something", () =>
   });
   it("blames no rule for making a document that isn't closed", async () => {
     const { entries } = await run("match /doors/x { allow create: if request.auth != null; }");
-    expect(entries.filter((e) => e.result === "allowed").map((e) => [e.target, e.rule])).toEqual([["own", undefined]]);
+    expect(entries.filter((e) => e.result === "allowed" && e.pass === "main").map((e) => [e.target, e.rule])).toEqual([["own", undefined]]);
   });
   it("leaves one that isn't closed alone, and one only staff may make", async () => {
     expect((await run("match /doors/x { allow create: if request.auth != null; }")).found).toEqual([]);

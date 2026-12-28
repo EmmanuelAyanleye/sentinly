@@ -1,0 +1,30 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Jobs are on the front page, for everyone.
+    match /jobs/{jobId} {
+      allow read: if true;
+      allow create: if request.resource.data.ownerId == request.auth.uid
+        && request.resource.data.keys().hasAll(['ownerId', 'title', 'pay'])
+        && request.resource.data.keys().hasOnly(['ownerId', 'title', 'pay']);
+      // Staff set suspended when a job breaks the rules, so its owner can't change it.
+      allow update: if resource.data.ownerId == request.auth.uid
+        && request.resource.data.ownerId == resource.data.ownerId
+        && request.resource.data.title is string
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['title', 'pay', 'suspended'])
+        && (!('suspended' in request.resource.data) || request.resource.data.suspended == resource.data.suspended);
+      allow delete: if resource.data.ownerId == request.auth.uid;
+
+      // FAQs are on the job's page, for everyone.
+      match /faqs/{faqId} {
+        allow read: if true;
+      }
+    }
+
+    // Questions waiting for the server to publish them.
+    match /questions/{questionId} {
+      allow read, delete: if resource.data.askerId == request.auth.uid;
+      allow create: if request.resource.data.askerId == request.auth.uid;
+    }
+  }
+}

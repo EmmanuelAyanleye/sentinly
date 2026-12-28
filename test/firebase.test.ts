@@ -34,6 +34,8 @@ const demo = (name: string) => {
 };
 const auto = (dir: string) => runAuto({ cwd: dir, env: {}, yes: true });
 const risky = (entries: LockEntry[]) => groupFindings(entries.filter((e) => e.colour === "red")).map((l) => ruleSentence(l));
+/** What's worth a look, but for what these short rules don't say about the fields: test/firebase-fields.test.ts is about those. */
+const looks = (entries: LockEntry[]) => entries.filter((e) => e.colour === "yellow" && !e.why.startsWith("unsure: "));
 /** The findings of one set of rules, in the report's words. */
 const found = async (body: string, code: Record<string, string> = {}) => risky((await auto(project(inRules(body), code))).map!.written.lock.entries);
 
@@ -85,8 +87,8 @@ describe("the demo shop", () => {
     ["role can be changed", " && unchanged('role')", "", "A customer can make themselves an admin: they may write role in their own user record."],
     ["role can be picked when signing up", " && request.resource.data.role == 'customer'", "", "A customer can make themselves an admin"],
     ["orders are for everyone signed in", "allow read, delete: if signedIn() && (resource.data.userId == request.auth.uid || isAdmin());", "allow read, delete: if signedIn();", "A customer can read and delete other people's orders."],
-    ["orders can be made for others", "allow create: if signedIn() && request.resource.data.userId == request.auth.uid;\n      allow update: if signedIn() && (", "allow create: if signedIn();\n      allow update: if signedIn() && (", "A customer can add orders in other people's names."],
-    ["orders can be given away", " && unchanged('userId');\n    }\n\n    match /addresses", ";\n    }\n\n    match /addresses", "A customer can give their own order to somebody else, by changing userId."],
+    ["orders can be made for others", "request.resource.data.userId == request.auth.uid && hasJust(['userId', 'items'", "hasJust(['userId', 'items'", "A customer can add orders in other people's names."],
+    ["orders can be given away", " && unchanged('userId') && changesOnly(['userId', 'address'", " && changesOnly(['userId', 'address'", "A customer can give their own order to somebody else, by changing userId."],
     ["reviews can be changed by anyone", "resource.data.authorId == request.auth.uid && unchanged('authorId')", "unchanged('authorId')", "A customer can change other people's reviews."],
     ["messages are open", "allow read, delete: if isAdmin();", "allow read, delete: if signedIn();", "A customer can read and delete any message."],
     ["products can be written by anyone", "allow write: if isAdmin();", "allow write: if signedIn();", "A customer can change and delete any product."],
@@ -170,8 +172,7 @@ describe("other ways to write rules", () => {
   });
 
   it("says which rules nobody got through on, rather than calling them safe", async () => {
-    // Deleting sends nothing, so a rule that looks at what's sent never allows it.
-    const o = await auto(project(inRules("match /posts/{p} { allow delete: if request.resource.data.authorId == request.auth.uid; }")));
+    const o = await auto(project(inRules("match /posts/{p} { allow delete: if resource.data.level == 1 && resource.data.level == 2 && request.auth != null; }")));
     expect(o.map!.result.partly?.map((p) => p.action)).toEqual(["DELETE /posts/{p}"]);
     expect(formatAuto(o)).toContain("Nobody got through on 1 action your rules allow somebody");
   });
@@ -223,7 +224,7 @@ describe("what counts as risky", () => {
   it("leaves a record that's up for taking to a person, when the rule looks at its state", async () => {
     const { all } = await entries(`match /rides/{r} { allow read: if request.auth.uid == resource.data.userId; ${MINE} allow update: if resource.data.status == 'waiting' && request.resource.data.userId == request.auth.uid; }`);
     expect(risky(all)).toEqual([]);
-    expect(all.filter((e) => e.colour === "yellow").map((e) => e.why)).toEqual(["others can take it over, and the rule only looks at status"]);
+    expect(looks(all).map((e) => e.why)).toEqual(["others can take it over, and the rule only looks at status"]);
   });
 
   it("only blames those who aren't staff for taking over", async () => {
@@ -236,10 +237,10 @@ describe("what counts as risky", () => {
     expect(await found(open("update", "resource.data.visibility == 'public'"))).toContain("Anyone, even signed out, can change other people's lists when visibility is public.");
     // What's published is meant to be seen. A level could mean anything.
     const published = (await entries(open("get", "resource.data.visibility == 'public'"))).all;
-    expect(published.filter((e) => e.colour === "yellow")).toEqual([]);
+    expect(looks(published)).toEqual([]);
     expect(published.map((e) => e.why)).toContain("shared by its owner: visibility is public");
     const level = (await entries(open("get", "resource.data.level == 3"))).all;
-    expect(new Set(level.filter((e) => e.colour === "yellow").map((e) => e.why))).toEqual(new Set(["others can read it when level is 3"]));
+    expect(new Set(looks(level).map((e) => e.why))).toEqual(new Set(["others can read it when level is 3"]));
   });
 
   it("lets a kind of user do what the rules give to it alone", async () => {

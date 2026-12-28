@@ -54,7 +54,7 @@ const rules = (body) => `rules_version = '2';\nservice cloud.firestore {\n  matc
 
 const freePort = () => new Promise((ok) => { const s = createServer().listen(0, "127.0.0.1", () => { const { port } = s.address(); s.close(() => ok(port)); }); });
 /** What three people get from these rules when they change a file of the first one's team: whoever changed it last, a teammate, and somebody in another team. */
-const changing = async (name, text) => {
+const changing = async (name, text, field) => {
   const [port, hub, logging] = [await freePort(), await freePort(), await freePort()];
   const dir = project(name, {
     "firestore.rules": text,
@@ -68,8 +68,8 @@ const people = { ann: "t1", ben: "t1", cat: "t2" };
 for (const [uid, team] of Object.entries(people)) for (const [path, data] of [["memberships/" + uid + "_" + team, { x: "1" }], ["teams/" + team + "/members/" + uid, { x: "1" }], ["projects/p-" + team, { teamId: team }]]) await put(path, data, "owner");
 const got = [];
 for (const [uid, team] of Object.entries(people)) {
-  await put("files/f", { teamId: "t1", projectId: "p-t1", name: "a", updatedBy: "ann" }, "owner");
-  got.push(await put("files/f", { teamId: team, projectId: "p-" + team, name: "b", updatedBy: uid }, as(uid, team)));
+  await put("files/f", { ${field}: ${field === "teamId" ? '"t1"' : '"p-t1"'}, name: "a", updatedBy: "ann" }, "owner");
+  got.push(await put("files/f", { ${field}: ${field === "teamId" ? "team" : '"p-" + team'}, name: "b", updatedBy: uid }, as(uid, team)));
 }
 console.log("GOT " + got.join(" "));
 `,
@@ -334,14 +334,17 @@ const jobs = [
     const dir = project(`editor-${i}`, { "firestore.rules": hole, ...app });
     const r = await run(dir, ["--yes", "--no-open"]);
     const lock = join(dir, "sentinly/sentinly.lock");
-    const fix = existsSync(lock) ? /Instead of this line, write: ((?:[^"\\]|\\.)*)"/.exec(readFileSync(lock, "utf8"))?.[1] : undefined;
+    const found = existsSync(lock) ? JSON.parse(readFileSync(lock, "utf8")).entries : [];
+    const line = (e) => /Instead of this line, write: (.*)/.exec(e?.rule?.fix ?? "")?.[1];
+    const fix = line(found.find((e) => e.colour === "red"));
+    const strict = line(found.find((e) => e.pass === "extras"));
     check(`${name}: finds the takeover beside who changed it last`, risky(r.out).length === 1 && risky(r.out)[0].startsWith("A user can make somebody else's file their own") && Boolean(fix), r.out);
     if (!fix) return;
-    const fixed = files(JSON.parse(`"${fix}"`));
+    const fixed = files(fix);
     const again = await run(project(`editor-${i}-fixed`, { "firestore.rules": fixed, ...app }), ["--yes", "--no-open"]);
     check(`${name}: clean with the fix in it`, again.code === 0 && again.out.includes("Nothing looks risky"), again.out);
-    for (const [what, text, want] of [["without it", hole, "200 200 200"], ["with it", fixed, "200 200 403"]]) {
-      const said = await changing(`editor-${i}-${what.replace(" ", "-")}`, text);
+    for (const [what, text, want] of [["without it", hole, "200 200 200"], ["with it", fixed, "200 200 403"], ...(strict ? [["with only the app's fields", files(strict), "200 200 403"]] : [])]) {
+      const said = await changing(`editor-${i}-${what.replace(/\W+/g, "-")}`, text, field);
       check(`${name}: the last editor, a teammate and another team, ${what}`, said.out.includes(`GOT ${want}`), said.out);
     }
   }),
@@ -360,6 +363,43 @@ const jobs = [
     const lock = join(dir, "sentinly/sentinly.lock");
     const open = existsSync(lock) ? JSON.parse(readFileSync(lock, "utf8")).entries.filter((e) => e.op === "get" && e.target === "other" && e.result === "allowed").map((e) => `${e.action} ${e.pass}`) : [];
     check("records without a field a rule asks about are open, and only those", r.code === 0 && same(open.sort(), Object.entries(gone).map(([name, [, when]]) => `GET /${name}/{id} when:${when}`)), `${open.join("\n")}\n${r.out}`);
+  },
+  async () => {
+    const passes = (dir) => {
+      const lock = join(dir, "sentinly/sentinly.lock");
+      return existsSync(lock) ? JSON.parse(readFileSync(lock, "utf8")).entries.filter((e) => ["removes", "sets", "extras", "half"].includes(e.pass)).map((e) => `${e.colour} ${e.action} ${e.pass} ${e.stuck ?? ""}`.trim()).sort().join("; ") : "no lock file";
+    };
+    const jobs = demo("firebase-jobs");
+    const r = await run(jobs, ["--yes", "--no-open"]);
+    check("a protected field its owner can delete is red, and only that", r.code === 0 && same(risky(r.out), ["A user can delete suspended from their own job, though your rules won't let them change it."]), r.out);
+    check("fields nobody named and half-empty records are unsure", passes(jobs) === "red PATCH /jobs/{jobId} removes suspended; yellow POST /questions extras; yellow POST /questions half jobId,text", passes(jobs));
+    const safe = demo("firebase-jobs-safe");
+    const clean = await run(safe, ["--yes", "--no-open"]);
+    check("the safe job board has nothing to look at", clean.code === 0 && clean.out.includes("Nothing looks risky") && !clean.out.includes("worth a look") && !clean.out.includes("Not tested: part of") && passes(safe) === "", clean.out);
+  },
+  async () => {
+    // Following somebody's post doesn't make it one's own. Taking others off the list is another matter.
+    const [set, was] = ["request.resource.data.followers.toSet()", "resource.data.followers.toSet()"];
+    const body = (who) => `match /posts/{p} {
+      allow read, delete: if resource.data.owner == request.auth.uid;
+      allow create: if request.resource.data.owner == request.auth.uid;
+      allow update: if request.resource.data.diff(resource.data).affectedKeys().hasOnly(['followers'])${who};
+    }`;
+    const app = { "app.js": 'import { addDoc, collection } from "firebase/firestore";\nexport const add = (db, user, title) => addDoc(collection(db, "posts"), { title, owner: user.uid, followers: [] });\n' };
+    const me = ` && ${set}.difference(${was}).hasOnly([request.auth.uid]) && ${was}.difference(${set}).hasOnly([request.auth.uid])`;
+    const own = await run(project("followers", { "firestore.rules": rules(body(me)), ...app }), ["--yes", "--no-open"]);
+    check("adding or removing only oneself isn't taking a record over", own.code === 0 && !risky(own.out).length, own.out);
+    const all = await run(project("followers-open", { "firestore.rules": rules(body(` && request.auth != null && ${was}.hasAll(${set})`)), ...app }), ["--yes", "--no-open"]);
+    check("taking others off a list is still red", risky(all.out).length === 1 && /change (other people's|another user's) post/.test(risky(all.out)[0]), all.out);
+  },
+  async () => {
+    // A delete sends nothing, so a rule that looks at what's sent never allows one.
+    const at = (ask) => rules(`match /items/{id} { allow read, write: if resource.data.owner == request.auth.uid || (request.auth != null && ${ask}); allow create: if request.resource.data.owner == request.auth.uid; }`);
+    const sent = await run(project("no-delete", { "firestore.rules": at("request.resource.data.a * 2 + request.resource.data.b == 41") }), ["--yes", "--no-open"]);
+    check("a delete Firestore always refuses isn't called untested", sent.out.includes("Not tested: part of the rule") && !/lets somebody [^.]*delete/.test(sent.out), sent.out);
+    const long = `(${Array.from({ length: 9 }, (_, i) => `(resource.data.field${i} + ${i})`).join(" * ")}) == (resource.data.c - (resource.data.d + 41))`;
+    const there = await run(project("a-delete", { "firestore.rules": at(long) }), ["--yes", "--no-open"]);
+    check("one that wasn't tried still is, with the whole condition", /lets somebody [^.]*delete/.test(there.out) && there.out.includes(long), there.out);
   },
   async () => {
     // Sentinly can read these. Firebase can't: there's no such type.

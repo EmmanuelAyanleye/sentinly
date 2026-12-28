@@ -7,7 +7,7 @@ import { waysOf } from "./solve.js";
 import type { Locked } from "./stricter.js";
 import { aboutCaller, envOf, singular, tiesAt, type Collection, type Kind, type Model, type OwnerField, type Part, type Through, type Tie } from "./model.js";
 
-export type Hole = { op: Op } | { op: Op; owner: string } | { op: Op; raise: string; doc: string; field?: string } | { op: Op; take: string[] } | { op: Op; join: string } | { op: Op; move: string };
+export type Hole = { op: Op } | { op: Op; owner: string } | { op: Op; raise: string; doc: string; field?: string } | { op: Op; take: string[] } | { op: Op; join: string } | { op: Op; move: string } | { op: Op; drop: string[] } | { op: Op; extra: { create: string[]; update: string[] }; too?: true } | { op: Op; set: string[] } | { op: Op; need: string[] };
 
 const article = (word: string) => (/^[aeiou]/i.test(word) && !/^(us|uni|eu|one)/i.test(word) ? "an" : "a");
 const at = (base: string, path: string[]) => path.reduce((s, p) => (/^[A-Za-z_]\w*$/.test(p) ? `${s}.${p}` : `${s}['${p}']`), base);
@@ -50,6 +50,14 @@ function isTeams(c: Collection, person: string, teams: string[]): boolean {
     if (ties.some((t) => t.by === person)) return false;
   }
   return looksTouched(person);
+}
+
+/** A field everybody who changes the record has to put their own name in, like updatedBy: it says who sent it, not whose it is. */
+export function namesSender(c: Collection, field: string): boolean {
+  if (!c.owners.some((o) => named(o) === field && !byTeam(o))) return false;
+  if (!c.ties.some((t) => t.by === field && !t.old && t.allow.ops.includes("update"))) return false;
+  const teams = [...new Set([...c.owners.filter(byTeam).map(named), ...teamTies(c).map((t) => t.by)])];
+  return teams.length ? isTeams(c, field, teams) : looksTouched(field);
 }
 
 /** Whose it is first of all. In a team that's the whole team, and not only whoever made it there. */
@@ -220,6 +228,18 @@ function fixOf(hole: Hole, allow: Allow, c: Collection, model: Model, staff: str
   const what = c.probe ? "record" : singular(c.names.at(-1)!).replace(/[-_]/g, " ");
   const [reads, writes] = [allow.ops.filter((o) => o === "get" || o === "list"), allow.ops.filter((o) => o !== "get" && o !== "list")];
   if ("move" in hole) return `Whoever writes this document decides their own ${hole.move}, and other rules go by it. Set it from your own server. ${asking(allow, { create: unsaid(hole.move), update: untouched(hole.move) })}`;
+  const quoted = (names: string[]) => `[${names.map((n) => `'${n}'`).join(", ")}]`;
+  if ("drop" in hole) {
+    const [one, last] = [hole.drop.length === 1, hole.drop.at(-1)!];
+    return `The rule lets ${one ? last : `${hole.drop.slice(0, -1).join(", ")} and ${last}`} be missing from what's sent, so people can delete ${one ? "it" : "them"}. Ask that ${one ? "it isn't" : "they aren't"} touched at all. ${asking(allow, { update: `!request.resource.data.diff(resource.data).affectedKeys().hasAny(${quoted(hole.drop)})` })}`;
+  }
+  if ("extra" in hole) {
+    const only = (op: "create" | "update", keys: string) => (allow.ops.includes(op) ? { [op]: `${keys}.hasOnly(${quoted(hole.extra[op])})` } : {});
+    const too = hole.too && !allow.ops.includes("update") ? " The rule for changing it lets them in too, so say there which ones may change." : "";
+    return `Say which fields may be sent. These are the ones Sentinly knows of, so add any others your app sends.${too} ${asking(allow, { ...only("create", "request.resource.data.keys()"), ...only("update", "request.resource.data.diff(resource.data).affectedKeys()") })}`;
+  }
+  if ("set" in hole) return `If only your server may set ${hole.set.length > 1 ? "these" : "it"}, refuse ${hole.set.length > 1 ? "them" : "it"} in a new record too. ${asking(allow, { create: `!request.resource.data.keys().hasAny(${quoted(hole.set)})` })}`;
+  if ("need" in hole) return `Ask for the fields your app always sends. ${asking(allow, { create: `request.resource.data.keys().hasAll(${quoted(hole.need)})` })}`;
   if ("raise" in hole) {
     if (!hole.field) return `Being in /${hole.doc.slice(0, hole.doc.lastIndexOf("/")).replace(/\{(uid|email)\}/g, "{their own id}")} is what makes somebody ${hole.raise}, so nobody may put themselves there. Only let ${test ? "staff" : "your own server"} write in it. ${instead(allow, writes, test ?? "false")}`;
     if (!aboutCaller(hole.doc)) return `Whoever may write in /${hole.doc} decides who's ${article(hole.raise)} ${hole.raise}. Only let your own server write in it${test ? ", or staff" : ""}. ${instead(allow, writes, test ?? "false")}`;

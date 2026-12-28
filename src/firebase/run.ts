@@ -8,12 +8,13 @@ import type { RuleRef, Try } from "../run/results.js";
 import { SHARED_WORD } from "../lock/entries.js";
 import { actionInScope, type Scope } from "../lock/scope.js";
 import type { Emulator, Answer, Filter, Write } from "./emulator.js";
-import { fixFor, sayRule, sayStricter, type Hole } from "./fixes.js";
+import { fixFor, namesSender, sayRule, sayStricter, type Hole } from "./fixes.js";
 import { withoutSecrets } from "./hidden.js";
-import { aboutCaller, envOf, fieldsIn, fillIn, rulesFor, singular, tiesAt, type Collection, type Fact, type Kind, type Model, type Part, type Tie } from "./model.js";
-import { neverTrue, OPS, type Allow, type Op } from "./rules.js";
+import { aboutCaller, envOf, fieldsIn, fillIn, rulesFor, singular, tiesAt, type Collection, type Fact, type Kind, type Model, type OwnerField, type Part, type Tie } from "./model.js";
+import { heldIn, type Held } from "./held.js";
+import { neverTrue, OPS, spanOf, type Allow, type Op } from "./rules.js";
 import { stricterThan, type Locked } from "./stricter.js";
-import { copyData, holds, isData, mendAll, other, refOf, sameValue, solve, Time, unmet, valueAt, waysOf, type Data, type Leaf, type Me, type Ref, type State, type V, type Wishes } from "./solve.js";
+import { copyData, holds, isData, mendAll, neverFor, other, refOf, sameValue, sample, solve, Time, unmet, valueAt, waysOf, type Data, type Leaf, type Me, type Ref, type State, type V, type Wishes } from "./solve.js";
 
 export interface Person {
   label: string;
@@ -636,6 +637,7 @@ export class RulesRun {
     const taken = !own && caller ? await this.tryTaking(c, action, caller, target, owner, path) : undefined;
     // Anybody may make it theirs: nothing's worse. When that only goes for some records, a plain change of them may be.
     if (taken?.pass === "takes") return;
+    if (!own && caller && !taken && (await this.tryLists(c, action, caller, target, owner, path))) return;
     const states = new Set<string>();
     for (const { state, sure: known } of later) {
       const when = this.changes(state, path);
@@ -658,12 +660,12 @@ export class RulesRun {
   }
 
   /** What makes this record the caller's: whose it is, and what the rules go by to tell who may get in. One at a time, then all at once. */
-  private takings(c: Collection, caller: Person, path: string): Array<Array<{ path: string[]; value: V; tied: boolean }>> {
+  private takings(c: Collection, caller: Person, path: string): Array<Array<{ path: string[]; value: V; tied: boolean; joins?: boolean }>> {
     const old = this.db[path]!;
-    const each = c.owners.map((o) => {
+    const each: Array<{ path: string[]; value: V; tied: boolean; joins?: boolean }> = c.owners.map((o) => {
       const me = this.partOf(o.of, caller);
       const was = valueIn(old, o.path);
-      return { path: o.path, value: (o.how === "list" ? [...(Array.isArray(was) ? was : []), me] : o.how === "map" ? { ...(isData(was) ? was : {}), [me]: o.value ?? true } : me) as V, tied: false };
+      return { path: o.path, value: (o.how === "list" ? [...(Array.isArray(was) ? was : []), me] : o.how === "map" ? { ...(isData(was) ? was : {}), [me]: o.value ?? true } : me) as V, tied: false, joins: o.how !== "is" };
     });
     const mine = this.records.get(`${c.key}|${caller.label}`)!;
     for (const { field } of this.tied(c)) {
@@ -684,6 +686,8 @@ export class RulesRun {
     for (const parts of this.takings(c, caller, path)) {
       const fresh = copyData(old);
       for (const x of parts) setIn(fresh, x.path, x.value);
+      // Among a post's followers, somebody can do no more than before. It isn't theirs for that.
+      if (parts.every((x) => x.joins) && !this.opens(c, caller, owner, path, fresh)) continue;
       const st = this.state("update", path, caller, { fresh });
       for (const { state, allow, sure } of this.attempts("update", st, c, true).slice(0, 6)) {
         const still = parts.every((x) => sameValue(valueIn(state.fresh, x.path) ?? null, x.value));
@@ -729,6 +733,207 @@ export class RulesRun {
       }
     }
     return some;
+  }
+
+  /** With this record changed so, may the caller do anything with it, or with what goes by it, that they couldn't before? */
+  private opens(c: Collection, caller: Person, owner: Person, path: string, fresh: Data): boolean {
+    const after = { ...this.db, [path]: fresh };
+    const joined = Object.keys(fresh).filter((k) => !sameValue(fresh[k]!, this.db[path]![k] ?? null));
+    for (const { c: of, op, at, now } of this.theirThings(caller, owner)) {
+      const itself = at.join("/") === path;
+      // Changing the list again is what they could do already.
+      const fields = op === "update" ? this.changeable(of, at.join("/"), false).filter((k) => !itself || !joined.includes(k)) : [undefined];
+      for (const k of fields) {
+        const sent = (d: Data | null) => (op === "create" ? now.fresh : k !== undefined && d ? { ...copyData(d), [k]: other(d[k], k) } : null);
+        const [was, is]: [State, State] = [{ ...now, fresh: sent(now.old) }, { ...now, old: itself && now.old ? fresh : now.old, fresh: sent(itself && now.old ? fresh : now.old), docs: after }];
+        for (const { allow, vars } of rulesFor(this.go.model.rules, op, at)) {
+          const yes = (s: State) => holds(allow.condition, envOf(allow), { ...s, vars });
+          if (yes(was) !== true && yes(is) !== false) return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  /** Taking other people out of a list in somebody else's record, or putting them in: only one's own place in it is one's own. */
+  private async tryLists(c: Collection, action: string, caller: Person, target: string, owner: Person, path: string): Promise<boolean> {
+    if (this.go.staff.includes(caller.role)) return false;
+    const there = this.db[path]!;
+    const SOMEBODY = "sentinly-somebody";
+    // A list the rules never compare with who's asking may hold people all the same.
+    const lists: OwnerField[] = Object.keys(there).filter((k) => Array.isArray(there[k]) && !c.owners.some((o) => o.path[0] === k)).map((k) => ({ path: [k], how: "list", of: { in: "uid" } }));
+    for (const o of [...c.owners.filter((x) => x.how !== "is"), ...lists]) {
+      const now = valueIn(there, o.path);
+      const mark = o.value ?? true;
+      const me = this.partOf(o.of, caller);
+      const people = (...who: V[]): V => (o.how === "list" ? [...(Array.isArray(now) ? now : []), ...who] : { ...(isData(now) ? now : {}), ...Object.fromEntries(who.map((w) => [String(w), mark])) });
+      const nobody: V = o.how === "list" ? [] : {};
+      const oneself: V = o.how === "list" ? [me] : { [String(me)]: mark };
+      // Out of it, or into it, with and without oneself.
+      for (const [was, v] of [[people(SOMEBODY), people()], [people(SOMEBODY), nobody], [people(SOMEBODY), oneself], [now, people(SOMEBODY)], [now, people(me, SOMEBODY)]] as Array<[V | undefined, V]>) {
+        const old = copyData(there);
+        if (was !== undefined) setIn(old, o.path, was);
+        const fresh = copyData(old);
+        setIn(fresh, o.path, v);
+        if (sameValue(fresh, old)) continue;
+        const got = await this.sends("update", c, caller, path, old, fresh, (s) => sameValue(valueIn(s.fresh, o.path) ?? null, v));
+        if (!got) continue;
+        const refused = this.tries.map((t) => t.action === action && t.caller === caller.label && t.target === target && t.pass === "main").lastIndexOf(true);
+        if (refused >= 0) this.tries.splice(refused, 1);
+        const t = this.note(c, "update", action, "main", caller, target, owner, path, got.answer, true);
+        t.request.body = this.shownChange(old, got.state.fresh!);
+        await this.restore([path]);
+        await this.blame(t, "update", path, got.state, () => this.go.emulator.write([{ set: path, data: got.state.fresh!, when: "there" }], caller.me), c, { op: "update" });
+        await this.restore([path]);
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /** Send a record as somebody, with what else a rule asks for filled in. Undefined when nothing gets through with this still in it. */
+  private async sends(op: "update" | "create", c: Collection, caller: Person, path: string, old: Data | null, fresh: Data, still: (s: State) => boolean): Promise<{ state: State; answer: Answer } | undefined> {
+    try {
+      for (const { state } of this.near(op, c, caller, path, old, fresh, still).slice(0, 3)) {
+        await this.admin([old ? { set: path, data: old } : { remove: path }]);
+        const answer = await this.go.emulator.write([{ set: path, data: state.fresh!, when: old ? "there" : "new" }], caller.me);
+        if (answer.status === 200) return { state, answer };
+      }
+      return undefined;
+    } finally {
+      await this.restore([path]);
+    }
+  }
+  /** The ways to send it without anything else being different first. */
+  private near(op: "update" | "create", c: Collection, caller: Person, path: string, old: Data | null, fresh: Data, still: (s: State) => boolean): Attempt[] {
+    return this.attempts(op, this.state(op, path, caller, { old, fresh }), c, true).filter((w) => still(w.state) && !this.changedDocs(w.state, path).length && (old ? w.state.old !== null && sameValue(w.state.old, old) : true));
+  }
+
+  /** Fields the rules hold on to here. What they really do is up to the emulator. */
+  private held(op: "update" | "create", path: string): Held {
+    const out: Held = { same: new Set(), barred: new Set() };
+    for (const { allow, vars } of rulesFor(this.go.model.rules, op, segments(path))) if (allow.condition) heldIn(allow.condition, envOf(allow), { ...this.state(op, path, undefined), vars }, out);
+    return out;
+  }
+
+  /**
+   * What somebody may do to the fields of a record of their own: take out one the rules hold on to, put in one
+   * nobody named, or leave out what the app always sends. Only the first is a hole by itself.
+   */
+  private async tryFields(c: Collection, caller: Person): Promise<void> {
+    // The other account of their kind would only show the same again.
+    if (this.go.staff.includes(caller.role) || this.outside(c, caller) || this.people.find((p) => p.role === caller.role) !== caller) return;
+    const mine = this.records.get(`${c.key}|${caller.label}`)!;
+    const paths = { update: mine.path, create: (c.byUser.at(-1) ?? c.ids.at(-1)) ? mine.path : `${mine.path}-new` };
+    const actions = new Map(actionsOf(c).map(({ op, action }) => [op, action]));
+    const send = (op: "update" | "create", fresh: Data, old: Data | null) => async () => {
+      await this.admin([old ? { set: paths[op], data: old } : { remove: paths[op] }]);
+      return this.go.emulator.write([{ set: paths[op], data: fresh, when: old ? "there" : "new" }], caller.me);
+    };
+    const passes = async (op: "update" | "create", fresh: Data, old: Data | null) => (await send(op, fresh, old)()).status === 200;
+    const tell = async (op: "update" | "create", pass: string, { state, answer }: { state: State; answer: Answer }, old: Data | null, stuck: string[], hole: Hole) => {
+      const t = this.note(c, op, actions.get(op)!, pass, caller, "own", caller, paths[op], answer, true);
+      t.request.body = old ? this.shownChange(old, state.fresh!) : this.shown(state.fresh!);
+      if (stuck.length) t.stuck = stuck;
+      await this.blame(t, op, paths[op], state, send(op, state.fresh!, old), c, hole);
+    };
+    const something = (k: string): V => {
+      const v = c.code?.fields[k] ?? sample(k);
+      return v instanceof Time ? new Time(v.ms) : v;
+    };
+    const without = (from: Data, ks: string[]) => Object.fromEntries(Object.entries(from).filter(([k]) => !ks.includes(k)));
+    /** Is it this field that's refused, whatever's in it? One that only has to be short, or a number, isn't held. */
+    const refused = async (op: "update" | "create", fresh: Data, old: Data | null, k: string): Promise<boolean> => {
+      const was = old?.[k];
+      const next = was === undefined ? something(k) : other(was, k);
+      for (const v of [next, "sentinly", 0, 1, true, false, null, [], ["sentinly"], {}] as V[]) {
+        if (was !== undefined && sameValue(v, was)) continue;
+        if (await passes(op, { ...copyData(fresh), [k]: v }, old)) return false;
+      }
+      return !this.near(op, c, caller, paths[op], old, { ...copyData(fresh), [k]: next }, (s) => s.fresh?.[k] !== undefined && !(was !== undefined && sameValue(s.fresh[k]!, was))).some((w) => w.sure);
+    };
+    const told = (op: "update" | "create", target: "own" | "other") => this.tries.some((t) => t.action === actions.get(op) && t.caller === caller.label && t.pass === "main" && (t.target === "own") === (target === "own") && t.result === "allowed");
+    // Whose it is and who's staff are tried by themselves.
+    const decides = new Set([...c.owners.map((o) => o.path[0]!), ...this.tied(c).map((t) => t.field[0]!)]);
+    const apart = new Set(decides);
+    for (const f of this.factPlaces) if (f.startsWith(`${mine.path}|`)) apart.add(f.slice(mine.path.length + 1));
+    for (const t of this.tries) if (t.caller === caller.label && t.stuck && (t.action === actions.get("update") || t.action === actions.get("create"))) for (const k of t.stuck) apart.add(k);
+    const held = this.held("update", mine.path);
+    const kept = [...new Set([...held.same, ...held.barred])].filter((k) => !apart.has(k));
+    const known = [...new Set([...(c.code?.added ?? []), ...Object.keys(mine.sent), ...fieldsIn(this.go.model.rules, segments(mine.path))])].filter((k) => k !== "sentinlyNote");
+    const barred = this.held("create", paths.create).barred;
+    // Whose it is, or which team's, has to stay as it was.
+    const may = { create: known.filter((k) => !barred.has(k)), update: known.filter((k) => !held.same.has(k) && !held.barred.has(k) && (namesSender(c, k) || !decides.has(k))) };
+    const someone = this.people.find((p) => p !== caller)!;
+    const extra = { sentinlyNote: "sentinly", sentinlyList: [someone.me.uid] };
+    const hasExtra = (s: State) => s.fresh?.sentinlyNote !== undefined && s.fresh.sentinlyList !== undefined;
+    /** Held fields that really can't be changed later, for what may be put in them at first. */
+    const locked: string[] = [];
+    // The same goes for changing a record as for adding it: once is enough, unless only changing does.
+    let changes: (() => Promise<void>) | undefined;
+    try {
+      if (this.owned(c) && this.wants(actions.get("update") ?? "")) {
+        const now = this.db[mine.path]!;
+        const gone: string[] = [];
+        const full = copyData(now);
+        const missing = (ks: string[]) => (s: State) => ks.every((k) => s.fresh?.[k] === undefined);
+        let last: { state: State; answer: Answer; old: Data } | undefined;
+        for (const k of kept) {
+          const old = { ...copyData(now), [k]: now[k] ?? something(k) };
+          const got = await this.sends("update", c, caller, mine.path, old, without(old, [k]), missing([k]));
+          if (!got || !(await refused("update", got.state.fresh!, old, k))) continue;
+          gone.push(k);
+          full[k] = old[k]!;
+          last = { ...got, old };
+        }
+        if (last) {
+          const all = gone.length > 1 ? await this.sends("update", c, caller, mine.path, full, without(full, gone), missing(gone)) : undefined;
+          if (all) last = { ...all, old: full };
+          await tell("update", "removes", last, last.old, gone.sort(), { op: "update", drop: gone });
+        }
+        if (told("update", "own") && !told("update", "other")) {
+          const got = await this.sends("update", c, caller, mine.path, now, { ...copyData(now), ...extra }, hasExtra);
+          if (got) changes = () => tell("update", "extras", got, now, [], { op: "update", extra: may });
+        }
+        for (const k of this.changeable(c, mine.path, false)) {
+          const got = await this.sends("update", c, caller, mine.path, now, { ...copyData(now), [k]: other(now[k], k) }, (s) => !sameValue(s.fresh!, now));
+          if (!got) continue;
+          for (const f of kept) if (await refused("update", { ...copyData(got.state.fresh!), ...(now[f] === undefined ? {} : { [f]: now[f] }) }, now, f)) locked.push(f);
+          break;
+        }
+      }
+      const first = told("create", "own") ? await this.sends("create", c, caller, paths.create, null, copyData(mine.sent), () => true) : undefined;
+      // Where anybody may change anybody's, what they put in their own is the least of it.
+      const got = first && !told("update", "other") && (await this.sends("create", c, caller, paths.create, null, { ...copyData(mine.sent), ...extra }, hasExtra));
+      if (got) await tell("create", "extras", got, null, [], { op: "create", extra: may, ...(changes ? { too: true as const } : {}) });
+      else await changes?.();
+      if (!first) return;
+
+      const added = c.code?.added ?? [];
+      if (!added.length) return;
+      const sets: string[] = [];
+      for (const k of locked.filter((x) => !added.includes(x))) {
+        // One value it has to start with isn't theirs to choose.
+        let ways = 0;
+        for (const v of [something(k), "sentinly", 1, 7, true, false, ["sentinly"]] as V[]) if (ways < 2 && (await passes("create", { ...copyData(first.state.fresh!), [k]: v }, null))) ways++;
+        if (ways === 2) sets.push(k);
+      }
+      if (sets.length) {
+        const fresh = { ...copyData(first.state.fresh!), ...Object.fromEntries(sets.map((k) => [k, something(k)])) };
+        const all = await this.sends("create", c, caller, paths.create, null, fresh, (s) => sets.every((k) => s.fresh?.[k] !== undefined));
+        if (all) await tell("create", "sets", all, null, sets.sort(), { op: "create", set: sets });
+      }
+
+      // With only what the rule asks for. What it won't do without stays in.
+      let least = copyData(first.state.fresh!);
+      for (const k of Object.keys(least)) if (await passes("create", without(least, [k]), null)) least = without(least, [k]);
+      const lacks = added.filter((k) => least[k] === undefined).sort();
+      if (!lacks.length) return;
+      const answer = await send("create", least, null)();
+      if (answer.status === 200) await tell("create", "half", { state: { ...first.state, fresh: least }, answer }, null, lacks, { op: "create", need: [...added].sort() });
+    } finally {
+      await this.restore([...new Set(Object.values(paths))]);
+    }
   }
 
   /** Letting oneself into somebody else's record, by making the document the rules look for. */
@@ -1032,6 +1237,7 @@ export class RulesRun {
       await this.tryMoving(caller);
       await this.tryJoining(caller);
     }
+    for (const c of collections) for (const caller of callers) if (caller) await this.tryFields(c, caller);
 
     const ranks = new Map([ANONYMOUS, ...this.go.roles].map((r, i) => [r, i]));
     const split = (a: string) => ({ method: a.slice(0, a.indexOf(" ")), path: a.slice(a.indexOf(" ") + 1) });
@@ -1052,6 +1258,12 @@ export class RulesRun {
     );
   }
 
+  /** Does every way in ask about something that isn't there for this operation? A delete sends nothing, so Firestore refuses all of them. */
+  private never(allow: Allow, vars: Record<string, string>, op: Op, path: string): boolean {
+    const st = { ...this.state(op, path, undefined), vars };
+    return waysOf(allow.condition, envOf(allow)).every((way) => neverFor(way, st));
+  }
+
   /** Where the rules let somebody do something, and nobody Sentinly made got to: its record may not be what they ask for. */
   private partly(): Tries["partly"] {
     if (this.go.scope.roles?.length) return [];
@@ -1061,7 +1273,7 @@ export class RulesRun {
       return actionsOf(c)
         .filter(({ op, action }) => {
           if (!this.wants(action) || through(action) || !this.tries.some((t) => t.action === action)) return false;
-          const rules = rulesFor(this.go.model.rules, op, segments(path)).filter(({ allow, vars }) => this.concerns(allow, vars, op, path));
+          const rules = rulesFor(this.go.model.rules, op, segments(path)).filter(({ allow, vars }) => this.concerns(allow, vars, op, path) && !(op === "delete" && this.never(allow, vars, op, path)));
           // A rule about one document's own id, for reading it, is never true of a whole list. That's how it's meant.
           return op === "list" && through(`GET ${c.shown}`) ? rules.some(({ allow }) => !allow.ops.includes("get")) : rules.length > 0;
         })
@@ -1101,6 +1313,7 @@ export class RulesRun {
         for (const { allow, vars } of rulesFor(this.go.model.rules, op, segments(path))) {
           if (!this.concerns(allow, vars, op, path)) continue;
           for (const way of waysOf(allow.condition, envOf(allow))) {
+            if (neverFor(way, { ...states[0]!, vars })) continue;
             let nearest: Leaf[] | undefined;
             // Somebody who's let in as staff anyway says nothing about others this lets in.
             const staff = way.flatMap((l) => this.go.model.alongside.get(l.expr.at) ?? []);
@@ -1117,7 +1330,7 @@ export class RulesRun {
             const key = `${allow.line}|${allow.text}`;
             const one = found.get(key) ?? { allow, does: new Set<string>(), asks: new Set<string>() };
             one.does.add({ get: "read", list: "read", create: "add", update: "change", delete: "delete" }[op]);
-            for (const l of asks) one.asks.add(withoutSecrets(this.go.rulesText.slice(l.expr.at, l.expr.end).replace(/\s+/g, " "), this.go.model.rules.secrets));
+            for (const l of asks) one.asks.add(withoutSecrets(this.go.rulesText.slice(...spanOf(l.expr)).replace(/\s+/g, " "), this.go.model.rules.secrets));
             found.set(key, one);
           }
         }
@@ -1125,7 +1338,9 @@ export class RulesRun {
     }
     const list = (all: Set<string>) => [...all].join(", ").replace(/, ([^,]*)$/, " and $1");
     return [...found.values()].map(({ allow, does, asks }) => {
-      const texts = [...asks].slice(0, 3).map((t) => (t.length > 160 ? `${t.slice(0, 160)}…` : t));
+      const texts = [...asks].slice(0, 3);
+      const more = asks.size - texts.length;
+      if (more) texts.push(more === 1 ? "one more like these" : `${more} more like these`);
       return `part of the rule on line ${allow.line} of ${this.go.file}. It also lets somebody ${list(does)} records depending on ${texts.join(", and on ")}, and nobody Sentinly tried got in by that part alone. Look at that part yourself`;
     });
   }

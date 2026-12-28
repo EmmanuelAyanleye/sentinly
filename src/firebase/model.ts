@@ -2,7 +2,7 @@
 // what makes a record somebody's own. All of it from the rules and the app's code.
 import { looksOwned, PEOPLE, valuesOf, type CodeCollection } from "./code.js";
 import { hideSecrets, isSecretId, isSecretName, withoutSecrets } from "./hidden.js";
-import { alwaysTrue, covers, neverTrue, type Allow, type Expr, type Op, type Rules, type Segment } from "./rules.js";
+import { alwaysTrue, covers, neverTrue, spanOf, type Allow, type Expr, type Op, type Rules, type Segment } from "./rules.js";
 import { callsOwn, read, refOf, textFor, waysOf, type Data, type Env, type Leaf, type Me, type Ref, type State, type V } from "./solve.js";
 
 /** Stands for the caller while the rules are read, and for any record. */
@@ -339,7 +339,7 @@ function kindsOf(rules: Rules, files: Map<string, string>) {
             } else if (!kind.facts.some((x) => place(x) === place(f) && (x.value === f.value || !("list" in x && x.list)))) kind.facts.push(f);
           }
           const outer = leaf.names.find((n) => roleName(n) === name) ?? leaf.names[0];
-          const written = rules.quote(leaf.expr.at, leaf.expr.end);
+          const written = rules.quote(...spanOf(leaf.expr));
           kind.test ??= outer && !takesArgs(a, outer) ? `${outer}()` : leaf.names.length ? undefined : written;
         }
       }
@@ -709,7 +709,7 @@ function tiesOf(rules: Rules, { names, ids }: Place): Tie[] {
           for (const t of ties) {
             const id = `${allow.span[0]}|${t.by}`;
             const had = out.get(id);
-            const ask = l.not ? undefined : rules.text.slice(part.at, part.end).replace(/\s+/g, " ").trim();
+            const ask = l.not ? undefined : rules.text.slice(...spanOf(part)).replace(/\s+/g, " ").trim();
             out.set(id, { allow, ...had, ...t, ...(had?.ask || ask ? { ask: had?.ask ?? ask! } : {}) });
           }
         }

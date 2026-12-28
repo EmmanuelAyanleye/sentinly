@@ -1,0 +1,32 @@
+# The single-file download for one system. release.yml runs this for each of them.
+name: binary
+on:
+  workflow_call:
+    inputs:
+      os:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ${{ inputs.os }}
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      # No install scripts: esbuild's only checks its binary, which comes as a package anyway.
+      - run: npm ci --ignore-scripts && npm run build && npm run build:binary
+      - name: It runs
+        shell: bash
+        run: ./bin/sentinly-* --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: binary-${{ inputs.os }}
+          path: bin/sentinly-*
+          overwrite: true

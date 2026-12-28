@@ -13,7 +13,7 @@ vi.mock("../src/firebase/emulator.js", async (load) => ({
 }));
 
 /** What the app adds has every field: Sentinly's own records do too. */
-const CREATE = "allow create: if request.resource.data.a == request.auth.uid && request.resource.data.pk is string && request.resource.data.other is string && request.resource.data.meta.pk is string;";
+const CREATE = "allow create: if request.resource.data.a == request.auth.uid && request.resource.data.pk is string && request.resource.data.other is string && request.resource.data.meta.pk is string && request.resource.data.keys().hasOnly(['a', 'pk', 'other', 'meta']);";
 const records = (get: string, more = CREATE) => inRules(`match /records/{id} { allow get: if ${get}; ${more} }`);
 const mine = "resource.data.a == request.auth.uid";
 /** What got through to somebody else's record, as "role when". */

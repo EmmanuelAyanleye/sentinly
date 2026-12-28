@@ -1,5 +1,18 @@
 # Changelog
 
+## Next
+
+Firestore projects get new checks, so `check` may list findings that weren't there before.
+
+- Sentinly tries to delete fields your rules protect. A rule like "the field is missing, or the same as it was" looks safe, but lets people delete that field. That shows as red, with what to write instead.
+- It also tries choosing a protected field when the record is added. That's marked unsure, and only when your app never sends the field itself.
+- It adds fields your rules don't name, like a list with somebody else's ID in it. If the rule accepts them, that's marked unsure, because it depends on what your code does with them.
+- It sends records with only the fields your rule asks for. If that's accepted, it's marked unsure too, because backend code that reads such a record may fail.
+- Adding or removing only yourself on a list in somebody's record, like a post's followers, isn't called a takeover any more. It's still red when being on the list lets you do something new, or when you can add or remove other people.
+- Notes about what wasn't tested no longer mention deletes that Firestore always refuses.
+- Those notes show the whole condition, with its closing brackets.
+- When GitHub has no free Mac to build on, a release still goes out with the other downloads. That's what held up the ones for 0.1.2.
+
 ## 0.1.2 (2026-12-28)
 
 Please update. In 0.1.0 and 0.1.1, an app that deletes or copies over files in its own `node_modules` while it's being tested could change your real packages.

@@ -639,6 +639,8 @@ export interface Wishes {
   own?: boolean;
   /** Places that have to stay as they are. */
   frozen?: (ref: Ref) => boolean;
+  /** Places that hold a list, going by what the rest of the condition does with them. By placeOf(). */
+  lists?: Set<string>;
 }
 
 const clone = (v: V): V => (Array.isArray(v) ? v.map(clone) : isData(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, clone(x)])) : v);
@@ -881,8 +883,114 @@ function mend({ expr: e, env, not, names }: Leaf, st: State, wish: Wishes): Stat
   if (made.length || now !== undefined) return made;
   // It reads something that isn't there, which is an error to Firestore. Filled in, the emulator can
   // answer. Only for what can't be worked out here: the rest is known not to hold.
-  const filled = missingIn(e, env, st).reduce<State | undefined>((s, { ref, type }) => s && (put(s, ref, sample(nameOf(ref), type), wish) ?? s), st);
-  return filled && filled !== st && holds(e, env, filled) === undefined ? [filled] : [];
+  const filled = missingIn(e, env, st).reduce<State | undefined>((s, { ref, type }) => s && (put(s, ref, sample(nameOf(ref), wish.lists?.has(placeOf(ref)) ? "list" : type), wish) ?? s), st);
+  if (!filled || filled === st) return [];
+  const then = holds(e, env, filled);
+  if (then === undefined) return [filled];
+  // A length can be made right once there's something to go by: a list as long as two numbers multiplied.
+  const sized = (x: Expr) => x.k === "call" && x.fn.k === "get" && x.fn.name === "size";
+  return e.k === "bin" && e.op in FLIP && (sized(e.a) || sized(e.b)) ? mend({ expr: e, env, not, names }, filled, wish) : [];
+}
+
+const placeOf = (r: Ref): string => [r.in, r.doc ?? "", ...r.path].join("|");
+const LIST_ONLY = new Set(["join", "toSet", "concat", "removeAll", "hasAll", "hasAny", "hasOnly"]);
+
+/** Every expression in this one, and in the functions it calls, with where its names come from. */
+function within(e: Expr, env: Env, see: (e: Expr, env: Env) => void, deep = 0): void {
+  if (deep > 40) return;
+  see(e, env);
+  const on = (...all: Array<Expr | undefined>) => all.forEach((x) => x && within(x, env, see, deep + 1));
+  const mine = callsOwn(e, env);
+  if (mine) return within(mine.result, mine.env, see, deep + 1);
+  switch (e.k) {
+    case "id": {
+      const b = env.bound?.get(e.name);
+      if (b) within(b.expr, b.env, see, deep + 1);
+      return;
+    }
+    case "bin":
+      return on(e.a, e.b);
+    case "if":
+      return on(e.c, e.t, e.e);
+    case "un":
+    case "is":
+      return on(e.e);
+    case "get":
+      return on(e.of);
+    case "idx":
+      return on(e.of, e.i);
+    case "slice":
+      return on(e.of, e.from, e.to);
+    case "call":
+      return on(e.fn.k === "get" ? e.fn.of : undefined, ...e.args);
+    case "list":
+      return on(...e.items);
+    case "map":
+      return on(...e.entries.map((x) => x.value));
+    case "path":
+      return on(...e.parts.filter((p): p is Expr => typeof p !== "string"));
+  }
+}
+
+function listsIn(way: Leaf[], st: State): Set<string> {
+  const out = new Set<string>();
+  for (const l of way) {
+    within(l.expr, l.env, (e, env) => {
+      if (e.k !== "call" || e.fn.k !== "get" || !LIST_ONLY.has(e.fn.name)) return;
+      const ref = refOf(e.fn.of, env, st);
+      if (ref?.path.length) out.add(placeOf(ref));
+    });
+  }
+  return out;
+}
+
+/**
+ * Can this way never let anybody through for this operation, whatever the records hold? There's nothing in
+ * request.resource when deleting or reading, and nothing in resource when adding: looking in it is refused.
+ */
+export function neverFor(way: Leaf[], st: State): boolean {
+  const gone = (["delete", "get", "list"].includes(st.op) ? "fresh" : st.op === "create" ? "old" : undefined) as Ref["in"] | undefined;
+  if (!gone) return false;
+  return way.some((l) => reads(l.expr, l.env, gone, st));
+}
+/** Does working this out always look inside that document? What's only looked at sometimes doesn't count. */
+function reads(e: Expr, env: Env, where: Ref["in"], st: State, deep = 0): boolean {
+  if (deep > 40) return false;
+  const on = (x: Expr | undefined): boolean => x !== undefined && reads(x, env, where, st, deep + 1);
+  const mine = callsOwn(e, env);
+  if (mine) return reads(mine.result, mine.env, where, st, deep + 1);
+  switch (e.k) {
+    case "id": {
+      const b = env.bound?.get(e.name);
+      return b !== undefined && reads(b.expr, b.env, where, st, deep + 1);
+    }
+    case "bin":
+      return e.op === "&&" || e.op === "||" ? false : on(e.a) || on(e.b);
+    case "if":
+      return on(e.c);
+    case "un":
+    case "is":
+      return on(e.e);
+    case "get": {
+      if (e.name === "data" || e.name === "id") {
+        const doc = safely(() => wholeDoc(e.of, env, st));
+        if (doc && doc.in !== "doc") return doc.in === where;
+      }
+      return on(e.of);
+    }
+    case "idx":
+      return on(e.of) || on(e.i);
+    case "slice":
+      return on(e.of) || on(e.from) || on(e.to);
+    case "call":
+      return (e.fn.k === "get" && on(e.fn.of)) || e.args.some(on);
+    case "list":
+      return e.items.some(on);
+    case "path":
+      return e.parts.some((p) => typeof p !== "string" && on(p));
+    default:
+      return false;
+  }
 }
 
 /** The fields a condition reads that aren't in the records, and a type where what's done with them says. */
@@ -944,6 +1052,7 @@ function resized(of: Expr, n: number, env: Env, st: State, wish: Wishes, op: str
     if (!ref.path.length || Object.keys(at).length <= size) return undefined;
     return put(st, ref, Object.fromEntries(Object.entries(at).slice(0, size)), wish);
   }
+  if (at === undefined && wish.lists?.has(placeOf(ref))) return put(st, ref, Array.from({ length: size }, (_, i) => `sentinly${i || ""}`), wish);
   const text = typeof at === "string" ? at : String(sample(ref.path.at(-1) ?? "text", "string"));
   return put(st, ref, text.length >= size ? text.slice(0, size) : text.padEnd(size, "x"), wish);
 }
@@ -1038,7 +1147,8 @@ function safely<T>(run: () => T): T | undefined {
 export const unmet = (way: Leaf[], st: State): Leaf[] => way.filter((l) => safely(() => read(l.expr, l.env, st).v) !== !l.not);
 
 /** Change one state until every part of one way holds. */
-export function mendAll(way: Leaf[], st: State, wish: Wishes, most: number): { state: State; left: number; open: boolean }[] {
+export function mendAll(way: Leaf[], st: State, wishes: Wishes, most: number): { state: State; left: number; open: boolean }[] {
+  const wish = { ...wishes, lists: listsIn(way, st) };
   let front: State[] = [st];
   for (let round = 0; round < 3; round++) {
     let moved = false;

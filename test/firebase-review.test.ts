@@ -403,7 +403,7 @@ describe("the emulator has the last word", () => {
       return new RulesRun({ rulesText: body, file: "firestore.rules", model, roles: model.kinds.map((k) => k.name), staff: ["admin"], emulator: emulator as never, scope: {}, log: () => {} }).run();
     };
     const passes = (t: Awaited<ReturnType<typeof go>>) => new Set(t.tries.filter((x) => x.result === "allowed").map((x) => x.pass));
-    expect(passes(await go(false))).toEqual(new Set(["main", "when:level=3", "takes", "new_role:admin", "new_owner"].filter((p) => p !== "new_owner")));
+    expect(passes(await go(false))).toEqual(new Set(["main", "when:level=3", "takes", "new_role:admin", "new_owner", "extras"].filter((p) => p !== "new_owner")));
     expect(passes(await go(true))).toEqual(new Set());
   });
 

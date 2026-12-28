@@ -11,6 +11,8 @@ export interface CodeCollection {
   path: string;
   /** Fields it writes, with something like what it writes. */
   fields: Data;
+  /** The ones among them it writes when it adds a record, not only when it changes one. */
+  added: string[];
   /** Fields it fills with the signed-in user's id, or looks records up by it. */
   owners: string[];
   /** Its documents are named by a user's id. */
@@ -106,7 +108,7 @@ class Files {
     // Every collection on the way there is one too.
     for (let i = 1; i <= clean.length; i += 2) {
       const key = clean.slice(0, i).join("/");
-      if (!this.found.has(key)) this.found.set(key, { path: key, fields: {}, owners: [], byUser: false, files: [] });
+      if (!this.found.has(key)) this.found.set(key, { path: key, fields: {}, added: [], owners: [], byUser: false, files: [] });
       const c = this.found.get(key)!;
       if (!c.files.includes(file)) c.files.push(file);
     }
@@ -202,10 +204,11 @@ export function readCode(files: Map<string, string>): CodeCollection[] {
       const path = held.get(from.trim()) ?? chains.find((s) => s.at >= start && s.end <= start + from.length + 2)?.path;
       return path && all.found.get((path.length % 2 ? path : path.slice(0, -1)).map((p, i) => (i % 2 ? "{}" : p)).join("/"));
     };
-    const learn = (c: CodeCollection | undefined, literal: string | undefined) => {
+    const learn = (c: CodeCollection | undefined, literal: string | undefined, adds = true) => {
       const got = c && literal ? fieldsOf(literal) : undefined;
       if (!got) return;
       for (const [k, v] of Object.entries(got.fields)) if (!(k in c!.fields) && !k.includes(".")) c!.fields[k] = v;
+      if (adds) for (const k of Object.keys(got.fields)) if (!c!.added.includes(k) && !k.includes(".")) c!.added.push(k);
       for (const o of got.owners) if (!c!.owners.includes(o)) c!.owners.push(o);
     };
     // addDoc(collection(db, "orders"), { ... }), setDoc(doc(...), { ... }), batch.set(ref, { ... })
@@ -213,11 +216,13 @@ export function readCode(files: Map<string, string>): CodeCollection[] {
       const open = m.index + m[0].length;
       const call = argsAt(code, open);
       if (!call) continue;
-      if (call.args.length > 1 && !call.args[0]!.startsWith("{")) learn(at(call.args[0]!, open), call.args[1]);
+      // set() with { merge: true } may only change what's there.
+      const adds = !/^update/.test(m[1]!) && !call.args.slice(1).some((a) => /\bmerge/.test(a));
+      if (call.args.length > 1 && !call.args[0]!.startsWith("{")) learn(at(call.args[0]!, open), call.args[1], adds);
       else {
         const chain = chains.find((s) => s.end <= m.index && /^\s*[?!]?\.\s*$/.test(code.slice(s.end, m.index)));
         const holder = /([\w$]+)[?!]?\.\s*$/.exec(code.slice(Math.max(0, m.index - 60), m.index))?.[1];
-        learn(chain ? at("", 0) ?? pathOf(all, chain.path) : holder && held.has(holder) ? pathOf(all, held.get(holder)!) : undefined, call.args[0]);
+        learn(chain ? at("", 0) ?? pathOf(all, chain.path) : holder && held.has(holder) ? pathOf(all, held.get(holder)!) : undefined, call.args[0], adds);
       }
     }
     for (const m of code.matchAll(/\.\s*add\s*\(/g)) {
