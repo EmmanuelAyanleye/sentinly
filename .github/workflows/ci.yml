@@ -180,6 +180,21 @@ jobs:
       - run: firebase setup:emulators:firestore
       - run: node e2e/firebase-checks.mjs
 
+  # sentinly contribute, with real Docker: what's planted is found, and an app that snoops gets nothing.
+  contribute:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci && npm run build && npm run build:binary
+      - run: node e2e/contribute-checks.mjs
+      - run: node e2e/contribute-checks.mjs firebase
+      # The single-file download has to carry what goes into the container.
+      - run: node e2e/contribute-checks.mjs binary
+
   # The PRD's acceptance list: every demo, plus one real open-source app (e2e/realapp).
   demo-sentinly:
     name: acceptance (demos and a real app)
