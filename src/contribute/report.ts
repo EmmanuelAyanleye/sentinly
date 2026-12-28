@@ -62,7 +62,9 @@ export interface ReportInput {
   config: string;
   result: RunResult;
   /** Another run, and which entries are from that one: their requests are about its records. */
-  also?: { config: string; result: RunResult; keys: Set<string>; by: string };
+  also?: { config: string; result: RunResult; keys: Set<string> };
+  /** What an AI had the idea for, and which one. */
+  ideas?: { by: string; keys: Set<string> };
   firebase: boolean;
   rules: ProjectRules;
   looked?: Looked;
@@ -81,8 +83,8 @@ export function reportOn(input: ReportInput): Reportable[] {
     const same = result.tries.filter((t) => tryKey(t) === entryKey(e));
     const found = same.find((t) => t.result === e.result && t.answer !== undefined) ?? same.find((t) => t.result === e.result) ?? same[0];
     const place = f.rule ? { file: f.rule.file, line: f.rule.line } : input.placeOf(f.action);
-    const steps = input.firebase ? ruleSteps({ entry: e, found }, f.rule?.file ?? "its firestore.rules") : apiSteps({ config, result, entry: e, found, install: input.install });
-    const draft = makeDraft({ finding, found, steps, ...(place && !f.rule ? { place } : {}), commit: repo.commit, changed: repo.changed, version: version(), roles, sure: level, ...(input.also?.keys.has(entryKey(e)) ? { idea: input.also.by } : {}) });
+    const steps = input.firebase ? ruleSteps({ entry: e, found, install: input.install }, f.rule?.file ?? "its firestore.rules") : apiSteps({ config, result, entry: e, found, install: input.install });
+    const draft = makeDraft({ finding, found, steps, ...(place && !f.rule ? { place } : {}), commit: repo.commit, changed: repo.changed, version: version(), roles, sure: level, ...(input.ideas?.keys.has(entryKey(e)) ? { idea: input.ideas.by } : {}) });
     const text = draftText(draft);
     const where = whereTo({ ...(repo.github ? { github: repo.github } : {}), harmless: level === "small" && isHarmless(f.entries), rules, ...(looked ? { looked } : {}), draft: { title: draft.title, text } });
     return { n: f.n, level, sentence: f.sentence, action: f.action, ...(place ? { place } : {}), mark: looked?.marks.get(f.n) ?? { state: "unchecked", reports: [] }, where, draft, text, ...(where.kind === "form" ? { boxes: draftBoxes(draft) } : {}), ...(rules.noAi ? {} : { prompt: promptFor(f.n, draft) }) };

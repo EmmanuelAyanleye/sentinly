@@ -4,7 +4,7 @@
 // Then the reports: with a pretend GitHub, and with every draft's steps followed on a fresh app.
 // And fixes: a real one passes, and one that only looks like it, breaks something or opens something doesn't.
 // And an AI key, with somebody answering in the AI's place: what it suggests is only a hole once a test shows it.
-// Usage: node e2e/contribute-checks.mjs [apps firebase binary drafts fixes ai] (after npm run build; binary needs
+// Usage: node e2e/contribute-checks.mjs [apps firebase binary drafts fixes ai functions] (after npm run build; binary needs
 // npm run build:binary too). drafts, fixes and ai don't
 // need Docker, and the first two need the Firebase CLI and Java.
 import { spawn, spawnSync } from "node:child_process";
@@ -356,6 +356,37 @@ if (groups.includes("ai")) {
   await withAi(() => "not what was asked for", async (key) => {
     const r = await run(planted, here, { with: key });
     check("an AI that answers nonsense changes nothing", r.code === 1 && holes(r.out).length === 3 && /wasn't one Sentinly can use/.test(r.err), r.all);
+  });
+}
+
+if (groups.includes("functions")) {
+  const job = (tries, rest) => ({ kind: "job", job: { run: "publishQuestions", tries, collection: "questions", good: { askerId: "{me}", jobId: "job1", text: "{text}" }, needs: [{ path: "jobs/job1", fields: { ownerId: "{other}", title: "Gardener", pay: 20 } }], ...rest }, why: tries === "fake" ? "It copies every field of a question into the public FAQs." : "It uses jobId and text without looking whether they're there.", file: "functions/index.js", line: 13 });
+  const ideas = [job("fake", { add: { answer: "Yes, it is", answeredBy: "{other}" } }), job("stops", { leave_out: ["jobId", "text"] }), { kind: "read", why: "Nothing limits how many questions somebody can add.", file: "functions/index.js", line: 11 }];
+  await withAi((q) => (q.includes("Suggest up to") ? { ideas } : { answer: "unsure", why: "The files don't say." }), async (key) => {
+    const bad = clone("firebase-jobs", {}, "functions");
+    const broken = clone("firebase-jobs", {}, "functions-broken");
+    writeFileSync(join(broken, "functions", "index.js"), `require("./not-there.js");\n${readFileSync(join(broken, "functions", "index.js"), "utf8")}`);
+    git(broken, "commit", "-qam", "break it");
+    const [r, safe, wont] = await Promise.all([run(bad, ["--yes"], { with: key }), run(clone("firebase-jobs-safe", {}, "functions-safe"), ["--yes"], { with: key }), run(broken, ["--yes"], { with: key })]);
+    check("the fake reply and the stopped job are both proved, by running the function", r.code === 1 && holes(r.out).length === 3 && /make publishQuestions write in somebody else's name, by putting answer and answeredBy in/.test(r.out) && /stop publishQuestions for everyone, by adding a question without jobId and text/.test(r.out) && !/smaller thing/.test(r.out), r.all);
+    check("with rules that say what a question is, neither happens", safe.code === 0 && holes(safe.out).length === 0, safe.all);
+    check("functions that don't start are something to read, and nothing more is called a hole", wont.code === 1 && holes(wont.out).length === 1 && (wont.out.match(/functions\/index\.js:13 /g) ?? []).length === 2, wont.all);
+    // Its steps, the way a maintainer would follow them.
+    spawnSync("npm", ["install", "--no-audit", "--no-fund", "--prefer-offline"], { cwd: join(bad, "functions"), shell: process.platform === "win32" });
+    for (const [what, shows] of [["make publishQuestions", /\n200\n[\s\S]*"answeredBy"[\s\S]*"b-user2"/], ["stop publishQuestions", /\n200\n[\s\S]*\n200\n[\s\S]*It failed[\s\S]*b-user2/]]) {
+      const n = new RegExp(`^ {2}(\\d+)\\. A user can ${what}`, "m").exec(r.out)?.[1];
+      const shown = await run(bad, ["show", String(n)]);
+      const { report } = JSON.parse((await run(bad, ["show", String(n), "--json"])).out);
+      const did = await withEmulator(bad, () => follow(report, { cwd: bad }));
+      check(`the draft's steps show it: ${what}`, did.code === 0 && shows.test(did.out), `${shown.out}\n${did.out}`);
+      if (process.env.SHOW) console.log(shown.out, did.out);
+    }
+    git(bad, "checkout", "-q", "--", ".");
+    const n = Number(/^ {2}(\d+)\. A user can stop/m.exec(r.out)?.[1]);
+    const file = join(bad, "functions", "index.js");
+    writeFileSync(file, readFileSync(file, "utf8").replace("const question = one.data();", "const question = one.data();\n    if (typeof question.jobId !== 'string' || typeof question.text !== 'string') continue;"));
+    const [fixed, other] = [await run(bad, ["verify", String(n)], { with: key }), await run(bad, ["verify", String(n - 1)], { with: key })];
+    check("a function that skips such a question is a fix for the stopped job, and not for the fake reply", fixed.code === 0 && /nothing came of it/.test(fixed.out) && other.code === 1 && /still open/.test(other.out), fixed.all + other.all);
   });
 }
 

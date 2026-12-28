@@ -87,3 +87,13 @@ export function findFirebase(dir: string, folder = "."): FirebaseProject | undef
   const others = [...new Set(found.filter((f) => f.rules !== first.rules && !f.missing && !outside(f)).map((f) => said(f.rules)))];
   return { rules: said(first.rules), others, uses: [...uses].sort() };
 }
+
+/** The folders Cloud Functions are in, from the project's: what firebase.json says, else functions. */
+export function functionFolders(dir: string): string[] {
+  const at = find(dir, "firebase.json")[0];
+  const said = at ? readJson(at).functions : undefined;
+  const sources = (Array.isArray(said) ? said : [said]).map((f) => (f as { source?: unknown } | undefined)?.source).filter((f): f is string => typeof f === "string");
+  const from = at ? dirname(at) : dir;
+  const all = [...(sources.length ? sources : ["functions"])].map((f) => relative(dir, resolve(from, f)).split(sep).join("/") || ".");
+  return [...new Set(all)].filter((f) => !f.startsWith("../") && f !== ".." && !isAbsolute(f) && existsSync(join(dir, f, "package.json")));
+}

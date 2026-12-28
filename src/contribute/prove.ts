@@ -90,7 +90,9 @@ export function prove(first: LockEntry[], second: LockEntry[], assumptions: Assu
     else if (shown) proof.unsettled.push({ ...finding(list), about: list[0]!.action, kind: "shared" });
     else proof.holes.push(finding(list));
   }
-  proof.looks = groups(second.filter((e) => e.colour === "yellow" && again(e))).map(finding);
+  // What the rules alone couldn't tell, like whether a field nobody named does harm, one of the project's functions has shown.
+  const told = new Set(red.flatMap((e) => (e.pass.startsWith("fakes:") ? [`${sameThing(e)}\nextras`] : /^(stops|breaks):/.test(e.pass) ? [`${sameThing(e)}\nhalf`] : [])));
+  proof.looks = groups(second.filter((e) => e.colour === "yellow" && again(e) && !told.has(`${sameThing(e)}\n${e.pass}`))).map(finding);
 
   [...proof.holes, ...proof.unsettled, ...proof.looks].forEach((f, i) => (f.n = i + 1));
 

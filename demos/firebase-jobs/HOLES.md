@@ -1,6 +1,6 @@
 # Planted problems: job board demo
 
-Three problems in [`firestore.rules`](firestore.rules), on purpose. Only J1 is red. For J2 and J3 the rules alone can't show any harm, so Sentinly marks them unsure. The rules don't have comments that say where the problems are, because Sentinly reads the comments.
+Three problems in [`firestore.rules`](firestore.rules), on purpose. Only J1 is red. For J2 and J3 the rules alone can't show any harm, so Sentinly marks them unsure. With `npx sentinly contribute` and an AI key, it runs the function in Docker on a record like that, and then both are red. The rules don't have comments that say where the problems are, because Sentinly reads the comments.
 
 | Id | Rule | What's wrong | Correct behaviour | What Sentinly says |
 |---|---|---|---|---|

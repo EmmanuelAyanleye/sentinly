@@ -40,7 +40,7 @@ export function pullTitle(draft: Draft): string {
 }
 /** "change and delete another user's note" → "changing and deleting another user's note". */
 const gerund = (what: string): string => what.replace(/^(\w+)( and (?:change|delete|read|add|edit|list)\b)?/, (_, verb: string, more?: string) => `${ing(verb)}${more ? ` and ${ing(more.slice(5))}` : ""}`);
-const ing = (verb: string): string => `${/^(get|set|put|let)$/.test(verb) ? verb + verb.at(-1)! : verb.replace(/e$/, "")}ing`;
+const ing = (verb: string): string => `${/^(get|set|put|let|stop)$/.test(verb) ? verb + verb.at(-1)! : verb.replace(/e$/, "")}ing`;
 
 export function pullText(p: PullInput): string {
   const report = p.mark.reports.find((r) => r.open && !r.pull);

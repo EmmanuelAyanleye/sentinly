@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { shareable } from "../ai/share.js";
+import type { BackendInput, Case } from "../firebase/backend.js";
 import { AutoError, canRun, CantStartError } from "../commands/auto.js";
 import { stopWithUs } from "../copy/copy.js";
 import { plain } from "../said.js";
@@ -17,6 +18,8 @@ import type { Hooks, Tested, TestInput } from "./test.js";
 
 /** One test of the repo, on a fresh copy. */
 export type Test = (input: TestInput, hooks: Hooks) => Promise<Tested>;
+/** The project's own Firebase functions, run on some records: twice, each time on a fresh copy. */
+export type Backend = (input: BackendInput) => Promise<Case[][]>;
 
 export interface ContributeOptions {
   cwd?: string;
@@ -36,6 +39,7 @@ export interface ContributeOptions {
   /** For tests: what Docker is like here, and one test of the repo. */
   docker?: () => Promise<string | undefined>;
   runs?: <T>(repo: Repo, use: (test: Test) => Promise<T>) => Promise<T>;
+  backend?: Backend;
   /** Where the AI's key and address are, when there are any. The shell's, unless a test says otherwise. */
   env?: NodeJS.ProcessEnv;
 }
@@ -53,6 +57,8 @@ export interface Ready {
   input: TestInput;
   hooks: Hooks;
   test: Test;
+  /** Only with Docker, and Firestore rules. */
+  backend?: Backend;
 }
 
 /** The repo as it is now, read from a copy of what Git tracks: its print, and what an AI may see of it. */
@@ -136,8 +142,15 @@ export async function withTests<T>(options: ContributeOptions, use: (ready: Read
 
     const input: TestInput = { ...(options.start ? { start: options.start } : {}), ...(options.folder ? { folder: options.folder } : {}), ...(options.ask ? {} : { yes: true }) };
     const hooks: Hooks = { log: (l) => log(forContribute(l)), detail: (l) => detail(plain(l)), ...(options.ask ? { ask: (q: string) => options.ask!(q.replace(/\S[\s\S]*\S/, (all) => forContribute(all))) } : {}) };
+    const inBackend: Backend = (i) =>
+      // A Docker run of its own: only now is it known that the packages of the functions are needed.
+      inDocker({ files, node: 24, firebase: true, steps: stepsFor(files, i.folder) }, log, detail, async (runs) => {
+        const quiet = { log: detail, detail };
+        return [await runs.backend(i, quiet), await runs.backend(i, quiet)];
+      });
+    const backend = what.firebase ? (options.backend ?? (useDocker && !options.runs ? inBackend : undefined)) : undefined;
     const ready = (test: Test, buildFailed?: string): Ready => ({
-      repo, results, files, what, docker: useDocker, input, hooks,
+      repo, results, files, what, docker: useDocker, input, hooks, ...(backend ? { backend } : {}),
       test: async (i, h) => {
         try {
           return await test(i, h);

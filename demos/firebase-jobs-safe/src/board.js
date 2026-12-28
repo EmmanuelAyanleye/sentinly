@@ -12,3 +12,5 @@ export const renameJob = (id, title) => updateDoc(doc(db, "jobs", id), { title }
 export const ask = (jobId, text) => addDoc(collection(db, "questions"), { askerId: auth.currentUser.uid, jobId, text });
 export const myQuestions = () => getDocs(query(collection(db, "questions"), where("askerId", "==", auth.currentUser.uid)));
 export const faqs = (jobId) => getDocs(collection(db, "jobs", jobId, "faqs"));
+/** What a FAQ says on the page. Staff add the answers. */
+export const faqText = (faq) => (faq.answer ? `${faq.text} ${faq.answer} (answered by ${faq.answeredBy})` : faq.text);

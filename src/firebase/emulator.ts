@@ -214,7 +214,14 @@ export interface Answer {
   text: string;
   json: unknown;
 }
-export type Write = { set: string; data: Data; when?: "new" | "there" } | { remove: string; when?: "there" };
+export type Write = { set: string; data: Data; when?: "new" | "there"; /** Instead of data: fields as the database has them. */ wire?: Record<string, Wire> } | { remove: string; when?: "there" };
+/** A write the way Firestore's REST API takes it, for a database's documents. */
+export function writeIn(w: Write, root: string): object {
+  const exists = w.when === undefined ? {} : { currentDocument: { exists: w.when === "there" } };
+  if ("remove" in w) return { delete: `${root}/${w.remove}`, ...exists };
+  const { fields, times } = serverTimes(w.data);
+  return { update: { name: `${root}/${w.set}`, fields: w.wire ?? fieldsToWire(fields) }, ...(times.length ? { updateTransforms: times.map((fieldPath) => ({ fieldPath, setToServerValue: "REQUEST_TIME" })) } : {}), ...exists };
+}
 /** One part of a query: a field that has to be, or has to hold, a value. */
 export interface Filter {
   field: string[];
@@ -285,13 +292,7 @@ export class Emulator {
   }
 
   async write(writes: Write[], as: Asker): Promise<Answer> {
-    const all = writes.map((w) => {
-      const exists = w.when === undefined ? {} : { currentDocument: { exists: w.when === "there" } };
-      if ("remove" in w) return { delete: `${this.root}/${w.remove}`, ...exists };
-      const { fields, times } = serverTimes(w.data);
-      return { update: { name: `${this.root}/${w.set}`, fields: fieldsToWire(fields) }, ...(times.length ? { updateTransforms: times.map((fieldPath) => ({ fieldPath, setToServerValue: "REQUEST_TIME" })) } : {}), ...exists };
-    });
-    const answer = await this.send("POST", `/v1/${this.root}:commit`, { writes: all }, as);
+    const answer = await this.send("POST", `/v1/${this.root}:commit`, { writes: writes.map((w) => writeIn(w, this.root)) }, as);
     if (this.docs && answer.status === 200) {
       for (const w of writes) {
         if ("remove" in w) this.docs.delete(w.remove);
@@ -308,6 +309,20 @@ export class Emulator {
     const each = filters.map((f) => ({ fieldFilter: { field: { fieldPath: fieldPath(f.field) }, op: f.holds ? "ARRAY_CONTAINS" : "EQUAL", value: toWire(f.value) } }));
     const where = each.length > 1 ? { compositeFilter: { op: "AND", filters: each } } : each[0];
     return this.send("POST", `${parent ? this.url(parent) : `/v1/${this.root}`}:runQuery`, { structuredQuery: { from: [{ collectionId: id }], ...(where ? { where } : {}), limit } }, as);
+  }
+
+  /** Everything in the database, by its path. */
+  async all(): Promise<Map<string, Record<string, Wire>>> {
+    const res = await this.send("POST", `/v1/${this.root}:runQuery`, { structuredQuery: { from: [{ allDescendants: true }] } }, "admin");
+    if (res.status !== 200 || !Array.isArray(res.json)) throw new EmulatorError("Firebase's emulator doesn't say what's in the database");
+    const docs = (res.json as Array<{ document?: { name: string; fields?: Record<string, Wire> } }>).flatMap((r) => (r.document ? [r.document] : []));
+    return new Map(docs.map((d) => [d.name.slice(d.name.indexOf("/documents/") + 11), d.fields ?? {}]));
+  }
+
+  /** Take everything out of it. */
+  async clear(): Promise<void> {
+    if ((await this.send("DELETE", `/emulator/v1/${this.root}`, undefined, "admin")).status !== 200) throw new EmulatorError("Firebase's emulator doesn't empty its database");
+    this.docs?.clear();
   }
 
   /** The same request as in another run, with the same documents there and nothing else. Its status. */

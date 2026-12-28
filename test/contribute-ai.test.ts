@@ -3,6 +3,8 @@ import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { formatContribute, formatShow, rewordDraft, runContribute, runShow, type ContributeOptions } from "../src/commands/contribute.js";
+import { runVerify } from "../src/commands/contribute-fix.js";
+import type { BackendInput, Case } from "../src/firebase/backend.js";
 import { NotStartedError } from "../src/contribute/source.js";
 import type { Tested, TestInput } from "../src/contribute/test.js";
 import type { LockEntry } from "../src/lock/entries.js";
@@ -168,6 +170,67 @@ describe("AI in reading the code", () => {
     const r = await go(reading([{ kind: "route", action: "GET /../../etc/passwd", why: "This goes outside the app." }, { kind: "field", fields: ["a b"], why: "Not a name for a field." }, { kind: "body", action: "POST /notes/{id}/move", body: { a: "x".repeat(4000) }, why: "Too long to send." }, "nothing"]), { test: app(() => [moved]) });
     expect(r.inputs).toHaveLength(2);
     expect((r.outcome as Done).ideas).toBeUndefined();
+  });
+});
+
+describe("AI in reading a project's functions", () => {
+  const REPO = { "firebase.json": '{ "firestore": { "rules": "firestore.rules" } }', "firestore.rules": "rules_version = '2';\nservice cloud.firestore {\n  match /databases/{database}/documents {\n    match /questions/{id} {\n      allow create: if request.auth != null;\n    }\n  }\n}\n", "functions/package.json": '{ "dependencies": { "firebase-functions": "6" } }', "functions/index.js": "exports.publish = onSchedule(\"every 5 minutes\", copyAll);\n" };
+  const rule = { file: "firestore.rules", line: 5, match: "/questions/{id}", allow: "allow create: if request.auth != null", fix: "Say which fields may be sent." };
+  const add = (over: Partial<LockEntry>) => entry({ action: "POST /questions", target: "own", op: "create", rule, ...over });
+  const RULES = [add({ colour: "green", why: "allowed on its own record" }), add({ pass: "extras", colour: "yellow", why: "unsure: the rule accepts fields nobody named" }), add({ pass: "half", stuck: ["text"], colour: "yellow", why: "unsure: the rule accepts it without text, and backend code that reads it may fail" })];
+  const job = (over: object) => ({ kind: "job", job: { run: "publish", collection: "questions", good: { askerId: "{me}", text: "{text}" }, ...over }, why: "It copies all of the question.", file: "functions/index.js", line: 1 });
+  const FAKE = job({ tries: "fake", add: { answeredBy: "{other}" } });
+  const STOPS = job({ tries: "stops", leave_out: ["text"] });
+  const bad = { path: "questions/a-user1", fields: { askerId: "a-user1" }, write: {} };
+  const shownFake: Case = { result: "shown", shown: { run: "publish", folder: "functions", tries: "fake", needs: [], bad, wrote: { path: "faqs/1", fields: { answeredBy: "b-user2" } }, names: ["answeredBy"], open: true } };
+  const shownStop: Case = { result: "shown", shown: { run: "publish", folder: "functions", tries: "stops", needs: [], bad, good: { ...bad, path: "questions/b-user2" }, error: "TypeError: no text" } };
+  const nothing: Case = { result: "nothing", refused: false, why: "publish gets past that record" };
+  const rulesRun = async (): Promise<Tested> => ({ ...tested(RULES), config: "version: 1\nframework: firebase\nfirebase:\n  rules: firestore.rules\n", firebase: true });
+  const scan = (ideas: object[], runs: Case[][] | Error, over: Partial<ContributeOptions> = {}) => {
+    const given: BackendInput[] = [];
+    return go((q) => (q.text.includes("Suggest up to") ? { ideas } : {}), { files: REPO as never, test: rulesRun, backend: async (i) => { given.push(i); if (runs instanceof Error) throw runs; return runs; }, ...over }).then((r) => ({ ...r, o: r.outcome as Exclude<typeof r.outcome, Error>, given }));
+  };
+
+  it("calls it a hole when the function did harm both times, instead of a rule to look at", async () => {
+    const { o, given } = await scan([FAKE, STOPS], [[shownFake, shownStop], [shownFake, shownStop]]);
+    expect(given).toEqual([{ rules: "firestore.rules", folder: "functions", ideas: [expect.objectContaining({ tries: "fake" }), expect.objectContaining({ tries: "stops" })] }]);
+    expect(o.holes.map((h) => h.sentence)).toEqual(["A user can make publish write in somebody else's name, by putting answeredBy in a question they add.", "A user can stop publish for everyone, by adding a question without text."]);
+    expect([o.looks, o.exit]).toEqual([[], 1]);
+    expect(o.ideas!.tried.map((t) => t.result)).toEqual(["shown", "shown"]);
+    const [fake, stop] = o.reports;
+    expect(fake!.draft.proof).toContain("wrote `faqs/1`, which anybody can read");
+    expect(fake!.draft.credit).toContain("An AI (small) suggested trying this");
+    expect(stop!.draft.proof).toContain("failed: `TypeError: no text`");
+    expect(stop!.draft.fix).toContain("have `publish` go on with the next one");
+    expect(stop!.draft.steps.lines.at(-2)!.code).toContain('(cd functions && FIRESTORE_EMULATOR_HOST=localhost:8080');
+  });
+
+  it("drops what happened once, and leaves the rule as it was", async () => {
+    const { o } = await scan([STOPS], [[shownStop], [nothing]]);
+    expect([o.holes, o.dropped.length, o.looks.length, o.exit]).toEqual([[], 1, 2, 0]);
+  });
+
+  it("lists it as worth reading when the functions don't start, or there's no Docker", async () => {
+    for (const { o } of [await scan([FAKE], new NotStartedError("Its packages didn't install.")), await scan([FAKE], [[{ result: "untested", why: "The functions don't start: nothing.js" }], [nothing]]), await scan([FAKE], [], { backend: undefined })]) {
+      expect([o.holes, o.exit]).toEqual([[], 0]);
+      expect(o.ideas!.tried).toEqual([expect.objectContaining({ result: "untested" })]);
+      expect(formatContribute(o)).toMatch(/Worth reading, from small\..*isn't a finding/);
+    }
+  });
+
+  it("runs none of them without a key", async () => {
+    const { o, given, asked } = await scan([FAKE], [[shownFake], [shownFake]], { env: {} });
+    expect([given, asked, o.holes, o.looks.length, o.ideas]).toEqual([[], [], [], 2, undefined]);
+  });
+
+  it("checks a fix by running the function again", async () => {
+    const { cwd, home } = await scan([STOPS], [[shownStop], [shownStop]]);
+    writeFileSync(join(cwd, "functions", "index.js"), "// skips what it can't use\n");
+    const again = (runs: Case[][]) => runVerify("1", { cwd, home, yes: true, docker: async () => undefined, runs: (_r, use) => use(rulesRun), backend: async () => runs });
+    expect(await again([[nothing], [nothing]])).toMatchObject({ passed: true, hole: "closed", rows: [expect.objectContaining({ before: "allowed, and publish failed on it and did nothing for anybody else", after: "allowed, and nothing came of it: publish gets past that record" })] });
+    expect(await again([[nothing], [shownStop]])).toMatchObject({ passed: false, hole: "open" });
+    expect(await again([[{ result: "untested", why: "It fails on an ordinary record too" }], [nothing]])).toMatchObject({ passed: false, hole: "untested", exit: 2 });
+    await expect(runVerify("1", { cwd, home, yes: true, docker: async () => undefined, runs: (_r, use) => use(rulesRun) })).rejects.toThrow(/only run with Docker/);
   });
 });
 

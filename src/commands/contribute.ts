@@ -4,7 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { Ai } from "../ai/ask.js";
-import { API_SHAPE, API_WAYS, ideasFor } from "../ai/ideas.js";
+import { API_SHAPE, API_WAYS, ideasFor, JOB_SHAPE, JOB_WAYS } from "../ai/ideas.js";
 import { aiFrom } from "../ai/settings.js";
 import { adviceOn, howToStart } from "../ai/setup.js";
 import { shareable } from "../ai/share.js";
@@ -13,6 +13,7 @@ import { copyLimits } from "../copy/run.js";
 import { prove, type Proof } from "../contribute/prove.js";
 import { lookOnGitHub, sayReport, isTaken, type GitHubOptions, type Looked } from "../contribute/github.js";
 import { tryIdeas, type Further, type Tried } from "../contribute/ideas.js";
+import { tryJobs, type SavedJob } from "../contribute/jobs.js";
 import { findingOf, installFor, placesIn, reportOn, reworded, sayMark, type Reportable } from "../contribute/report.js";
 import { readRules, sayRules, type ProjectRules } from "../contribute/rules.js";
 import { forContribute, lookAt, withTests, type ContributeOptions, type Ready } from "../contribute/run.js";
@@ -20,6 +21,7 @@ import { ContributeError, NotStartedError, printOf, repoAt, stepsFor, type Repo 
 import { folderFor, readResults, RESULTS, saveBeside, saveResults } from "../contribute/store.js";
 import type { Tested } from "../contribute/test.js";
 import { clean } from "../contribute/text.js";
+import { functionFolders } from "../firebase/project.js";
 import { plain } from "../said.js";
 import { sayNothingShown } from "../report/findings.js";
 import { ME } from "../version.js";
@@ -95,7 +97,7 @@ export async function runContribute(options: ContributeOptions = {}): Promise<Co
   }
 }
 
-async function scan({ repo, results, files, what, docker, input, hooks, test }: Ready, rules: ProjectRules, options: ContributeOptions, log: (l: string) => void, detail: (l: string) => void, help?: { ai: Ai; files: Map<string, string> }): Promise<ContributeOutcome> {
+async function scan({ repo, results, files, what, docker, input, hooks, test, backend }: Ready, rules: ProjectRules, options: ContributeOptions, log: (l: string) => void, detail: (l: string) => void, help?: { ai: Ai; files: Map<string, string> }): Promise<ContributeOutcome> {
   for (const line of sayRules(rules)) log(line);
   if (repo.changed) log("This clone has changes that aren't committed. What's tested is how it is now, with them.");
   const first = await test(input, hooks);
@@ -103,12 +105,15 @@ async function scan({ repo, results, files, what, docker, input, hooks, test }: 
   const second = await test({ config: first.config, yes: true }, { log: detail, detail });
   const known = { rules, install: what.firebase ? [] : installFor(stepsFor(files, what.folder)), placeOf: what.firebase ? () => undefined : placesIn(files, what.folder) };
   const how = { ...(options.start ? { start: options.start } : {}), ...(options.folder ? { folder: options.folder } : {}) };
-  const ideas = help?.files.size && !what.firebase ? await ideasFor(help.ai, whatWasSeen(first, second), { ways: API_WAYS, shape: API_SHAPE, words: wordsOf(second), always: PACKAGE }, help.files) : [];
-  const further: Further = ideas.length ? await tryIdeas(ideas, first, second, (config) => test({ config, yes: true }, { log: detail, detail }), log) : { first, second, tried: [] };
-  return await finish(repo, results, docker, further, known, { print: printOf(files), how, ...(further.tried.length ? { ideas: { by: help!.ai.settings.model, tried: clean(further.tried) } } : {}) }, { ...fromEnv(), log, ...options.github });
+  const about = () => (what.firebase ? { ways: JOB_WAYS, shape: JOB_SHAPE, words: wordsOf(second), always: RULES_AND_FUNCTIONS(functionFolders(files)) } : { ways: API_WAYS, shape: API_SHAPE, words: wordsOf(second), always: PACKAGE });
+  const ideas = help?.files.size ? await ideasFor(help.ai, whatWasSeen(first, second), about(), help.files) : [];
+  const further: Further & { jobs?: SavedJob[] } = !ideas.length ? { first, second, tried: [] } : what.firebase ? await tryJobs(ideas, first, second, files, backend, log) : await tryIdeas(ideas, first, second, (config) => test({ config, yes: true }, { log: detail, detail }), log);
+  return await finish(repo, files, results, docker, further, known, { print: printOf(files), how, ...(further.tried.length ? { ideas: { by: help!.ai.settings.model, tried: clean(further.tried) } } : {}) }, { ...fromEnv(), log, ...options.github });
 }
 
 const PACKAGE = /^(.*\/)?package\.json$/;
+/** The rules, and what's in the folders with functions: the code that uses what people add. */
+const RULES_AND_FUNCTIONS = (folders: string[]): RegExp => new RegExp(`(^|/)firestore\\.rules$${folders.filter((f) => f !== ".").map((f) => `|^${f.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}/.*\\.[cm]?[jt]s$`).join("")}`);
 /** What the app's records are called, to find the code about them. */
 const wordsOf = (t: Tested): string[] => [...new Set(t.result.actions.flatMap((a) => a.split(/[ /]/).filter((p) => p && !p.startsWith("{") && !/^([A-Z]+|api|v\d+)$/.test(p))))];
 
@@ -136,7 +141,7 @@ function sayAbout(looked: Looked): string[] {
 /** What both runs showed. A token is something other websites don't get sent along, and a cookie is. */
 export const proofOf = (first: Tested, second: Tested, doubts?: Set<string>): Proof => prove(first.lock.entries, second.lock.entries, second.assumptions, (parse(first.config) as { auth?: { type?: string } } | null)?.auth?.type !== "cookie", doubts);
 
-async function finish(repo: Repo, folder: string, docker: boolean, { first, second, also }: Further, known: Pick<Parameters<typeof reportOn>[0], "install" | "placeOf" | "rules">, tested: Pick<ContributeOutcome, "print" | "how" | "ideas">, github: GitHubOptions): Promise<ContributeOutcome> {
+async function finish(repo: Repo, files: string, folder: string, docker: boolean, { first, second, also, ideaKeys, jobs = [] }: Further & { jobs?: SavedJob[] }, known: Pick<Parameters<typeof reportOn>[0], "install" | "placeOf" | "rules">, tested: Pick<ContributeOutcome, "print" | "how" | "ideas">, github: GitHubOptions): Promise<ContributeOutcome> {
   const proof = clean(proofOf(first, second, also?.doubts));
   const { result } = second;
   const skipped = result.skipped.length;
@@ -147,7 +152,7 @@ async function finish(repo: Repo, folder: string, docker: boolean, { first, seco
     looked = await lookOnGitHub(repo.github, repo.commit, findings, { ...github, ownContact: Boolean(known.rules.contact) });
   }
   const unchecked = !findings.length ? undefined : repo.github ? looked?.problem : "This clone isn't from GitHub";
-  const reports = clean(reportOn({ repo, proof, config: first.config, result, firebase: second.firebase, ...(also ? { also: { config: also.tested.config, result: also.tested.result, keys: also.keys, by: tested.ideas!.by } } : {}), ...(looked ? { looked } : {}), ...known }));
+  const reports = clean(reportOn({ repo, proof, config: first.config, result, firebase: second.firebase, ...(also ? { also: { config: also.tested.config, result: also.tested.result, keys: also.keys } } : {}), ...(ideaKeys && tested.ideas ? { ideas: { by: tested.ideas.by, keys: ideaKeys } } : {}), ...(looked ? { looked } : {}), ...known, ...(jobs[0] ? { install: installFor(stepsFor(files, jobs[0].folder)) } : {}) }));
   const outcome: ContributeOutcome = {
     repo: plain(repo.name),
     commit: repo.commit,
@@ -171,6 +176,7 @@ async function finish(repo: Repo, folder: string, docker: boolean, { first, seco
     "sentinly.yml": first.config,
     "runs/1.json": JSON.stringify(first.result, null, 2) + "\n",
     "runs/entries.json": JSON.stringify([first.lock.entries, second.lock.entries]) + "\n",
+    "runs/jobs.json": JSON.stringify(jobs, null, 2) + "\n",
     "runs/2.json": JSON.stringify(second.result, null, 2) + "\n",
     ...Object.fromEntries(reports.map((r) => [`drafts/${r.n}.md`, draftFile(r)])),
   });

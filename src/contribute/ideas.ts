@@ -105,7 +105,7 @@ function together(base: Tested, more: Tested, keys: Set<string>, ideas: Iterable
 function outcomeOf(idea: Idea, used: boolean, last: Tested | undefined, held: Set<string>): Tried {
   const { way, why, place } = idea;
   const tell = (what: string, result: Tried["result"]): Tried => ({ why, ...(place ? { place } : {}), what, result });
-  if (way.kind === "read") return tell("Sentinly can't test this", "untested");
+  if (way.kind === "read" || way.kind === "job") return tell("Sentinly can't test this", "untested");
   if (!used) return tell("It was tried already, or Sentinly can't try it", "untested");
   const what = way.kind === "field" ? `Sent ${way.fields.join(", ")} along` : `Tried ${way.action}${way.kind === "body" ? " with a body from the AI" : ""}`;
   if (!last) return tell(`${what}, and the test didn't get through`, "untested");
@@ -118,6 +118,8 @@ export interface Further {
   first: Tested;
   second: Tested;
   tried: Tried[];
+  /** Entries an AI had the idea for. */
+  ideaKeys?: Set<string>;
   /** The run that what's new is from, and which entries those are. */
   also?: { tested: Tested; keys: Set<string>; doubts: Set<string> };
 }
@@ -139,7 +141,7 @@ export async function tryIdeas(ideas: Idea[], first: Tested, second: Tested, tes
     const fourth = await test(config);
     const now = new Set(plain(fourth).lock.entries.filter((e) => e.colour === "red").map(entryKey));
     const [a, b] = [plain(third), plain(fourth)];
-    return { first: together(first, a, keys, used), second: together(second, b, keys, used), tried: done(fourth, new Set([...keys].filter((k) => now.has(k)))), also: { tested: b, keys, doubts } };
+    return { first: together(first, a, keys, used), second: together(second, b, keys, used), tried: done(fourth, new Set([...keys].filter((k) => now.has(k)))), ideaKeys: keys, also: { tested: b, keys, doubts } };
   } catch (err) {
     log(`The ideas couldn't be tested: ${(err as Error).message.split("\n")[0]}`);
     return { ...as, tried: done().map((t) => ({ ...t, result: "untested" as const })) };
