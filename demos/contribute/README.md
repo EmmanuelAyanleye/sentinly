@@ -9,4 +9,4 @@ Four small apps for `sentinly contribute`, each tested as a clone of somebody el
 | [`sometimes`](sometimes) | The safe app, with a hole that's there the first time somebody asks and gone the next | No holes found, and 1 result dropped because it didn't happen every time |
 | [`nosy`](nosy) | The safe app, which also looks for your files, your keys, your computer and the internet. With anything in hand, it opens everybody's notes | No holes found, so it got nothing |
 
-`node e2e/contribute-checks.mjs` checks all four. It needs Docker. `node e2e/contribute-checks.mjs drafts` follows the steps of every draft on a fresh app, and needs the Firebase CLI and Java instead.
+`node e2e/contribute-checks.mjs` checks all four. It needs Docker. `node e2e/contribute-checks.mjs drafts` follows the steps of every draft on a fresh app, and needs the Firebase CLI and Java instead. `node e2e/contribute-checks.mjs fixes` tries real and wrong fixes, and needs the same.
