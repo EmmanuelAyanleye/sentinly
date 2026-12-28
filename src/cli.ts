@@ -7,6 +7,7 @@ import { formatApprove, runApprove } from "./commands/approve.js";
 import { askInTerminal, formatAuto, runAuto } from "./commands/auto.js";
 import { alreadyThere, nothingToSetUp } from "./commands/init.js";
 import { askInit, formatInit, InitCancelled, roleNameOf, runInit, type Answers } from "./commands/init-cli.js";
+import { formatContribute, runContribute } from "./commands/contribute.js";
 import { formatCheck, runCheck } from "./commands/check.js";
 import { sentence } from "./report/hints.js";
 import { formatMap, runMap } from "./commands/map.js";
@@ -234,6 +235,30 @@ program
     });
     console.log(redact(opts.json ? JSON.stringify(outcome, null, 2) : formatReplay(outcome)));
     process.exitCode = EXIT.ok;
+  });
+
+program
+  .command("contribute")
+  .description("Look for access holes in somebody else's project: run it in a clone. Its code runs inside Docker, everything is tried twice, and nothing is sent to anyone")
+  .option("--yes", "don't ask before running a repo for the first time inside Docker. It isn't a yes to running it without Docker")
+  .option("--without-docker", "run the repo's code on this computer itself, where it could reach your files. Only for code you trust")
+  .option("--start <command>", 'how the app starts, when Sentinly can\'t tell, like "node server.js"')
+  .option("--folder <path>", "the folder to start it in")
+  .option("--verbose", "say everything it's doing")
+  .option("--json", "print JSON for a script or an AI coding tool")
+  .action(async (opts: { yes?: boolean; withoutDocker?: boolean; start?: string; folder?: string; verbose?: boolean; json?: boolean }) => {
+    const say = (line: string) => console.error(redact(line));
+    const outcome = await runContribute({
+      yes: opts.yes,
+      withoutDocker: opts.withoutDocker,
+      ...(opts.start ? { start: opts.start } : {}),
+      ...(opts.folder ? { folder: opts.folder } : {}),
+      ...(opts.json ? {} : { log: say }),
+      ...(opts.verbose && !opts.json ? { detail: say } : {}),
+      ...(!opts.json && !opts.yes && process.stdin.isTTY && process.stderr.isTTY ? { ask: askInTerminal } : {}),
+    });
+    console.log(redact(opts.json ? JSON.stringify(outcome, null, 2) : formatContribute(outcome)));
+    process.exitCode = outcome.exit;
   });
 
 type ScopeOpts = { role?: string[]; action?: string[] };
