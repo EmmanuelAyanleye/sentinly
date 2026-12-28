@@ -7,6 +7,7 @@ import { canRun, formatAuto, runAuto } from "../src/commands/auto.js";
 import { copyProject } from "../src/copy/copy.js";
 import { findApi } from "../src/copy/project.js";
 import { filterSettings, settingsFor } from "../src/copy/settings.js";
+import { isDownload } from "../src/contribute/docker.js";
 import { mayUse22 } from "../src/contribute/source.js";
 import { whatFailed } from "../src/said.js";
 import { tempDir } from "./helpers.js";
@@ -111,6 +112,9 @@ describe("which Node.js the packages are installed with", () => {
     expect(mayUse22(project({}), ".")).toBe(true);
     expect(mayUse22(project({ engines: { node: ">=18" } }), ".")).toBe(true);
     expect(mayUse22(project({ engines: { node: ">=24" } }), ".")).toBe(false);
+    // Nor when it's the internet that didn't work out.
+    expect(["It wasn't done after 20 minutes, so it was stopped.", "npm error code ETIMEDOUT"].every(isDownload)).toBe(true);
+    expect(isDownload('error: #error "C++20 or later required."')).toBe(false);
   });
 });
 

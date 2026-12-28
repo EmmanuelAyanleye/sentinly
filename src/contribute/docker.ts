@@ -227,7 +227,7 @@ export async function inDocker<T>(job: DockerJob, log: (l: string) => void, deta
         log(step.what === "packages" ? "Installing its packages inside Docker" : "Building it inside Docker");
         const failed = await runStep(work, step, detail);
         if (failed === undefined) continue;
-        if (step.what === "packages") throw new InstallError(`Its packages didn't install, so nothing was tested. This is what ${step.tries[0]!.split(" ")[0]} said:\n${failed}`);
+        if (step.what === "packages") throw new (isDownload(failed) ? ContributeError : InstallError)(`Its packages didn't install, so nothing was tested. This is what ${step.tries[0]!.split(" ")[0]} said:\n${failed}`);
         buildFailed = failed;
         detail(`The build failed, so it's tried without:\n${failed}`);
       }
@@ -261,6 +261,10 @@ export async function inDocker<T>(job: DockerJob, log: (l: string) => void, deta
   }
 }
 
+const TOO_LONG = "It wasn't done after";
+/** Packages that were slow to come, or didn't: another version of Node.js won't change that. */
+export const isDownload = (failed: string): boolean => failed.startsWith(TOO_LONG) || /\b(ETIMEDOUT|ECONNRESET|ENOTFOUND|EAI_AGAIN|ERR_SOCKET_TIMEOUT|ERR_PNPM_META_FETCH_FAIL)\b/.test(failed);
+
 /** Undefined when one of its commands worked, else what the first one said. */
 async function runStep(container: string, step: Step, detail: (l: string) => void): Promise<string | undefined> {
   const env = { ...INSTALL_ENV, ...(step.what === "packages" ? { CI: "true" } : {}) };
@@ -271,7 +275,7 @@ async function runStep(container: string, step: Step, detail: (l: string) => voi
     const r = await docker(["exec", ...flags, "-w", `${REPO}/${step.folder}`, container, ...command.split(" ")], { minutes: MINUTES[step.what] });
     if (r.code === 0) return undefined;
     // The program outside is gone, but what it started in there isn't.
-    if (r.late) return `It wasn't done after ${MINUTES[step.what]} minutes, so it was stopped.`;
+    if (r.late) return `${TOO_LONG} ${MINUTES[step.what]} minutes, so it was stopped.`;
     first ??= r.code === 137 ? `It ran out of memory.\n${tail(r.output)}` : whatFailed(r.output);
   }
   return first;
