@@ -1,9 +1,5 @@
 # Changelog
 
-## Unreleased
-
-- On a slow computer, a Firestore run could leave Firebase's emulator running after it finished. It's stopped every time now.
-
 ## 0.1.2 (2026-12-28)
 
 Please update. In 0.1.0 and 0.1.1, an app that deletes or copies over files in its own `node_modules` while it's being tested could change your real packages.
@@ -14,6 +10,7 @@ Please update. In 0.1.0 and 0.1.1, an app that deletes or copies over files in i
 - Firestore: when a rule has two halves joined by `||` and only one was tested, the report says which part to check yourself. ([#32](https://github.com/EmmanuelAyanleye/sentinly/pull/32))
 - Firestore: records that don't have a field the rule asks about are tried too. ([#34](https://github.com/EmmanuelAyanleye/sentinly/pull/34))
 - The throwaway copy is harder to get out of. Node's own options, like the ones that write logs and profiles, can't write outside it, and neither can code that changes Node's built-in functions. ([#31](https://github.com/EmmanuelAyanleye/sentinly/pull/31), [#33](https://github.com/EmmanuelAyanleye/sentinly/pull/33))
+- On a slow computer, a Firestore run could leave Firebase's emulator running after it finished. It's stopped every time now.
 
 After you update, `check` may list some routes as new. Those are ones 0.1.1 couldn't see.
 
