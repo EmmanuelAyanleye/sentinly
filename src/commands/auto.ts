@@ -330,6 +330,21 @@ async function startFirebase(dir: string, project: FirebaseProject, options: Aut
   return { kind: "map", map, copy: true, firebase: true, assumptions: map.assumptions, report: map.report, exit: 0 };
 }
 
+const needsDatabase = (database: string): string =>
+  `Your app keeps its data in ${database}. The one-command way needs a database it can throw away, and so far it can only do that for apps whose database is a file. Nothing was started or changed. ${GUIDED}`;
+
+/**
+ * Whether this is a project the one command knows how to run, only from reading its files. Throws what
+ * it would say itself. Gives back the API's folder, or that it's Firestore's rules that get tested.
+ */
+export function canRun(dir: string, options: Pick<AutoOptions, "folder" | "start"> = {}): { folder: string; firebase: boolean } {
+  if (firebaseOf(dir, options)) return { folder: ".", firebase: true };
+  const project = projectOf(dir, options.folder);
+  if (project.serverDatabase) throw new AutoError(needsDatabase(project.serverDatabase));
+  if (!options.start && !project.commands.length) throw new AutoError(`Sentinly couldn't tell how your app starts. Say how, like: ${ME} --start "node server.js"`);
+  return { folder: project.folder, firebase: false };
+}
+
 export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
   const dir = options.cwd ?? process.cwd();
   const log = options.log ?? (() => {});
@@ -366,7 +381,7 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
   if (rules) return startFirebase(dir, rules, options, log, detail);
   const project = projectOf(dir, options.folder);
   if (project.serverDatabase) {
-    throw new AutoError(`Your app keeps its data in ${project.serverDatabase}. The one-command way needs a database it can throw away, and so far it can only do that for apps whose database is a file. Nothing was started or changed. ${GUIDED}`);
+    throw new AutoError(needsDatabase(project.serverDatabase));
   }
   startsOf(dir, project, options);
   const unplaced = project.detected.hidden?.length ?? 0;
