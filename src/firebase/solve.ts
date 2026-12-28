@@ -874,7 +874,47 @@ function mend({ expr: e, env, not }: Leaf, st: State, wish: Wishes): State[] {
     const ref = refOf(e, env, st);
     if (ref) set(ref, !not);
   }
-  return out.filter((s): s is State => s !== undefined);
+  const made = out.filter((s): s is State => s !== undefined);
+  if (made.length || now !== undefined) return made;
+  // It reads something that isn't there, which is an error to Firestore. Filled in, the emulator can
+  // answer. Only for what can't be worked out here: the rest is known not to hold.
+  const filled = missingIn(e, env, st).reduce<State | undefined>((s, { ref, type }) => s && (put(s, ref, sample(nameOf(ref), type), wish) ?? s), st);
+  return filled && filled !== st && holds(e, env, filled) === undefined ? [filled] : [];
+}
+
+/** The fields a condition reads that aren't in the records, and a type where what's done with them says. */
+function missingIn(e: Expr, env: Env, st: State, type?: string): Array<{ ref: Ref; type?: string }> {
+  const ref = refOf(e, env, st);
+  if (ref && ref.path.length && ref.in !== "var" && ref.in !== "token") return valueAt(st, ref) === undefined ? [{ ref, ...(type ? { type } : {}) }] : [];
+  const on = (x: Expr | undefined, t?: string) => (x ? missingIn(x, env, st, t) : []);
+  const mine = callsOwn(e, env);
+  if (mine) return missingIn(mine.result, mine.env, st, type);
+  const b = e.k === "id" ? env.bound?.get(e.name) : undefined;
+  if (b) return missingIn(b.expr, b.env, st, type);
+  switch (e.k) {
+    case "bin": {
+      const number = (x: Expr): boolean => (x.k === "lit" && typeof x.v === "number") || (x.k === "bin" && /^[-*/%]$/.test(x.op)) || (x.k === "bin" && x.op === "+" && (number(x.a) || number(x.b)));
+      const t = e.op !== "in" && (/^[-*/%]$/.test(e.op) || number(e.a) || number(e.b) || (e.op === "+" && type === "number")) ? "number" : undefined;
+      return [...on(e.a, t), ...on(e.b, t)];
+    }
+    case "un":
+    case "is":
+      return on(e.e);
+    case "get":
+      return on(e.of);
+    case "idx":
+      return [...on(e.of), ...on(e.i)];
+    case "slice":
+      return on(e.of, "string");
+    case "call":
+      return [...(e.fn.k === "get" ? on(e.fn.of, /^(split|matches|replace|lower|upper|trim)$/.test(e.fn.name) ? "string" : undefined) : []), ...e.args.flatMap((a) => on(a))];
+    case "list":
+      return e.items.flatMap((x) => on(x));
+    case "path":
+      return e.parts.flatMap((x) => (typeof x === "string" ? [] : on(x)));
+    default:
+      return [];
+  }
 }
 
 /** A value on the wanted side of this one. */
@@ -980,8 +1020,11 @@ function safely<T>(run: () => T): T | undefined {
   }
 }
 
+/** The parts of a way that aren't known to hold in this state. */
+export const unmet = (way: Leaf[], st: State): Leaf[] => way.filter((l) => safely(() => read(l.expr, l.env, st).v) !== !l.not);
+
 /** Change one state until every part of one way holds. */
-function mendAll(way: Leaf[], st: State, wish: Wishes, most: number): { state: State; left: number }[] {
+export function mendAll(way: Leaf[], st: State, wish: Wishes, most: number): { state: State; left: number; open: boolean }[] {
   let front: State[] = [st];
   for (let round = 0; round < 3; round++) {
     let moved = false;
@@ -996,15 +1039,20 @@ function mendAll(way: Leaf[], st: State, wish: Wishes, most: number): { state: S
     }
     if (!moved) break;
   }
-  const missing = (s: State) => way.filter((l) => safely(() => read(l.expr, l.env, s).v) !== !l.not).length;
-  return front.map((state) => ({ state, left: missing(state) })).sort((a, b) => a.left - b.left);
+  return front
+    .map((state) => {
+      const missing = unmet(way, state);
+      return { state, left: missing.length, open: missing.length > 0 && missing.every((l) => holds(l.expr, l.env, state) === undefined) };
+    })
+    .sort((a, b) => a.left - b.left);
 }
 
 /**
  * States where the condition holds for this caller, nearest first, or as near to it as can be.
- * "sure" says every part of it is known to hold.
+ * "sure" says every part of it is known to hold. "open" says the only parts that aren't are ones this
+ * can't work out at all: whoever does know the rules' language may still say yes.
  */
-export function solve(e: Expr | undefined, env: Env, st: State, wish: Wishes = {}, most = 6): Array<{ state: State; sure: boolean }> {
+export function solve(e: Expr | undefined, env: Env, st: State, wish: Wishes = {}, most = 6): Array<{ state: State; sure: boolean; open?: boolean }> {
   if (!e || holds(e, env, st)) return [{ state: st, sure: true }];
   const all = waysOf(e, env).flatMap((way) => mendAll(way, st, wish, most).slice(0, 2));
   const seen = new Set<string>();
@@ -1015,5 +1063,5 @@ export function solve(e: Expr | undefined, env: Env, st: State, wish: Wishes = {
       return seen.has(key) ? false : seen.add(key);
     })
     .slice(0, most)
-    .map(({ state, left }) => ({ state, sure: left === 0 }));
+    .map(({ state, left, open }) => ({ state, sure: left === 0, ...(open ? { open } : {}) }));
 }
