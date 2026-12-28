@@ -385,8 +385,8 @@ async function startOnce(rules: string, tools: Tools, log: (line: string) => voi
     // Ctrl+C is how it's meant to be stopped: it closes the database it started.
     kill("SIGINT");
     await Promise.race([ended, new Promise((ok) => setTimeout(ok, 10_000))]);
-    // The emulator is in a group of its own.
-    if (!WINDOWS && !over) spawnSync("pkill", ["-KILL", "-f", "--", started], { stdio: "ignore" });
+    // The emulator is in a group of its own, and the CLI ends without it when it takes more than 4 seconds.
+    if (!WINDOWS) spawnSync("pkill", ["-KILL", "-f", "--", started], { stdio: "ignore" });
     kill("SIGKILL");
     await Promise.race([ended, new Promise((ok) => setTimeout(ok, 2_000))]);
     rmSync(dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });

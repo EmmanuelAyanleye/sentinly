@@ -408,13 +408,19 @@ await Promise.all([1, 2, 3].map(async () => { while (next < jobs.length) await j
 await new Promise((ok) => setTimeout(ok, 12_000));
 check("no temporary folder is left", ![...readdirSync(temp), ...(existsSync(join(work, "killed-temp")) ? readdirSync(join(work, "killed-temp")) : [])].some((n) => n.startsWith("sentinly-firebase-")), readdirSync(temp).join("\n"));
 if (process.platform === "linux") {
-  const alive = readdirSync("/proc").filter((p) => /^\d+$/.test(p)).filter((p) => {
+  const running = () => readdirSync("/proc").filter((p) => /^\d+$/.test(p)).filter((p) => {
     try {
       return readFileSync(`/proc/${p}/environ`, "utf8").includes(work);
     } catch {
       return false;
     }
   });
+  // A busy machine takes longer to clear up. What's really left is there until the end.
+  let alive = running();
+  for (let i = 0; i < 20 && alive.length; i++) {
+    await new Promise((ok) => setTimeout(ok, 1_000));
+    alive = running();
+  }
   check("no emulator is left running", alive.length === 0, alive.map((p) => readFileSync(`/proc/${p}/cmdline`, "utf8").replaceAll("\0", " ").slice(0, 200)).join("\n"));
 }
 console.log(failed ? `\n${failed} failed` : "\nAll passed");

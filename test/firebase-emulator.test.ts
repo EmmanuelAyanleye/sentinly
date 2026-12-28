@@ -91,6 +91,21 @@ describe.skipIf(process.platform === "win32")("what's beside the emulator", () =
       await emulator.stop();
     }
   });
+  it("stops an emulator that the CLI gave up on", async () => {
+    // Firebase's CLI waits 4 seconds for the emulator, and then ends without it.
+    const slow = `process.on("SIGINT", () => {}); require("node:http").createServer(${FIRESTORE}).listen(Number(process.argv[3]), "127.0.0.1");`;
+    const { tools } = cli([`const { websocketPort } = emulators.firestore; fs.writeFileSync(path.join(__dirname, "slow.cjs"), ${JSON.stringify(slow)}); require("node:child_process").spawn(process.execPath, [path.join(__dirname, "slow.cjs"), "--port", String(port), "--websocket_port", String(websocketPort)], { detached: true, stdio: "ignore" }); setTimeout(ready, 300);`]);
+    const emulator = await startEmulator("rules", tools);
+    const port = new URL(emulator.origin).port;
+    const running = () => spawnSync("pgrep", ["-f", "--", `--port ${port} --websocket_port`], { encoding: "utf8" }).stdout.trim().split("\n").filter(Boolean);
+    try {
+      expect(running()).toHaveLength(1);
+      await emulator.stop();
+      await expect.poll(running).toEqual([]);
+    } finally {
+      for (const pid of running()) process.kill(Number(pid), "SIGKILL");
+    }
+  });
 });
 
 describe("who answers on a port", () => {

@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- On a slow computer, a Firestore run could leave Firebase's emulator running after it finished. It's stopped every time now.
+
 ## 0.1.2 (2026-12-28)
 
 Please update. In 0.1.0 and 0.1.1, an app that deletes or copies over files in its own `node_modules` while it's being tested could change your real packages.
