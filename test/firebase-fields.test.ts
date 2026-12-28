@@ -35,6 +35,35 @@ const CREATE = `allow create: if ${NEW}.owner == request.auth.uid && ${NEW}.keys
 const posts = (update: string, create = CREATE) => `match /posts/{p} { allow read, delete: if ${MINE}; ${create} ${update} }`;
 const only = (fields: string) => `${DIFF}.hasOnly([${fields}])`;
 
+describe("a list of people in somebody's record", () => {
+  const FIELDS = "title, owner: user.uid, followers: []";
+  const ONLY_ME = `${only("'followers'")} && ${NEW}.followers.toSet().difference(${OLD}.followers.toSet()).hasOnly([request.auth.uid]) && ${OLD}.followers.toSet().difference(${NEW}.followers.toSet()).hasOnly([request.auth.uid])`;
+  const list = (more: string, read = "request.auth != null") => `match /posts/{p} {
+    allow read: if ${read};
+    allow create: if ${NEW}.owner == request.auth.uid;
+    allow delete: if ${MINE};
+    allow update: if (${MINE} && ${NEW}.owner == ${OLD}.owner) || (request.auth != null && ${more});
+  }`;
+
+  it("isn't a takeover when people can only add or remove themselves", async () => {
+    // Everybody may read these posts, which is said on its own.
+    expect((await run(list(ONLY_ME), FIELDS)).red.said).toEqual(["A user can read other people's posts."]);
+  });
+
+  it("is one when being in it lets them read what they couldn't", async () => {
+    expect((await run(list(ONLY_ME, `${MINE} || request.auth.uid in ${OLD}.followers`), FIELDS)).red.said.join()).toContain("by putting themselves in followers");
+  });
+
+  it.each([
+    ["take the others out", `${only("'followers'")} && ${OLD}.followers.toSet().hasAll(${NEW}.followers.toSet())`],
+    ["add somebody else", `${only("'followers'")} && ${NEW}.followers.toSet().hasAll(${OLD}.followers.toSet())`],
+    ["do both", only("'followers'")],
+  ])("is still a hole when anybody may %s", async (_, more) => {
+    const { red } = await run(list(more), FIELDS);
+    expect(red.said.join()).toMatch(/change (other people|another user)'s post/);
+  });
+});
+
 describe("what's said about the parts nobody got in by", () => {
   const items = (ask: string, more = "") => tryRules(inRules(`match /items/{id} { allow read, write: if ${MINE} || (request.auth != null && ${ask}); allow create: if ${NEW}.owner == request.auth.uid; ${more} }`));
 
