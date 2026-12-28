@@ -6,7 +6,7 @@ import type { Schema } from "../actions/types.js";
 import { csrfHeaders, fetchCsrf, setCookies, type CsrfConfig } from "../auth/csrf.js";
 import { signIn } from "../auth/signin.js";
 import { fillPath, fillValue, readField, readId, splitAction } from "../auth/template.js";
-import { TEST_EMAIL_DOMAIN } from "../auth/test-email.js";
+import { TEST_EMAIL_DOMAIN, usernameOf } from "../auth/test-email.js";
 import { guessResources, isHealth, nameApart, readRoles, thingOf, type Route } from "../commands/init.js";
 import type { Decision } from "../config/assumptions.js";
 import type { AuthConfig, Config } from "../config/schema.js";
@@ -150,7 +150,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
     // Random, with a capital, digits and a sign, for apps that want them.
     const random = ["Sentinly", randomBytes(8).toString("hex"), "1a"].join("-");
     rememberSecret(random);
-    return { email, password: random };
+    return { email, username: usernameOf(email), password: random };
   };
   const credentials = (schema: Schema): Record<string, unknown> => {
     const names = Object.keys(schema.properties ?? {});
@@ -174,11 +174,17 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
       first = account();
       return answerOf(await http.request("POST", joinUrl(base, d.signup!.path), { headers: await guard(), body: fillValue(body, first) }));
     });
-  // Signing in is by one name, like a username. A sign-up that takes that and an email gets the same in both.
+  // Signing in is by one name. An app that calls it a username may want a short one, and take an email beside it.
   const name = Object.keys(loginBody).find((f) => loginBody[f] === "{email}")!;
-  const both = signupInfo.schema.properties && name in signupInfo.schema.properties && credentials(signupInfo.schema)[name] === undefined;
-  let signedUp = await signUp(both ? { [name]: "{email}" } : {});
-  if (both && !signedUp.ok && signedUp.status < 500) signedUp = await signUp();
+  const signsUpWith = credentials(signupInfo.schema);
+  const beside = name in (signupInfo.schema.properties ?? {}) && !(name in signsUpWith);
+  let signedUp = await signUp(beside ? { [name]: "{username}" } : {});
+  if (beside) loginBody[name] = "{username}";
+  if (!signedUp.ok && signedUp.status < 500 && (beside || (signsUpWith[name] === "{email}" && !/mail/i.test(name)))) {
+    const other = beside ? "{email}" : "{username}";
+    const again = await signUp({ [name]: other });
+    if (again.ok) [signedUp, loginBody[name]] = [again, other];
+  }
   // Said by SQLite, by Prisma and by most query builders, in the answer or only in the app's own output.
   if (!signedUp.ok && signedUp.status >= 500 && /no such table|table\b.{0,80}\bdoes(n't| not) exist|\bP2021\b/i.test(`${signedUp.text}\n${copy.output()}`)) {
     throw new ExploreError(`your app's database has no tables in the copy, so nobody can sign up. The copy starts with an empty database, and ${project.prepare ? `${project.prepare} didn't make them all` : "Sentinly didn't find what makes them"}. Put the command that does in ${project.folder === "." ? "" : `${project.folder}/`}package.json, as a script called db:migrate, and run ${ME} again`);
@@ -223,6 +229,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
     roles = users.roles.length > 1 ? users.roles : d.roles;
     roleColumn = `${users.table}.${users.roleColumn}`;
   } else roles = [named ?? "user"];
+  roles = [...new Set(roles)];
   if (roles.some((r) => !/^[a-z][a-z0-9_-]*$/.test(r))) {
     // Stored with capitals: sentinly.yml spells roles in lowercase, so they couldn't be written back as they are.
     roles = [named ?? "user"];

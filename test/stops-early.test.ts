@@ -1,9 +1,9 @@
 // What Sentinly says about an app it can't get going: the reason, not what surrounds it, and before
 // anything runs when the code already shows it.
-import { lstatSync, mkdirSync, readdirSync, writeFileSync } from "node:fs";
+import { lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { canRun, runAuto } from "../src/commands/auto.js";
+import { canRun, formatAuto, runAuto } from "../src/commands/auto.js";
 import { copyProject } from "../src/copy/copy.js";
 import { findApi } from "../src/copy/project.js";
 import { filterSettings, settingsFor } from "../src/copy/settings.js";
@@ -94,6 +94,16 @@ describe("signing in with a username", () => {
     const o = await runAuto({ cwd: smallApp(main), env: {}, yes: true });
     expect(o.map!.written.lock.entries.some((e) => e.role === "user" || e.role === "member")).toBe(true);
   }, 60_000);
+
+  it("works when only a short one will do", async () => {
+    const main = TASKS()
+      .replace("const { email, password, name } = req.body;", "const { username: email, password, name } = req.body;\n  if (!/^[a-z0-9]{2,24}$/.test(email)) return res.json(400, { error: 'username must be 2 to 24 letters' });")
+      .replace("const { email, password } = req.body;", "const { username: email, password } = req.body;");
+    const dir = smallApp(main);
+    const o = await runAuto({ cwd: dir, env: {}, yes: true });
+    expect(o.map!.written.lock.entries.some((e) => e.colour === "red" && e.action === "DELETE /tasks/{id}")).toBe(true);
+    expect(readFileSync(join(dir, "sentinly.yml"), "utf8")).toContain('username: "{username}"');
+  }, 60_000);
 });
 
 describe("which Node.js the packages are installed with", () => {
@@ -102,4 +112,12 @@ describe("which Node.js the packages are installed with", () => {
     expect(mayUse22(project({ engines: { node: ">=18" } }), ".")).toBe(true);
     expect(mayUse22(project({ engines: { node: ">=24" } }), ".")).toBe(false);
   });
+});
+
+describe("an app that limits how often it can be asked", () => {
+  it("has that said, with how many tries it cost", async () => {
+    const limit = 'let asked = 0;\nserver.prependListener("request", (req, res) => { if (++asked > 60) { res.writeHead(429); res.end("slow down"); res.end = res.writeHead = () => res; } });';
+    const o = await runAuto({ cwd: smallApp(TASKS(limit)), env: {}, yes: true });
+    expect(formatAuto(o)).toMatch(/limits how often it can be asked. It answered \d+ of \d+ tries with "too many requests"/);
+  }, 120_000);
 });
