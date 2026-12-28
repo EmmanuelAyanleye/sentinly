@@ -179,6 +179,8 @@ jobs:
       # that's just starting stops it ("Fatal error occurred").
       - run: firebase setup:emulators:firestore
       - run: node e2e/firebase-checks.mjs
+      # The drafts for other projects: every step in them has to work on the real app or emulator.
+      - run: node e2e/contribute-checks.mjs drafts
 
   # sentinly contribute, with real Docker: what's planted is found, and an app that snoops gets nothing.
   contribute:
