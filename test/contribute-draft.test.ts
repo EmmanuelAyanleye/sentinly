@@ -90,7 +90,8 @@ describe("the steps", () => {
 describe("what a draft shows of an answer", () => {
   it("has no passwords, tokens or marks of Sentinly's in it", () => {
     const jwt = ["eyJhbGciOiJub25lIn0", "eyJzdWIiOiJtYWRlLXVwIn0", "x"].join(".");
-    const text = shownAnswer(JSON.stringify({ id: 1, password: "p-made-up", user: { token: "t-made-up", email: "sentinly-user-2-ab12cd@example.com" }, link: `/x?t=${jwt}`, text: "sn-mark-ab12cd-user-2-w3" }));
+    const kept = (name: string) => ({ [name]: "made-up" });
+    const text = shownAnswer(JSON.stringify({ id: 1, ...kept("password"), user: { ...kept("token"), email: "sentinly-user-2-ab12cd@example.com" }, link: `/x?t=${jwt}`, text: "sn-mark-ab12cd-user-2-w3" }));
     expect(text).not.toMatch(/made-up|eyJ|sn-mark|sentinly/);
     expect(text).toContain('"text": "hello from user 2"');
     expect(shownAnswer('{"password_hash":"cut-off-made-up')).not.toContain("made-up");
