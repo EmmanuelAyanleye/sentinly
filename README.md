@@ -102,6 +102,14 @@ You get a draft of the report: what's wrong, commands that show it happen, the r
 
 Before that, Sentinly reads the project's contributing and security files and shows you the lines that matter, like a rule against AI-written reports. It also searches the project's issues and pull requests on GitHub, open and closed, so you don't report what somebody else already did. It can't see private reports, so it never says a hole is new, only that it found no match. GitHub allows more searches with a token, so set `GITHUB_TOKEN` if you run into its limit.
 
+If you'd like to fix it as well, change the code in the clone and run:
+
+```bash
+npx sentinly contribute verify 1
+```
+
+That tries the same finding on your changed code, and then everything else. It passes when the hole is closed, nothing else opened, and people can still get to their own things. `contribute show` also has a prompt you can paste into your own coding agent, unless the project doesn't take AI help. Once the check has passed, `npx sentinly contribute pr 1` writes the text of a pull request, with the results before and after your fix. A pull request is public, so agree on the timing with the maintainer first.
+
 **Nothing is sent to anyone.** You read the draft, change what you like and send it yourself. It ends with a line that says it was found with Sentinly, and you can take that out. Sentinly also can't know what a project shares on purpose, like posts anyone may read. Read the project's docs before you report something, and follow its security policy.
 
 It works for the same projects as `npx sentinly`: Node.js APIs with a sign-up and a database in a file, and Firestore rules. For anything else it says why it can't. `--start` and `--folder` help when it can't tell how the app starts, and `--verbose` shows every step.

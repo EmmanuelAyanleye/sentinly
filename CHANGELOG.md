@@ -4,6 +4,7 @@
 
 - `npx sentinly contribute` is new. Run it in a clone of somebody else's project and it looks for access holes there. Their code runs inside Docker, with none of your files or keys and no internet while it's tested. Everything is tried twice, and nothing is sent to anyone.
 - `npx sentinly contribute show 1` turns a finding into a report you can send: the proof, commands that show it happen, a suggested fix, and where it goes. Holes always go somewhere private.
+- `npx sentinly contribute verify 1` tries a finding again after you changed the code, with everything else, and says whether your fix closed it, opened something new or broke something. `contribute pr 1` then writes the pull request's text.
 - `contribute` shows what the project asks of contributors, and looks on GitHub for the same hole reported before.
 - An answer with nothing in it, like an empty list, isn't called a hole any more when a made-up ID gets the same one. If the record's owner gets it too, the report says that read wasn't checked.
 - An app that sends its page for every address it doesn't know isn't taken for one that let somebody in.
