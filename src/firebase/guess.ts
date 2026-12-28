@@ -13,7 +13,8 @@ import type { Decision } from "../config/assumptions.js";
 import type { Model } from "./model.js";
 
 /** Fields that hold something about a person, or a secret. */
-const PRIVATE_FIELD = /(e-?mail|phone|mobile|address|street|post_?code|zip_?code|birth|dob|age$|gender|ssn|passport|national_?id|salary|income|iban|bank|card|cvv|account_?number|passw|secret|token|api_?key|private|diagnos|medical|health|^ip$|ip_?address|latitude|longitude|geo_?point|location|fcm|stripe)/i;
+/** Fields people don't show to everyone. */
+export const PRIVATE_FIELD = /(e-?mail|phone|mobile|address|street|post_?code|zip_?code|birth|dob|age$|gender|ssn|passport|national_?id|salary|income|iban|bank|card|cvv|account_?number|passw|secret|token|api_?key|private|diagnos|medical|health|^ip$|ip_?address|latitude|longitude|geo_?point|location|fcm|stripe)/i;
 /** adminPass, access_code. */
 const PRIVATE_CODE = /(^|_)pass$|[a-z]Pass$|([aA]ccess|[iI]nvite)_?[cC]ode/;
 /** What people put up for others to see. */

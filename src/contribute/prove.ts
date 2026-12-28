@@ -3,9 +3,12 @@ import type { Assumption } from "../config/assumptions.js";
 import { ANY_WEBSITE, type LockEntry } from "../lock/entries.js";
 import { groupFindings } from "../report/findings.js";
 import { hint, ruleSentence, sentence } from "../report/hints.js";
+import { PRIVATE_FIELD } from "../firebase/guess.js";
 import type { RuleRef } from "../run/results.js";
 
 export interface Finding {
+  /** 1, 2, 3: what the developer calls it. Holes first, then what could be on purpose, then the smaller things. */
+  n: number;
   sentence: string;
   /** What to do about it, in a line. */
   hint: string;
@@ -15,14 +18,9 @@ export interface Finding {
   entries: LockEntry[];
 }
 
-export interface Hole extends Finding {
-  /** 1, 2, 3: what the developer calls it. */
-  n: number;
-}
-
 export interface Proof {
   /** Somebody can do what they shouldn't, both times. */
-  holes: Hole[];
+  holes: Finding[];
   /** Worth knowing, but not a way in. */
   looks: Finding[];
   /** They happened both times, but whether that's wrong rests on something Sentinly isn't sure of: what `about` is. */
@@ -76,16 +74,21 @@ export function prove(first: LockEntry[], second: LockEntry[], assumptions: Assu
   };
   const proof: Proof = { holes: [], looks: [], unsettled: [], dropped: [] };
   const doubts = assumptions.filter((a) => a.by === "guess" && a.confidence === "low" && a.risky > 0);
-  const finding = (list: LockEntry[]): Finding => ({ sentence: say(list), hint: hint(list[0]!), action: list[0]!.action, ...(list[0]!.rule ? { rule: list[0]!.rule } : {}), entries: list });
+  const finding = (list: LockEntry[]): Finding => ({ n: 0, sentence: say(list), hint: hint(list[0]!), action: list[0]!.action, ...(list[0]!.rule ? { rule: list[0]!.rule } : {}), entries: list });
 
   const red = second.filter((e) => e.colour === "red" && again(e));
+  const lists = red.filter(isOpenList);
   for (const list of groups(red)) {
     // Every way it was seen has to rest on the guess: one that doesn't is enough by itself.
     const about = list.map((e) => doubts.find((d) => restsOn(e, d)));
+    const shown = list.every((e) => isListed(e, lists));
     if (about.every(Boolean)) proof.unsettled.push({ ...finding(list), about: about[0]!.about, kind: about[0]!.kind });
-    else proof.holes.push({ n: proof.holes.length + 1, ...finding(list) });
+    else if (shown) proof.unsettled.push({ ...finding(list), about: list[0]!.action, kind: "shared" });
+    else proof.holes.push(finding(list));
   }
   proof.looks = groups(second.filter((e) => e.colour === "yellow" && again(e))).map(finding);
+
+  [...proof.holes, ...proof.unsettled, ...proof.looks].forEach((f, i) => (f.n = i + 1));
 
   // What only some of the tries saw. Part of a hole that held up isn't news.
   const held = new Set(red.map(sameThing));
@@ -99,4 +102,20 @@ function restsOn(e: LockEntry, guess: Assumption): boolean {
   if (guess.decided) return false;
   if (guess.kind === "role") return guess.about === e.role && e.target.startsWith("other") && !e.stuck?.length;
   return guess.about === e.action && !e.stuck?.length && (guess.kind === "public" || e.role !== "anonymous");
+}
+
+const isRead = (e: LockEntry): boolean => /^(GET|HEAD) /.test(e.action) && !e.op && e.role !== "anonymous" && e.role !== "broken_token" && !e.stuck?.length;
+/** Nothing in it that people keep to themselves, going by the fields' names. */
+const isOrdinary = (e: LockEntry): boolean => !e.exposed?.length && !(e.theirs ?? []).some((f) => PRIVATE_FIELD.test(f.field.split(".").at(-1) ?? ""));
+
+/** The app's own list, giving everybody's records to an ordinary user. */
+const isOpenList = (e: LockEntry): boolean => isRead(e) && !e.action.includes("{") && e.leaks.length > 0 && isOrdinary(e);
+
+/**
+ * Does the app itself put this in front of everyone signed in: is it such a list, or one record out of
+ * it? An open lobby does that on purpose. So does a list somebody forgot to close, so a person has to judge.
+ */
+function isListed(e: LockEntry, lists: LockEntry[]): boolean {
+  if (!isRead(e) || !isOrdinary(e)) return false;
+  return lists.some((l) => l.role === e.role && (l.action === e.action || (e.action.startsWith(`${l.action}/{`) && e.action.indexOf("}") === e.action.length - 1)));
 }
