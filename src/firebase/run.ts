@@ -448,6 +448,12 @@ export class RulesRun {
       for (const k of new Set([...Object.keys(now ?? {}), ...Object.keys(was ?? {})])) {
         const [a, b] = [now?.[k], was?.[k]];
         if (a !== undefined && b !== undefined && sameValue(a, b)) continue;
+        // A map that only lacks some of what it had: those are what matters.
+        const lacks = isData(a) && isData(b) && Object.keys(a).every((x) => x in b && sameValue(a[x]!, b[x]!)) ? Object.keys(b).filter((x) => !(x in a)) : [];
+        if (lacks.length) {
+          said.push(...lacks.map((x) => `${name}${k}.${x}=none`));
+          continue;
+        }
         // Made up for whoever asks, to be the same as what they send.
         const known = a === `sentinly-${state.me?.uid ?? "anyone"}`;
         said.push(`${name}${k}=${known ? KNOWN : a === undefined ? "none" : typeof a === "object" && a !== null ? (a instanceof Time ? "another time" : "set") : String(withoutSecrets(a, this.go.model.rules.secrets, k)).slice(0, 30)}`);

@@ -801,7 +801,7 @@ const NOT: Partial<Record<string, string>> = { "==": "!=", "!=": "==", "<": ">="
 const FLIP: Record<string, string> = { "<": ">", ">": "<", "<=": ">=", ">=": "<=", "==": "==", "!=": "!=" };
 
 /** States where this one part holds, made from this state by changing as little as can be. */
-function mend({ expr: e, env, not }: Leaf, st: State, wish: Wishes): State[] {
+function mend({ expr: e, env, not, names }: Leaf, st: State, wish: Wishes): State[] {
   const now = safely(() => read(e, env, st).v);
   if (now === !not) return [st];
   const out: Array<State | undefined> = [];
@@ -819,6 +819,8 @@ function mend({ expr: e, env, not }: Leaf, st: State, wish: Wishes): State[] {
         // lower() of it, or the like: the plain text is as good.
         if (!ref && left.k === "call" && left.fn.k === "get" && ["lower", "upper", "trim"].includes(left.fn.name)) set(refOf(left.fn.of, env, st), to.v, to.who);
       }
+      // A question answered with true or false, like (x in y) == false.
+      if ((does === "==" || does === "!=") && to && typeof to.v === "boolean" && !ref && left.k !== "lit") out.push(...mend({ expr: left, env, names, not: to.v === (does === "!=") }, st, wish).filter((s) => s !== st));
       if (does === "==" && !to && ref) {
         // Neither side has anything yet: the same made-up value for both.
         const other = refOf(right, env, st);
@@ -865,6 +867,7 @@ function mend({ expr: e, env, not }: Leaf, st: State, wish: Wishes): State[] {
   } else if (e.k === "call" && e.fn.k === "get" && ["hasAll", "hasAny", "hasOnly"].includes(e.fn.name)) {
     const list = e.args[0] && val(e.args[0]);
     const wanted = list ? itemsOf(list.v) : undefined;
+    if (wanted && not) out.push(...withoutKeys(e.fn.of, e.fn.name, wanted, env, st, wish));
     if (wanted && !not) out.push(...keysMended(e.fn.of, e.fn.name, wanted, Boolean(list!.who), env, st, wish));
   } else if (e.k === "call" && e.fn.k === "get" && e.fn.name === "matches" && e.args[0]) {
     const re = val(e.args[0]);
@@ -973,6 +976,17 @@ function unchanged({ after, before }: { after: Ref; before: Ref }, allowed: (k: 
   return out;
 }
 
+/** A record without the fields a rule opens up for the lack of: none of them for !hasAny, any one of them for !hasAll. */
+function withoutKeys(of: Expr, does: string, wanted: V[], env: Env, st: State, wish: Wishes): Array<State | undefined> {
+  if (does === "hasOnly" || diffIn(of, env, st)) return [];
+  const ref = refOf(under(of), env, st);
+  if (!ref) return [];
+  const at = ref.path.length ? valueAt(st, ref) : baseOf(st, ref);
+  if (!isData(at ?? undefined)) return [];
+  const names = wanted.filter((w): w is string => typeof w === "string" && w in (at as Data));
+  const drop = (from: State | undefined, k: string) => from && put(from, { ...ref, path: [...ref.path, k] }, GONE, wish);
+  return does === "hasAny" ? [names.reduce<State | undefined>(drop, st)] : names.map((k) => drop(st, k));
+}
 function keysMended(of: Expr, does: string, wanted: V[], who: boolean, env: Env, st: State, wish: Wishes): Array<State | undefined> {
   const names = wanted.filter((w): w is string => typeof w === "string");
   const diff = diffIn(of, env, st);
