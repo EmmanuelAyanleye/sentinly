@@ -13,13 +13,14 @@ const stored = (v: V): V => (v instanceof Time ? new Time(v.now ? Date.now() : v
 export class FakeEmulator {
   readonly docs: Record<string, Data | null> = {};
   private rules: Rules;
-  constructor(text: string) {
+  /** `really` answers for a condition Sentinly's reader can't work out, which the real emulator can. */
+  constructor(text: string, private readonly really: (st: State) => boolean = () => false) {
     this.rules = readRules(text);
   }
   private allows(op: State["op"], path: string, as: Asker, fresh: Data | null = null, limit = 10): boolean {
     if (as === "admin") return true;
     const st = { op, ...(as ? { me: as } : {}), path, old: this.docs[path] ?? null, fresh, docs: this.docs, limit };
-    return rulesFor(this.rules, op, path.split("/")).some(({ allow, vars }) => holds(allow.condition, envOf(allow), { ...st, vars }) === true);
+    return rulesFor(this.rules, op, path.split("/")).some(({ allow, vars }) => holds(allow.condition, envOf(allow), { ...st, vars }) ?? this.really({ ...st, vars }));
   }
   private shown = (path: string) => ({ name: `projects/demo/databases/(default)/documents/${path}`, fields: this.docs[path] });
 
@@ -66,9 +67,9 @@ export function modelFrom(rules: string, code: Record<string, string> = {}): Mod
 }
 
 /** Everything a run finds, with nothing but the rules and the code to go on. */
-export async function tryRules(rules: string, code: Record<string, string> = {}, staff: string[] = ["admin"]): Promise<Tries & { model: Model; emulator: FakeEmulator }> {
+export async function tryRules(rules: string, code: Record<string, string> = {}, staff: string[] = ["admin"], really?: (st: State) => boolean): Promise<Tries & { model: Model; emulator: FakeEmulator }> {
   const model = modelFrom(rules, code);
-  const emulator = new FakeEmulator(rules);
+  const emulator = new FakeEmulator(rules, really);
   const run = new RulesRun({ rulesText: rules, file: "firestore.rules", model, roles: model.kinds.map((k) => k.name), staff, emulator: emulator as unknown as Emulator, scope: {}, log: () => {} });
   return { ...(await run.run()), model, emulator };
 }

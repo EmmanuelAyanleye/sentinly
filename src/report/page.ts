@@ -1,5 +1,6 @@
 // report.html: one self-contained page with the results built in. No server,
 // no outside scripts or fonts, readable on a phone (build spec, "Report page").
+import { isUnplaced } from "../actions/types.js";
 import type { ProjectName } from "./project.js";
 import type { Assumption } from "../config/assumptions.js";
 import { NO_EFFECT, type LockEntry } from "../lock/entries.js";
@@ -151,6 +152,7 @@ export function renderReport({ run, lock, project, command = ME, review, framewo
     : leaning
       ? "Nothing looks risky, if Sentinly's guesses are right"
       : "Nothing looks risky";
+  const unplaced = run.skipped.filter((s) => isUnplaced(s.reason)).length;
   const assumptionRows = assumptions.map((a) => {
     const results = (n: number) => `${n} result${n === 1 ? "" : "s"}`;
     const decided = a.kind === "public" ? (a.decided ? "Public on purpose" : "Not public") : a.kind === "shared" ? (a.decided ? "For everyone signed in" : "Not for everyone signed in") : a.decided ? "May see and change other people's things" : "Only their own things";
@@ -492,7 +494,7 @@ ${
 <ol class="findings" id="findinglist">
 ${findingCards.join("\n")}
 </ol>`
-    : `<div class="empty">Nothing looks risky. Every red rule passed.</div>`
+    : `<div class="empty">Nothing looks risky. Every red rule passed.${unplaced ? ` But ${unplaced} of your routes ${unplaced === 1 ? "wasn't" : "weren't"} tried, as Sentinly can't tell where ${unplaced === 1 ? "it is" : "they are"}. They're under “Not tried”, with how to have them tried.` : ""}</div>`
 }
 </div></section>
 

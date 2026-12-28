@@ -10,6 +10,7 @@ import { basename, dirname, join, posix, relative, sep } from "node:path";
 import { parse } from "yaml";
 import { shapeOf } from "../actions/types.js";
 import { splitAction } from "../auth/template.js";
+import { guardName, readApp, ROUTE, type AppRoute } from "./routes.js";
 
 export interface PublicGuess {
   public: boolean;
@@ -95,8 +96,6 @@ function firstOver(list: number[], x: number): number {
   }
   return low;
 }
-
-const ROUTE = /\b(?:app|router|api|server|fastify|\w*[rR]outer|\w+Routes)\s*\.\s*(get|post|put|patch|delete)\s*\(\s*(["'`])(\/[^"'`]*)\2/g;
 
 /** Past a string or a comment that starts at `i`, or `i` itself. A quote in plain text ends with its line. */
 function past(code: string, i: number): number {
@@ -347,37 +346,48 @@ function bodyAt(code: string, at: number): string {
 /** How many routes with the same method and path are read. */
 const SAME_ROUTES = 20;
 
-function routesIn(sources: Map<string, string>): Map<string, () => RouteCode> {
+/** Every route's code, by its action as sentinly.yml has it: without the prefix that's on the app's address. */
+function routesIn(sources: Map<string, string>, prefix: string): Map<string, () => RouteCode> {
   const find = handlers(sources);
   const found = new Map<string, Array<() => RouteCode>>();
-  for (const [file, code] of sources) {
-    // A guard put on everything after it in this file: router.use(requireAuth).
-    const forAll = once(() => {
-      for (const u of code.matchAll(/\b\w+\s*\.\s*use\(\s*(?!["'`])([^\n]{0,2000})\)/g)) {
-        const guard = args(u[1]!).map(guardName).find(Boolean);
-        if (guard) return { at: u.index, guard };
-      }
-      return undefined;
-    });
-    for (const m of code.matchAll(ROUTE)) {
-      const key = shape(m[1]!, m[3]!);
-      const same = found.get(key) ?? [];
-      if (same.length >= SAME_ROUTES) continue;
-      found.set(key, same);
-      same.push(once(() => {
-        const open = code.indexOf("(", m.index);
-        const end = closing(code, open);
-        const parts = args(code.slice(open + 1, end)).slice(1);
-        const written = parts.at(-1) ?? "";
-        const place = find(file, written);
-        const handler = place ? bodyAt(sources.get(place.file)!, place.at) : written;
-        const before = forAll();
-        const guard = before && before.at < m.index ? before.guard : parts.slice(0, -1).map(guardName).find(Boolean);
-        const after = /^\)[;\s]*?\/\/([^\n]*)/.exec(code.slice(end, end + 500).split("\n")[0]!)?.[1]?.trim();
-        const comments = [{ file, text: commentAbove(code, m.index) }, { file, text: after ?? "" }, ...(place ? [{ file: place.file, text: commentAbove(sources.get(place.file)!, place.at) }] : [])].filter((c) => c.text);
-        return { file, ...(guard ? { guard } : {}), handler, comments, inside: commentsOf(handler).map((text) => ({ file: place?.file ?? file, text })) };
-      }));
-    }
+  const app = readApp(sources);
+  const full = app.paths === "full";
+  /** Guards put on everything after them in a file: router.use(requireAuth). */
+  const forAll = remembered((file): Array<{ at: number; guard: string; on: string }> =>
+    [...sources.get(file)!.matchAll(/\b(\w+)\s*\.\s*use\(\s*(?!["'`])([^\n]{0,2000})\)/g)].flatMap((u) => {
+      const guard = args(u[2]!).map(guardName).find(Boolean);
+      return guard ? [{ at: u.index, guard, on: u[1]! }] : [];
+    }),
+  );
+  const routersIn = new Map<string, Set<string | undefined>>();
+  for (const r of app.routes) routersIn.set(r.file, (routersIn.get(r.file) ?? new Set()).add(r.router));
+  const under = (path: string) => (prefix && path.startsWith(`${prefix}/`) ? path.slice(prefix.length) : path === prefix && prefix ? "/" : path);
+  const add = (r: AppRoute, key: string) => {
+    const { file } = r;
+    const code = sources.get(file)!;
+    const same = found.get(key) ?? [];
+    if (same.length >= SAME_ROUTES) return;
+    found.set(key, same);
+    same.push(once(() => {
+      const open = code.indexOf("(", r.at);
+      const end = closing(code, open);
+      const parts = args(code.slice(open + 1, end)).slice(1);
+      const written = parts.at(-1) ?? "";
+      const place = find(file, written);
+      const handler = place ? bodyAt(sources.get(place.file)!, place.at) : written;
+      // With several routers in a file, one's guard says nothing about the others.
+      const on = /^\w+/.exec(code.slice(r.at, r.at + 200))?.[0];
+      const guard = forAll(file).find((g) => g.at < r.at && (!full || routersIn.get(file)!.size < 2 || g.on === on))?.guard ?? parts.slice(0, -1).map(guardName).find(Boolean) ?? r.guard;
+      const after = /^\)[;\s]*?\/\/([^\n]*)/.exec(code.slice(end, end + 500).split("\n")[0]!)?.[1]?.trim();
+      const comments = [{ file, text: commentAbove(code, r.at) }, { file, text: after ?? "" }, ...(place ? [{ file: place.file, text: commentAbove(sources.get(place.file)!, place.at) }] : [])].filter((c) => c.text);
+      return { file, ...(guard ? { guard } : {}), handler, comments, inside: commentsOf(handler).map((text) => ({ file: place?.file ?? file, text })) };
+    }));
+  };
+  for (const r of app.routes) add(r, shape(r.method, full ? under(r.path) : r.path));
+  // A sentinly.yml from before may have a route the way its router has it.
+  if (full && prefix) {
+    const own = new Set(found.keys());
+    for (const r of app.routes) if (!own.has(shape(r.method, r.written))) add(r, shape(r.method, r.written));
   }
   return new Map([...found].map(([key, same]) => [key, same.length === 1 ? same[0]! : once(() => together(same.map((r) => r())))]));
 }
@@ -388,13 +398,6 @@ function together(same: RouteCode[]): RouteCode {
   return { file, ...(guard ? { guard } : {}), handler: same.map((r) => r.handler).join("\n"), comments: same.flatMap((r) => r.comments), inside: same.flatMap((r) => r.inside), twice: true, ...(same.some((r) => r.guard) ? { guardedElsewhere: true as const } : {}) };
 }
 
-const GUARD = /((signed|logged|authed)_?-?in|require\w*(auth|user|login|session|sign|role|admin|account|employer|member|customer|staff|owner)|is_?auth|auth(enticate|enticated|orize|orized|guard|required|only|middleware)|^\W*auth\b|ensure\w*(auth|login|user)|protect|verify_?(token|jwt|session|user)|check_?(auth|token|session|user)|passport\.authenticate|admin_?only|only_?admin|jwt|with_?(auth|user))/i;
-const NOT_GUARD = /optional|limit|throttle|maybe|try_?auth|attach|load_?user|csrf/i;
-/** The name of a sign-in check, if that's what this is: requireAuth(db) is, rateLimit(5) isn't. */
-const guardName = (code: string): string | undefined => {
-  const name = code.slice(0, 200).split("(")[0]!;
-  return GUARD.test(name) && !NOT_GUARD.test(name) ? /^[\w$.]+/.exec(name)?.[0] : undefined;
-};
 const CHECKS_USER = /!\s*(req|request|ctx|c|res\.locals)\s*\??\.\s*(user|session|auth|account|state\.user)\b|\b401\b|\bunauthori[sz]ed\b/i;
 
 // ---------- what words say ----------
@@ -982,8 +985,10 @@ export function publicGuesser(dir: string, folder: string, prefix = ""): (action
   const declares = (t: string) => new RegExp(ROUTE.source).test(t);
   const server = new Map([...code].filter(([n, t]) => n.startsWith(within) && /\.[cm]?[jt]s$/.test(n) && declares(t)));
   // The rest of the server's code, for handlers written away from their routes.
-  const routes = routesIn(new Map([...server, ...[...code].filter(([n]) => n.startsWith(within) && /\.[cm]?[jt]s$/.test(n) && !server.has(n))]));
-  const pages = readPages(new Map([...code].filter(([n]) => !server.has(n))), prefix);
+  const routes = routesIn(new Map([...server, ...[...code].filter(([n]) => n.startsWith(within) && /\.[cm]?[jt]s$/.test(n) && !server.has(n))]), prefix);
+  // Where routers are mounted isn't a page that calls them.
+  const mounting = (n: string, t: string) => n.startsWith(within) && /\.\s*use\s*\(\s*["'`]\//.test(t);
+  const pages = readPages(new Map([...code].filter(([n, t]) => !server.has(n) && !mounting(n, t))), prefix);
   const written = text([...filesIn(dir, /\.(md|mdx|markdown)$/i, 80), ...filesIn(api, /\.(md|mdx|markdown)$/i, 20)]).filter((f) => !/change-?log|history/i.test(f.name));
   const docs = docSigns(written, prefix);
   const about = wordsAbout(written);

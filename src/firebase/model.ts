@@ -123,6 +123,11 @@ export interface Model {
   kinds: Kind[];
   /** Kinds of user past the first few. */
   moreKinds: string[];
+  /**
+   * Parts of rules about somebody no rule has a name for, by where they're written, with the kind of user
+   * that was given what they ask for. That kind gets in by something else too.
+   */
+  alongside: Map<number, string>;
   /** What every account has, for rules that ask for it, like a verified email. */
   common: Fact[];
   /** Role names the rules let people pick for themselves when they sign up. */
@@ -278,7 +283,8 @@ const PLAIN_NAME = /^(uids?|ids?|e?mails?|users?|user_?ids?|members?|accounts?|p
 /** The names in a path, without an id that's a key. */
 const namesIn = (doc: string): string[] => doc.split("/").filter((p, i, all) => !(i % 2 && isSecretId(all[i - 1], p)));
 
-function nameFor(facts: Fact[], names: string[]): string {
+/** What the rules call this kind of user, if they do. */
+function nameFor(facts: Fact[], names: string[]): string | undefined {
   const named = facts.find((f) => typeof f.value === "string" && !aboutCaller(f.value) && (f.in === "token" || f.in === "doc") && roleName(f.value) && f.value.length <= 24 && !isSecretName(last(f.path)));
   if (named) return roleName(String(named.value))!;
   // In a list or a map for everybody: what that's called, or the document it's in.
@@ -286,7 +292,7 @@ function nameFor(facts: Fact[], names: string[]): string {
   if (roll && "doc" in roll && "path" in roll) {
     const said = [last(roll.path), ...namesIn(roll.doc).reverse()].find((n) => n && !PLAIN_NAME.test(n) && roleName(singular(n)));
     if (said) return roleName(singular(said))!;
-    return [...names].reverse().map(roleName).find(Boolean) ?? "admin";
+    return [...names].reverse().map(roleName).find(Boolean);
   }
   const flag = facts.find((f) => (f.in === "token" || f.in === "doc") && f.value === true);
   if (flag && "path" in flag && roleName(last(flag.path)) && !(flag.in === "doc" && ORDINARY.test(last(flag.path)))) return roleName(last(flag.path))!;
@@ -294,33 +300,36 @@ function nameFor(facts: Fact[], names: string[]): string {
   if (listed && "doc" in listed) {
     const parts = namesIn(listed.doc);
     // admins/{uid}, or users/{uid}/roles/admin.
-    return roleName(singular(aboutCaller(parts.at(-1)!) || PLAIN_NAME.test(parts.at(-1)!) ? parts.at(-2)! : parts.at(-1)!)) ?? "admin";
+    return roleName(singular(aboutCaller(parts.at(-1)!) || PLAIN_NAME.test(parts.at(-1)!) ? parts.at(-2)! : parts.at(-1)!));
   }
-  return [...names].reverse().map(roleName).find(Boolean) ?? "admin";
+  return [...names].reverse().map(roleName).find(Boolean);
 }
 
 function kindsOf(rules: Rules, files: Map<string, string>) {
   const kinds = new Map<string, Kind>();
   const common = new Map<string, Fact>();
+  const unnamed: Array<{ kind: Kind; facts: Fact[]; at: number[] }> = [];
   for (const a of rules.allows) {
     for (const op of a.ops) {
       const st = blank(op, varsOf(a.path));
       for (const way of waysOf(a.condition, envOf(a))) {
         // Each part may be met in several ways: role in ["admin", "editor"] is two kinds.
-        let sets: Array<{ facts: Fact[]; leaf?: Leaf }> = [{ facts: [] }];
+        let sets: Array<{ facts: Fact[]; leaf?: Leaf; at: number[] }> = [{ facts: [], at: [] }];
         for (const l of way) {
           const some = factsIn(l, st);
-          if (some.length) sets = sets.flatMap((s) => some.map((f) => ({ facts: [...s.facts, f], leaf: isCommon(f) ? s.leaf : (s.leaf ?? l) }))).slice(0, 40);
+          if (some.length) sets = sets.flatMap((s) => some.map((f) => ({ facts: [...s.facts, f], leaf: isCommon(f) ? s.leaf : (s.leaf ?? l), at: isCommon(f) ? s.at : [...s.at, l.expr.at] }))).slice(0, 40);
         }
-        for (const { facts, leaf } of sets) {
+        for (const { facts, leaf, at } of sets) {
           const special = facts.filter((f) => !isCommon(f));
           if (!special.length || !leaf) {
             for (const f of facts) if (!common.has(place(f))) common.set(place(f), f);
             continue;
           }
-          const name = nameFor(special, leaf.names);
+          const said = nameFor(special, leaf.names);
+          const name = said ?? "admin";
           const kind = kinds.get(name) ?? { name, facts: [], uids: [], emails: [], open: false };
           kinds.set(name, kind);
+          if (!said) unnamed.push({ kind, facts: special, at });
           if (!special.some((f) => f.in === "uid" || f.in === "email")) kind.open = true;
           for (const f of facts) {
             if (f.in === "uid") {
@@ -336,7 +345,15 @@ function kindsOf(rules: Rules, files: Map<string, string>) {
       }
     }
   }
-  return { kinds, common: [...common.values()], files };
+  // Somebody the rules don't name goes with the admins. Where those are admins by something else too, that's
+  // what lets them in, and it says nothing about somebody with only this.
+  const alongside = new Map<number, string>();
+  for (const { kind, facts, at } of unnamed) {
+    const has = new Set(facts.map(place));
+    const named = facts.some((f) => f.in === "uid" || f.in === "email");
+    if (kind.facts.some((f) => !isCommon(f) && !has.has(place(f))) || (!named && kind.uids.length + kind.emails.length > 1)) for (const i of at) alongside.set(i, kind.name);
+  }
+  return { kinds, common: [...common.values()], files, alongside };
 }
 
 function takesArgs(a: Allow, name: string): boolean {
@@ -819,7 +836,7 @@ const doorsOf = (docs: Set<string>): string[] => [
 
 export function modelOf(read: Rules, code: CodeCollection[], files: Map<string, string>): Model {
   const rules = hideSecrets(read);
-  const { kinds, common } = kindsOf(rules, files);
+  const { kinds, common, alongside } = kindsOf(rules, files);
 
   // What an ordinary user's role is called, when roles are written down somewhere.
   const roleFacts = [...kinds.values()].flatMap((k) => k.facts.filter((f): f is Fact & { in: "doc" } => f.in === "doc" && aboutCaller(f.doc) && typeof f.value === "string" && !f.list));
@@ -872,7 +889,7 @@ export function modelOf(read: Rules, code: CodeCollection[], files: Map<string, 
   const groups = [...new Map(parts.map((p) => [partKey(p), p])).values()];
   collections.sort((a, b) => Number(Boolean(a.probe)) - Number(Boolean(b.probe)) || a.names.length - b.names.length || (a.key < b.key ? -1 : 1));
   const docs = lookedUp(rules);
-  return { rules, doors: doorsOf(docs), innerRoles: innerRolesOf(rules).map((p) => withoutSecrets(p, rules.secrets)), shared: new Set([...docs].filter((d) => isDoc(d) && !ownDoc(d))), facts: special, groups, kinds: all.slice(0, MOST_KINDS + 1), moreKinds: all.slice(MOST_KINDS + 1).map((k) => k.name), common, selfServed: selfServed.flatMap((v) => roleName(v) ?? []), collections };
+  return { rules, alongside, doors: doorsOf(docs), innerRoles: innerRolesOf(rules).map((p) => withoutSecrets(p, rules.secrets)), shared: new Set([...docs].filter((d) => isDoc(d) && !ownDoc(d))), facts: special, groups, kinds: all.slice(0, MOST_KINDS + 1), moreKinds: all.slice(MOST_KINDS + 1).map((k) => k.name), common, selfServed: selfServed.flatMap((v) => roleName(v) ?? []), collections };
 }
 
 export { alwaysTrue };

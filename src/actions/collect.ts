@@ -199,7 +199,8 @@ export async function collectActions(loaded: LoadedConfig, http: HttpClient): Pr
 
   const listed = merge([fromOpenApi, fromHar, fromConfig]);
   const fromCode = actionsFromCode(loaded, listed);
-  for (const action of merge([listed, fromCode])) {
+  skipped.push(...fromCode.notTried);
+  for (const action of merge([listed, fromCode.actions])) {
     let reason = skipReason(action, config, ignored);
     if (!reason && action.sources.includes("code") && classify(action, config).kind === "unmatched") {
       reason = "new in your code since sentinly.yml was written, and Sentinly doesn't know how to make a record for it. Add it under resources to have it tried, or list it under actions.ignore";
@@ -219,6 +220,6 @@ export async function collectActions(loaded: LoadedConfig, http: HttpClient): Pr
     actions,
     skipped,
     counts: { openapi: fromOpenApi.length, har: fromHar.length, extra: fromConfig.length },
-    fresh: fromCode.map((a) => a.key).filter((k) => !SIGN_OUT.test(k)),
+    fresh: [...fromCode.actions.map((a) => a.key), ...fromCode.fresh].filter((k) => !SIGN_OUT.test(k)),
   };
 }

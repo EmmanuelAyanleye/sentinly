@@ -801,7 +801,7 @@ const NOT: Partial<Record<string, string>> = { "==": "!=", "!=": "==", "<": ">="
 const FLIP: Record<string, string> = { "<": ">", ">": "<", "<=": ">=", ">=": "<=", "==": "==", "!=": "!=" };
 
 /** States where this one part holds, made from this state by changing as little as can be. */
-function mend({ expr: e, env, not }: Leaf, st: State, wish: Wishes): State[] {
+function mend({ expr: e, env, not, names }: Leaf, st: State, wish: Wishes): State[] {
   const now = safely(() => read(e, env, st).v);
   if (now === !not) return [st];
   const out: Array<State | undefined> = [];
@@ -819,6 +819,8 @@ function mend({ expr: e, env, not }: Leaf, st: State, wish: Wishes): State[] {
         // lower() of it, or the like: the plain text is as good.
         if (!ref && left.k === "call" && left.fn.k === "get" && ["lower", "upper", "trim"].includes(left.fn.name)) set(refOf(left.fn.of, env, st), to.v, to.who);
       }
+      // A question answered with true or false, like (x in y) == false.
+      if ((does === "==" || does === "!=") && to && typeof to.v === "boolean" && !ref && left.k !== "lit") out.push(...mend({ expr: left, env, names, not: to.v === (does === "!=") }, st, wish).filter((s) => s !== st));
       if (does === "==" && !to && ref) {
         // Neither side has anything yet: the same made-up value for both.
         const other = refOf(right, env, st);
@@ -865,6 +867,7 @@ function mend({ expr: e, env, not }: Leaf, st: State, wish: Wishes): State[] {
   } else if (e.k === "call" && e.fn.k === "get" && ["hasAll", "hasAny", "hasOnly"].includes(e.fn.name)) {
     const list = e.args[0] && val(e.args[0]);
     const wanted = list ? itemsOf(list.v) : undefined;
+    if (wanted && not) out.push(...withoutKeys(e.fn.of, e.fn.name, wanted, env, st, wish));
     if (wanted && !not) out.push(...keysMended(e.fn.of, e.fn.name, wanted, Boolean(list!.who), env, st, wish));
   } else if (e.k === "call" && e.fn.k === "get" && e.fn.name === "matches" && e.args[0]) {
     const re = val(e.args[0]);
@@ -874,7 +877,47 @@ function mend({ expr: e, env, not }: Leaf, st: State, wish: Wishes): State[] {
     const ref = refOf(e, env, st);
     if (ref) set(ref, !not);
   }
-  return out.filter((s): s is State => s !== undefined);
+  const made = out.filter((s): s is State => s !== undefined);
+  if (made.length || now !== undefined) return made;
+  // It reads something that isn't there, which is an error to Firestore. Filled in, the emulator can
+  // answer. Only for what can't be worked out here: the rest is known not to hold.
+  const filled = missingIn(e, env, st).reduce<State | undefined>((s, { ref, type }) => s && (put(s, ref, sample(nameOf(ref), type), wish) ?? s), st);
+  return filled && filled !== st && holds(e, env, filled) === undefined ? [filled] : [];
+}
+
+/** The fields a condition reads that aren't in the records, and a type where what's done with them says. */
+function missingIn(e: Expr, env: Env, st: State, type?: string): Array<{ ref: Ref; type?: string }> {
+  const ref = refOf(e, env, st);
+  if (ref && ref.path.length && ref.in !== "var" && ref.in !== "token") return valueAt(st, ref) === undefined ? [{ ref, ...(type ? { type } : {}) }] : [];
+  const on = (x: Expr | undefined, t?: string) => (x ? missingIn(x, env, st, t) : []);
+  const mine = callsOwn(e, env);
+  if (mine) return missingIn(mine.result, mine.env, st, type);
+  const b = e.k === "id" ? env.bound?.get(e.name) : undefined;
+  if (b) return missingIn(b.expr, b.env, st, type);
+  switch (e.k) {
+    case "bin": {
+      const number = (x: Expr): boolean => (x.k === "lit" && typeof x.v === "number") || (x.k === "bin" && /^[-*/%]$/.test(x.op)) || (x.k === "bin" && x.op === "+" && (number(x.a) || number(x.b)));
+      const t = e.op !== "in" && (/^[-*/%]$/.test(e.op) || number(e.a) || number(e.b) || (e.op === "+" && type === "number")) ? "number" : undefined;
+      return [...on(e.a, t), ...on(e.b, t)];
+    }
+    case "un":
+    case "is":
+      return on(e.e);
+    case "get":
+      return on(e.of);
+    case "idx":
+      return [...on(e.of), ...on(e.i)];
+    case "slice":
+      return on(e.of, "string");
+    case "call":
+      return [...(e.fn.k === "get" ? on(e.fn.of, /^(split|matches|replace|lower|upper|trim)$/.test(e.fn.name) ? "string" : undefined) : []), ...e.args.flatMap((a) => on(a))];
+    case "list":
+      return e.items.flatMap((x) => on(x));
+    case "path":
+      return e.parts.flatMap((x) => (typeof x === "string" ? [] : on(x)));
+    default:
+      return [];
+  }
 }
 
 /** A value on the wanted side of this one. */
@@ -933,6 +976,17 @@ function unchanged({ after, before }: { after: Ref; before: Ref }, allowed: (k: 
   return out;
 }
 
+/** A record without the fields a rule opens up for the lack of: none of them for !hasAny, any one of them for !hasAll. */
+function withoutKeys(of: Expr, does: string, wanted: V[], env: Env, st: State, wish: Wishes): Array<State | undefined> {
+  if (does === "hasOnly" || diffIn(of, env, st)) return [];
+  const ref = refOf(under(of), env, st);
+  if (!ref) return [];
+  const at = ref.path.length ? valueAt(st, ref) : baseOf(st, ref);
+  if (!isData(at ?? undefined)) return [];
+  const names = wanted.filter((w): w is string => typeof w === "string" && w in (at as Data));
+  const drop = (from: State | undefined, k: string) => from && put(from, { ...ref, path: [...ref.path, k] }, GONE, wish);
+  return does === "hasAny" ? [names.reduce<State | undefined>(drop, st)] : names.map((k) => drop(st, k));
+}
 function keysMended(of: Expr, does: string, wanted: V[], who: boolean, env: Env, st: State, wish: Wishes): Array<State | undefined> {
   const names = wanted.filter((w): w is string => typeof w === "string");
   const diff = diffIn(of, env, st);
@@ -980,8 +1034,11 @@ function safely<T>(run: () => T): T | undefined {
   }
 }
 
+/** The parts of a way that aren't known to hold in this state. */
+export const unmet = (way: Leaf[], st: State): Leaf[] => way.filter((l) => safely(() => read(l.expr, l.env, st).v) !== !l.not);
+
 /** Change one state until every part of one way holds. */
-function mendAll(way: Leaf[], st: State, wish: Wishes, most: number): { state: State; left: number }[] {
+export function mendAll(way: Leaf[], st: State, wish: Wishes, most: number): { state: State; left: number; open: boolean }[] {
   let front: State[] = [st];
   for (let round = 0; round < 3; round++) {
     let moved = false;
@@ -996,15 +1053,20 @@ function mendAll(way: Leaf[], st: State, wish: Wishes, most: number): { state: S
     }
     if (!moved) break;
   }
-  const missing = (s: State) => way.filter((l) => safely(() => read(l.expr, l.env, s).v) !== !l.not).length;
-  return front.map((state) => ({ state, left: missing(state) })).sort((a, b) => a.left - b.left);
+  return front
+    .map((state) => {
+      const missing = unmet(way, state);
+      return { state, left: missing.length, open: missing.length > 0 && missing.every((l) => holds(l.expr, l.env, state) === undefined) };
+    })
+    .sort((a, b) => a.left - b.left);
 }
 
 /**
  * States where the condition holds for this caller, nearest first, or as near to it as can be.
- * "sure" says every part of it is known to hold.
+ * "sure" says every part of it is known to hold. "open" says the only parts that aren't are ones this
+ * can't work out at all: whoever does know the rules' language may still say yes.
  */
-export function solve(e: Expr | undefined, env: Env, st: State, wish: Wishes = {}, most = 6): Array<{ state: State; sure: boolean }> {
+export function solve(e: Expr | undefined, env: Env, st: State, wish: Wishes = {}, most = 6): Array<{ state: State; sure: boolean; open?: boolean }> {
   if (!e || holds(e, env, st)) return [{ state: st, sure: true }];
   const all = waysOf(e, env).flatMap((way) => mendAll(way, st, wish, most).slice(0, 2));
   const seen = new Set<string>();
@@ -1015,5 +1077,5 @@ export function solve(e: Expr | undefined, env: Env, st: State, wish: Wishes = {
       return seen.has(key) ? false : seen.add(key);
     })
     .slice(0, most)
-    .map(({ state, left }) => ({ state, sure: left === 0 }));
+    .map(({ state, left, open }) => ({ state, sure: left === 0, ...(open ? { open } : {}) }));
 }

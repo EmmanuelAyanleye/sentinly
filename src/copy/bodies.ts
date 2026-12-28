@@ -6,6 +6,7 @@ import { existsSync, writeFileSync, rmSync } from "node:fs";
 import { dirname, extname, join, resolve } from "node:path";
 import type { Schema } from "../actions/types.js";
 import type { ApiProject } from "./project.js";
+import { readApp } from "./routes.js";
 import { copyEnv, type CopyFiles } from "./copy.js";
 
 export interface RouteBody {
@@ -17,13 +18,14 @@ export interface RouteBody {
 /** Each route's own part of the source: from its declaration to the next one's. */
 export function handlersOf(sources: Map<string, string>): Map<string, string> {
   const out = new Map<string, string>();
-  const re = /\b(?:app|router|api|server|fastify|\w*[rR]outer|\w+Routes)\s*\.\s*(get|post|put|patch|delete)\s*\(\s*(["'`])(\/[^"'`]*)\2/g;
-  for (const code of sources.values()) {
-    const found = [...code.matchAll(re)];
-    found.forEach((m, i) => {
-      const key = `${m[1]!.toUpperCase()} ${m[3]!.replace(/:([A-Za-z_][A-Za-z0-9_]*)/g, "{$1}")}`;
-      if (!out.has(key)) out.set(key, code.slice(m.index, found[i + 1]?.index ?? code.length));
-    });
+  const { routes } = readApp(sources);
+  // A router mounted in two places has each of its routes twice, at the same place in the code.
+  const starts = new Map<string, number[]>();
+  for (const r of routes) starts.set(r.file, [...(starts.get(r.file) ?? []), r.at]);
+  for (const list of starts.values()) list.sort((a, b) => a - b);
+  for (const r of routes) {
+    const key = `${r.method} ${r.path}`;
+    if (!out.has(key)) out.set(key, sources.get(r.file)!.slice(r.at, starts.get(r.file)!.find((at) => at > r.at)));
   }
   return out;
 }

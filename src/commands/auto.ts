@@ -30,6 +30,7 @@ import { article, ruleAt, ruleSentence, sentence } from "../report/hints.js";
 import { formatCheck, runCheck, type CheckOutcome } from "./check.js";
 import { applyFixes, FixError } from "./fix.js";
 import { detectFramework, MAYBE_STAFF, STAFF_LIKE } from "./init.js";
+import { isUnplaced } from "../actions/types.js";
 import { runMap, type MapOutcome } from "./map.js";
 import type { RunResult } from "../run/engine.js";
 import { ME } from "../version.js";
@@ -368,7 +369,8 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
     throw new AutoError(`Your app keeps its data in ${project.serverDatabase}. The one-command way needs a database it can throw away, and so far it can only do that for apps whose database is a file. Nothing was started or changed. ${GUIDED}`);
   }
   startsOf(dir, project, options);
-  log(`Found your API${project.folder === "." ? "" : ` in ${project.folder}/`}: ${project.detected.routes.length} routes`);
+  const unplaced = project.detected.hidden?.length ?? 0;
+  log(`Found your API${project.folder === "." ? "" : ` in ${project.folder}/`}: ${project.detected.routes.length} routes${unplaced ? `, and ${unplaced} more it can't place (the report says why)` : ""}`);
   log("Starting a throwaway copy of it, on an empty database. Your own app and data aren't used");
   const { found, command, standIn } = await workOutApp(dir, project, options, log, detail);
 
@@ -395,10 +397,16 @@ export function sayAssumptions(all: Assumption[]): string[] {
   return lines;
 }
 
-function sayRisky(entries: LockEntry[], assumptions: Assumption[]): string[] {
+/** Clean says nothing about routes nobody could try. */
+const unplaced = (skipped: Array<{ reason: string }>): string[] => {
+  const n = skipped.filter((s) => isUnplaced(s.reason)).length;
+  return n ? [`But ${n} of your routes ${n === 1 ? "wasn't" : "weren't"} tried, as Sentinly can't tell where ${n === 1 ? "it is" : "they are"}. The report says how to have ${n === 1 ? "it" : "them"} tried.`] : [];
+};
+
+function sayRisky(entries: LockEntry[], assumptions: Assumption[], skipped: Array<{ reason: string }>): string[] {
   const red = entries.filter((e) => e.colour === "red");
   // Clean only because of a guess isn't clean yet.
-  if (!red.length) return [assumptions.some((a) => a.by === "guess" && a.hides) ? "Nothing looks risky, as long as Sentinly's guesses are right." : "Nothing looks risky."];
+  if (!red.length) return [assumptions.some((a) => a.by === "guess" && a.hides) ? "Nothing looks risky, as long as Sentinly's guesses are right." : "Nothing looks risky.", ...unplaced(skipped)];
   if (red.some((e) => e.op)) {
     const groups = groupFindings(red);
     return ["", `${many(groups.length, "thing")} look${groups.length === 1 ? "s" : ""} risky:`, ...groups.slice(0, 10).map((list) => `  ✗ ${ruleSentence(list)}${list[0]!.rule ? ` (${ruleAt(list[0]!)})` : ""}`), ...(groups.length > 10 ? [`  … and ${groups.length - 10} more, in the report`] : [])];
@@ -417,7 +425,7 @@ export function formatAuto(o: AutoOutcome): string {
   const guesses = sayAssumptions(o.assumptions);
   if (o.kind === "check") {
     // After a correction, what's risky now is the news. Otherwise it's only what changed.
-    const now = o.saved ? [...sayRisky(o.check!.now, o.assumptions), ""] : [];
+    const now = o.saved ? [...sayRisky(o.check!.now, o.assumptions, o.check!.result.skipped), ""] : [];
     return [...now, formatCheck(o.check!), ...(o.copy ? [] : [own]), ...guesses].join("\n").replace(/^\n+/, "");
   }
   const { result, written } = o.map!;
@@ -425,7 +433,7 @@ export function formatAuto(o: AutoOutcome): string {
   const yellow = entries.filter((e) => e.colour === "yellow");
   const lines = ["", `${many(result.actions.length, "action")} tried in ${many(result.tries.filter((t) => t.result !== "skipped").length, "way")}.`];
   if (o.firebase && !result.actions.length) lines.push("Your rules don't let anybody do anything, and your code doesn't use any collection Sentinly could find, so there was nothing to try.");
-  else lines.push(...sayRisky(entries, o.assumptions));
+  else lines.push(...sayRisky(entries, o.assumptions, result.skipped));
   const looks = groupFindings(yellow).length;
   if (looks) lines.push(`${many(looks, "thing")} worth a look, in the report.`);
   const quiet = withoutEffect(entries).length;
