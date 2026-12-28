@@ -29,6 +29,8 @@ Anything that breaks what the README says under [Safe by design](README.md#safe-
 - Sentinly changes your own files or database when it said it would only use a copy.
 - The copy connects to something outside itself.
 - A password, token or key ends up in the lock file, the report or the output.
-- Sentinly sends requests to an address that isn't your own machine.
+- Sentinly sends requests to an address that isn't your own machine, other than the ones the README names.
+- `contribute` lets the other project's code reach your files, your keys or the internet while it's being tested.
+- An AI is sent a key, a `.env` file or something Git ignores, or anything at all before you said yes.
 
 If Sentinly missed a hole in your app, or flagged something that's fine, that's a normal bug. Open an [issue](https://github.com/EmmanuelAyanleye/sentinly/issues) for it, without details that would help someone attack your app.

@@ -112,6 +112,27 @@ That tries the same finding on your changed code, and then everything else. It p
 
 **Nothing is sent to anyone.** You read the draft, change what you like and send it yourself. It ends with a line that says it was found with Sentinly, and you can take that out. Sentinly also can't know what a project shares on purpose, like posts anyone may read. Read the project's docs before you report something, and follow its security policy.
 
+### With an AI key, if you like
+
+Everything above works without one. If you have a key for an AI, it can help in three places: setting up, where Sentinly's own guesses aren't sure; reading the code for things to try next; and wording the draft, with a fix for that code.
+
+```bash
+export SENTINLY_AI_KEY=...     # a Gemini key, which has a free plan
+npx sentinly contribute
+```
+
+For another one, set `SENTINLY_AI_URL` and `SENTINLY_AI_MODEL` as well. Any address that takes OpenAI-style requests works, also a model on your own computer. With Ollama that's `SENTINLY_AI_URL=http://localhost:11434/v1`, and no key.
+
+**The AI never decides what's a hole.** Sentinly turns its ideas into tests and runs them like the others, twice. An idea it can't test is listed as worth reading, and gets no draft.
+
+Before anything is sent, you see who gets it, which files and about how much, and you're asked (`--yes` says yes to this too). `.env` files, keys and anything Git ignores are never sent. Some free plans, like Gemini's, use what you send to improve their products, so don't use one for private code. Sentinly has no key of its own, and doesn't save or print yours.
+
+In a Firebase project with a key and Docker, Sentinly can also run the project's own Cloud Functions, against the same emulator. That shows what a bad record does to other people: a reply in somebody else's name, or a job that stops for everyone. It does that for functions that run at set times or when a document is added.
+
+If the project says it doesn't take AI help, the AI stays off for that repo, and you see the line that says so. If it helped with a draft, the draft says that. `--no-ai` leaves it out for one run.
+
+### What it works for
+
 It works for the same projects as `npx sentinly`: Node.js APIs with a sign-up and a database in a file, and Firestore rules. For anything else it says why it can't. `--start` and `--folder` help when it can't tell how the app starts, and `--verbose` shows every step.
 
 ## After the first run
@@ -187,7 +208,7 @@ The full config is described in [docs/config.md](docs/config.md).
 - Only touches records it created itself, and cleans up after each run, or runs your `reset` command.
 - Keeps passwords, tokens and keys out of everything you read or commit: the lock, the report, the raw results and its output. Its own project key stays in `sentinly/state.json`, which git ignores.
 - Never changes your code or permissions. It reports, shows proof and suggests a fix. A person decides.
-- Free and open source. No sign-up, no tracking, no AI.
+- Free and open source. No sign-up and no tracking. Only `contribute` can use an AI, and only with a key you give it.
 
 ## Developing Sentinly
 
