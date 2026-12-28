@@ -92,7 +92,7 @@ That runs somebody else's code, so it's kept away from yours:
 
 Everything is tried twice, on two fresh copies. What doesn't happen both times is dropped, and the summary says so. It ends with a short list of the holes, and exits with 1 when there are any, 0 when there are none and 2 when it couldn't test the project. The details go in `~/.sentinly/contribute/`, not in the clone.
 
-**Nothing is sent to anyone.** Sentinly also can't know what a project shares on purpose, like the games in an open lobby. Read the project's docs before you report something, and follow its security policy.
+**Nothing is sent to anyone.** Sentinly also can't know what a project shares on purpose, like posts anyone may read. Read the project's docs before you report something, and follow its security policy.
 
 It works for the same projects as `npx sentinly`: Node.js APIs with a sign-up and a database in a file, and Firestore rules. For anything else it says why it can't. `--start` and `--folder` help when it can't tell how the app starts, and `--verbose` shows every step.
 
