@@ -48,6 +48,33 @@ describe("a project's rule on AI", () => {
   });
 });
 
+describe("a file made to take long", () => {
+  const n = 290_000;
+  it.each([
+    ["one long word", `Report to ${"a".repeat(n)}`],
+    ["stars", `Report. ${"*".repeat(n)}`],
+    ["spaces", `Report to${" ".repeat(n)}x`],
+    ["a heading of spaces", `# a${" ".repeat(n)}x`],
+    ["a heading of marks", `# a ${"#".repeat(n)}x`],
+    ["brackets", `Report a security issue ${"[".repeat(n)}`],
+    ["comments that never close", "<!--".repeat(n / 4)],
+    ["short lines with no end", "report ai\n".repeat(n / 10)],
+    ["addresses that aren't", "report a@".repeat(n / 9)],
+    ["full stops", `AI ${"!".repeat(n)}x`],
+  ])("is still read in seconds: %s", (_, text) => {
+    const started = performance.now();
+    readRules(tempDir({ "SECURITY.md": text, "CONTRIBUTING.md": text }));
+    expect(performance.now() - started).toBeLessThan(5000);
+  }, 20_000);
+
+  it("still has its rules found, in a long line and after it", () => {
+    const text = `${"Some words to begin with, and more of them. ".repeat(200)}We never take AI-written code. ${"And on. ".repeat(500)}\n\nWrite to safe@notes.app to report a problem.`;
+    const rules = readRules(tempDir({ "SECURITY.md": text }));
+    expect(rules.noAi).toMatchObject({ line: 1, text: "We never take AI-written code." });
+    expect(rules.contact).toMatchObject({ to: "safe@notes.app", line: 3 });
+  });
+});
+
 describe("where a project wants its reports", () => {
   it("is the address or page its security file names, and not just any", () => {
     expect(contactIn("# Security\n\nPlease email security@notes.app with the details.")).toEqual({ to: "security@notes.app", line: 3 });

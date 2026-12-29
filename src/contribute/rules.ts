@@ -27,6 +27,36 @@ export interface ProjectRules {
 const PLACES = ["", ".github", "docs"];
 const ABOUT = /^(contributing|security|agents|claude|readme|(?:\w+[-_ ])?ai(?:[-_ ]?(?:policy|usage|use|guidelines?|contributions?|assistance))?|pull_request_template)(\.(md|markdown|rst|txt|adoc))?$/i;
 const MOST = 300_000;
+/** Longer lines and sentences are read in pieces: some patterns take the square of a text's length. */
+const LONG = 2000;
+const ENDS = /[.!?][)"'*_]*$/;
+const ended = (text: string): boolean => ENDS.test(text.slice(-LONG));
+
+/** A line in pieces that aren't long, cut between words where there are any. */
+function pieces(line: string): string[] {
+  const out: string[] = [];
+  let rest = line;
+  while (rest.length > LONG) {
+    const space = rest.lastIndexOf(" ", LONG);
+    const at = space > 0 ? space : LONG;
+    out.push(rest.slice(0, at));
+    rest = rest.slice(at);
+  }
+  return [...out, rest];
+}
+
+/** What's in a comment counts, without its marks. A template often says something there. */
+function withoutMarks(text: string): string {
+  const parts: string[] = [];
+  let at = 0;
+  for (let open = text.indexOf("<!--"); open !== -1; open = text.indexOf("<!--", at)) {
+    const close = text.indexOf("-->", open + 4);
+    if (close === -1) break;
+    parts.push(text.slice(at, open), text.slice(open + 4, close));
+    at = close + 3;
+  }
+  return parts.join("") + text.slice(at);
+}
 
 interface Sentence {
   text: string;
@@ -45,21 +75,21 @@ export function sentencesOf(text: string): Sentence[] {
     for (const { text: t, line } of block) {
       for (const part of t.split(/(?<=[.!?][)"'*_]*)\s+(?=[A-Z*_"'([`])/)) {
         if (!part.trim()) continue;
-        if (sentence && !/[.!?][)"'*_]*$/.test(sentence.text)) sentence.text += ` ${part.trim()}`;
+        if (sentence && sentence.text.length < LONG && !ended(sentence.text)) sentence.text += ` ${part.trim()}`;
         else out.push((sentence = { text: part.trim(), line, under: headings.filter(Boolean).join(" / ") }));
       }
     }
     block = [];
   };
   let code = false;
-  text.replace(/<!--[\s\S]*?-->/g, (c) => c.replace(/<!--|-->/g, "")).split(/\r?\n/).forEach((raw, i) => {
+  withoutMarks(text).split(/\r?\n/).forEach((raw, i) => {
     if (/^\s*(```|~~~)/.test(raw)) {
       flush();
       code = !code;
       return;
     }
     if (code) return;
-    const heading = /^\s{0,3}(#{1,6})\s+(.*?)\s*#*$/.exec(raw);
+    const heading = raw.length <= LONG && /^\s{0,3}(#{1,6})\s+(.*?)\s*#*$/.exec(raw);
     if (heading) {
       flush();
       headings = headings.slice(0, heading[1]!.length - 1);
@@ -70,7 +100,7 @@ export function sentencesOf(text: string): Sentence[] {
     if (!raw.trim()) return flush();
     const item = /^\s*(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/.exec(raw);
     if (item) flush();
-    block.push({ text: raw.slice(item?.[0].length ?? 0).replace(/^\s*>\s?/, "").trim(), line: i + 1 });
+    for (const text of pieces(raw.slice(item?.[0].length ?? 0).replace(/^\s*>\s?/, "").trim())) block.push({ text, line: i + 1 });
   });
   flush();
   return out;
@@ -96,7 +126,7 @@ export function onAi(s: Sentence): "no" | "terms" | undefined {
 const SECURITY = /\b(vulnerabilit(y|ies)|security (issue|bug|problem|report|hole|flaw|concern)s?|responsible disclosure|disclos(e|ure))\b/i;
 const TELLS = /\b(do not|don'?t|never|please|must|should|report|e-?mail|contact|private(ly)?|instead|send)\b/i;
 const FIRST = /\b((open|create|file|start|raise) (an? )?(new )?(issue|discussion)s? (first|before)|(before|prior to) (you )?(open|submit|creat|mak|send|work|start|writ)\w* (an? |any |your |on )?(new )?(pull|PR|issue|code|patch|work)\w*|(sign|agree to) (the|our|a) (CLA|contributor)|sign(ed)?-?off|DCO|(assigned|approved) (to you|before|by a maintainer)|search (the )?(existing|open|for)|duplicate (issue|report)s?|not accepting|no longer (accept|maintain)\w*)\b/i;
-const EMAIL = /[\w.+-]+(?:@|\s?(?:\[at\]|\(at\))\s?)[\w-]+(?:(?:\.|\s?(?:\[dot\]|\(dot\))\s?)[\w-]+)+/i;
+const EMAIL = /(?<![\w.+-])[\w.+-]{1,64}(?:@|\s?(?:\[at\]|\(at\))\s?)[\w-]+(?:(?:\.|\s?(?:\[dot\]|\(dot\))\s?)[\w-]+)+/i;
 const PAGE = /https:\/\/[^\s)>\]"'`]+/g;
 const NOBODY = /@(example|test|localhost)\b|^(no-?reply|you|name|user)@|users\.noreply/i;
 
