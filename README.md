@@ -125,7 +125,7 @@ For another one, set `SENTINLY_AI_URL` and `SENTINLY_AI_MODEL` as well. Any addr
 
 **The AI never decides what's a hole.** Sentinly turns its ideas into tests and runs them like the others, twice. An idea it can't test is listed as worth reading, and gets no draft.
 
-Before anything is sent, you see who gets it, which files and about how much, and you're asked (`--yes` says yes to this too). `.env` files, keys and anything Git ignores are never sent. Some free plans, like Gemini's, use what you send to improve their products, so don't use one for private code. Sentinly has no key of its own, and doesn't save or print yours.
+Before anything is sent, you see who gets it, which files and about how much, and you're asked (`--yes` says yes to this too). `.env` files, files that hold keys, database dumps and anything Git ignores are never sent. Passwords and keys that Sentinly recognizes in the code are replaced with `[hidden]` first. It can't recognize all of them, so look at the list of files before you say yes. Some free plans, like Gemini's, use what you send to improve their products, so don't use one for private code. Sentinly has no key of its own, and doesn't save or print yours.
 
 In a Firebase project with a key and Docker, Sentinly can also run the project's own Cloud Functions, against the same emulator. That shows what a bad record does to other people: a reply in somebody else's name, or a job that stops for everyone. It does that for functions that run at set times or when a document is added.
 

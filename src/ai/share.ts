@@ -1,12 +1,12 @@
-// What an AI may get to see of a repo: files Git tracks, and never settings, keys or what Git ignores.
+// What an AI may get to see of a repo: files Git tracks, and no settings, key files or what Git ignores.
 import { spawnSync } from "node:child_process";
 import { lstatSync, readdirSync, readFileSync } from "node:fs";
-import { join, posix, relative, sep } from "node:path";
-import { isSecretName, looksSecret } from "../firebase/hidden.js";
+import { join, relative, sep } from "node:path";
+import { withoutKeys } from "./keys.js";
 
 export interface Shared {
   file: string;
-  /** With its line numbers, and with keys taken out. */
+  /** With its line numbers, and without the keys Sentinly recognizes. */
   text: string;
 }
 
@@ -14,15 +14,28 @@ const SKIP = new Set(["node_modules", ".git", "dist", "build", "out", "vendor", 
 /** Settings and keys, by what such files are called. */
 const PRIVATE = /^(\.env.*|.*\.env|\.?(npmrc|netrc|pypirc|htpasswd|pgpass|git-credentials|dockercfg)|.*\.(pem|key|p12|pfx|jks|keystore|ppk|asc|gpg|kdbx|ovpn|crt|cer|der|tfvars|tfstate)|id_(rsa|dsa|ecdsa|ed25519).*|(google-?services?|googleservice-info)\.(json|plist))$/i;
 const PRIVATE_WORD = /(^|[-_.])(credentials?|secrets?|service[-_.]?accounts?(key)?|admin[-_.]?sdk|passwords?|private[-_.]?keys?|tokens?)([-_.]|\d|$)/i;
-const DATA = /\.(json|ya?ml|toml|ini|cfg|conf|properties|txt|csv|xml|plist)$/i;
 const TEXT = /\.([cm]?[jt]sx?|vue|svelte|rules|json|md|graphql|prisma|sql)$/i;
-const LOCK = /^(package-lock|npm-shrinkwrap|pnpm-lock|composer)\b/;
+/** JSON is mostly data and settings. These say how a project is put together. */
+const JSON_KNOWN = /^(package|firebase|firestore\.indexes|nest-cli|turbo|nx|lerna|[jt]sconfig(\.[\w-]+)?|(openapi|swagger)([-.]\w+)*|([\w-]+[-.])?schema)\.json$/i;
+/** Code that's only there to hold settings. One called tokens.js is code. */
+const SETTINGS = /^(env(ironments?)?([-._]\w+)*|([\w-]+[-._])?(secrets?|credentials?|creds|api[-_]?keys?)([-._](local|dev|prod|production|staging|test))?)\.[cm]?[jt]sx?$/i;
+/** SQL with an app's data in it, by its name. What's in the others is looked at as well. */
+const DUMP = /(^|[-_.\d])(backups?|dumps?|seeds?|seeders?|snapshots?|exports?|fixtures?)([-_.\d]|$)|^(users?|accounts?|customers?|members?|data|db|database|prod|production|staging)\.sql$/i;
+const ROWS = /\b(INSERT|REPLACE|MERGE)\s+(\w+\s+){0,2}INTO\b|\bCOPY\b[^;]{0,2000}\bFROM\s+stdin\b|\bIDENTIFIED\s+(WITH|BY)\b|\b(ENCRYPTED\s+)?PASSWORD\s+'/i;
 const MOST = 200_000;
 
-/** By its name alone. A file of code called tokens.js is code. */
+/** By its name alone. */
 export function mayShare(file: string): boolean {
-  const name = posix.basename(file);
-  return TEXT.test(name) && !LOCK.test(name) && !PRIVATE.test(name) && !(DATA.test(name) && PRIVATE_WORD.test(name)) && !file.split("/").some((p) => SKIP.has(p) || /^\.(ssh|aws|gnupg|kube|docker)$/.test(p));
+  const parts = file.split("/");
+  const name = parts.at(-1)!;
+  // .npmrc.md is what it was before somebody gave it another ending.
+  const before = name.split(".").map((_, i, all) => all.slice(0, i + 1).join(".")).slice(1);
+  if (!TEXT.test(name) || parts.some((p) => SKIP.has(p) || p.startsWith("."))) return false;
+  if ([name, ...before].some((n) => PRIVATE.test(n))) return false;
+  if (/\.json$/i.test(name)) return JSON_KNOWN.test(name);
+  if (/\.md$/i.test(name)) return !PRIVATE_WORD.test(name);
+  if (/\.sql$/i.test(name)) return !DUMP.test(name) && !PRIVATE_WORD.test(name);
+  return !SETTINGS.test(name);
 }
 
 /** Tracked by Git, and ignored as well: somebody added it before they thought better of it. */
@@ -50,7 +63,7 @@ export function shareable(root: string, copy: string): Map<string, string> {
       // A link would be read as the file it leads to, under a name that says nothing about it.
       else if (st.isFile() && st.size <= MOST && mayShare(file) && !ignored.has(file)) {
         const text = readFileSync(path, "utf8");
-        if (!text.includes("\0") && !/-----BEGIN [A-Z ]*PRIVATE KEY/.test(text)) out.set(file, text);
+        if (!text.includes("\0") && !/-----BEGIN [A-Z ]*PRIVATE KEY/.test(text) && !(/\.sql$/i.test(file) && ROWS.test(text))) out.set(file, text);
       }
     }
   };
@@ -58,21 +71,10 @@ export function shareable(root: string, copy: string): Map<string, string> {
   return out;
 }
 
-const HIDDEN = "[hidden]";
-const KEYS = /\b(?:(?:sk|pk|rk)_(?:live|test)_\w{8,}|whsec_\w{8,}|gh[pousr]_\w{16,}|github_pat_\w{16,}|xox[abprs]-[\w-]{10,}|AIza[\w-]{20,}|AKIA[A-Z0-9]{12,}|SG\.[\w-]{12,}[\w.-]*|sk-[\w-]{16,}|eyJ[\w-]{8,}\.[\w-]{8,}[\w.-]*)|(?<=:\/\/)[^\s/:@"'`]+:[^\s/@"'`]+(?=@)/g;
-const NAMED = /((?:["'`]?)([A-Za-z_$][\w$.-]*)(?:["'`]?)\s*(?::\s*(?:string\s*=\s*)?|=>?\s*|\|\|\s*|\?\?\s*))(["'`])((?:(?!\3)[^\\\n]|\\.)*)\3/g;
-
-/** The same code without the keys and passwords people write into it. */
-export function withoutKeys(text: string): string {
-  return text
-    .replace(KEYS, HIDDEN)
-    .replace(NAMED, (all, before: string, name: string, quote: string, value: string) => (value && !value.includes(HIDDEN) && (looksSecret(value) || (isSecretName(name.split(".").at(-1)!) && value.length > 3 && !/\s|^\$\{/.test(value))) ? `${before}${quote}${HIDDEN}${quote}` : all));
-}
-
 const EACH = 60_000;
 /** One file as it's sent. Lines keep their numbers, so an answer can say where something is. */
 export function shared(file: string, text: string): Shared {
-  const all = withoutKeys(text).split(/\r?\n/).map((l, i) => `${i + 1}: ${l.length > 400 ? `${l.slice(0, 400)}...` : l}`).join("\n");
+  const all = withoutKeys(text, file).split(/\r?\n/).map((l, i) => `${i + 1}: ${l.length > 400 ? `${l.slice(0, 400)}...` : l}`).join("\n");
   return { file, text: all.length > EACH ? `${all.slice(0, EACH)}\n... (the rest of this file isn't here)` : all };
 }
 

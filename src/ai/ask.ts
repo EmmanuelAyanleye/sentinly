@@ -87,7 +87,7 @@ export class Ai {
     const names = files.map((f) => plain(f.file));
     log(`To ${to}, this goes to ${plain(who)}, ${plain(model)}: ${names.length ? `${names.length === 1 ? "1 file" : `${names.length} files`} and what Sentinly found` : "what Sentinly found"}, about ${sizeOf(size)}${names.length ? `\n  ${names.join("\n  ")}` : ""}`);
     if (this.agreed) return true;
-    log("Files called .env, keys and whatever Git ignores are never sent.");
+    log("Files called .env and whatever Git ignores are never sent. Passwords and keys that Sentinly recognizes in the rest are taken out, but it can't know every one.");
     if (!local) log(learns ? "On Gemini's free plan, Google uses what's sent to improve its products. Don't use that with private code." : "Some free AI plans use what's sent to improve their products. Don't use one like that with private code.");
     if (!this.options.yes) {
       const said = this.options.ask ? await this.options.ask("Send it, and what it needs later in this run? (y/n) ") : "";
