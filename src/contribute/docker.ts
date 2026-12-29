@@ -130,8 +130,9 @@ function stopInOrder(mark: string, log: (l: string) => void): () => void {
       // npx passes on what the terminal already sent. Later than that it's somebody who won't wait.
       if (since) return Date.now() - since > 1000 ? process.exit(128 + number) : undefined;
       since = Date.now();
+      // With two runs under way, each hears it.
+      if (!stopping) log("Stopping, and removing its containers");
       stopping = true;
-      log("Stopping, and removing its containers");
       const inOrder = async () => {
         for (const [child, { finish }] of running) if (!finish) child.kill("SIGKILL");
         await Promise.all([...running.values()].map((r) => r.over));
