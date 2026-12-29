@@ -100,7 +100,7 @@ npx sentinly contribute show 1
 
 You get a draft of the report: what's wrong, commands that show it happen, the request and the answer, why it matters, and a suggested fix with the file and line. It also says where to send it. A hole goes to the project's private form or security contact. If there isn't one, you get a public issue that asks for a contact and says nothing about the hole.
 
-Before that, Sentinly reads the project's contributing and security files and shows you the lines that matter, like a rule against AI-written reports. It also searches the project's issues and pull requests on GitHub, open and closed, so you don't report what somebody else already did. It can't see private reports, so it never says a hole is new, only that it found no match. GitHub allows more searches with a token, so set `GITHUB_TOKEN` if you run into its limit.
+Before that, Sentinly reads the project's contributing and security files and shows you the lines that matter, like a rule against AI-written reports. Every line about AI is shown, and AI stays off unless one of them clearly allows it. It also searches the project's issues and pull requests on GitHub, open and closed, so you don't report what somebody else already did. It can't see private reports, so it never says a hole is new, only that it found no match. GitHub allows more searches with a token, so set `GITHUB_TOKEN` if you run into its limit.
 
 If you'd like to fix it as well, change the code in the clone and run:
 
