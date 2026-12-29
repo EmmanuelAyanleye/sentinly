@@ -73,6 +73,10 @@ function passOf(t: Try): string {
   return m ? `broken_token:${m[1]}` : t.pass;
 }
 
+/** What a try and the entry it went into have in common. */
+export const entryKey = (e: { action: string; role: string; target: string; pass: string }): string => `${e.action}\n${e.role}\n${e.target}\n${e.pass}`;
+export const tryKey = (t: Try): string => entryKey({ ...t, pass: passOf(t) });
+
 const union = (lists: Array<string[] | undefined>): string[] => [...new Set(lists.flatMap((l) => l ?? []))].sort();
 
 function matches(config: Config, list: string[], action: string): boolean {

@@ -24,6 +24,8 @@ export interface MapOptions {
   force?: boolean;
   /** --role and --action: map part of the app; the rest of the lock is kept. */
   scope?: Scope;
+  /** Keep the start of each answer in the result. */
+  keepAnswers?: boolean;
   /** See RunOptionsBase. */
   decide?: RunOptionsBase["decide"];
 }

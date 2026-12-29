@@ -3,7 +3,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { forContribute, formatContribute, runContribute, type ContributeOptions } from "../src/commands/contribute.js";
+import { forContribute, formatContribute, formatShow, runContribute, runShow, type ContributeOptions } from "../src/commands/contribute.js";
 import type { Tested } from "../src/contribute/test.js";
 import { untriedIn } from "../src/contribute/unsure.js";
 import type { LockEntry } from "../src/lock/entries.js";
@@ -14,6 +14,15 @@ import { smallApp, TASKS } from "./small-app.js";
 
 const EXPRESS = { "package.json": JSON.stringify({ scripts: { start: "node server.js" }, dependencies: { express: "5" } }), "server.js": 'app.get("/notes/:id", (req, res) => res.json({}));\napp.post("/login", login);\napp.post("/signup", signup);\n' };
 
+
+/** GitHub with these issues, or none to be reached. */
+const github = (issues?: object[], privateReports = false) => ({
+  fetch: (async (url: string) => {
+    if (!issues) throw new Error("offline");
+    const path = new URL(url).pathname;
+    return new Response(JSON.stringify(path.endsWith("/issues") ? issues : path.endsWith("/private-vulnerability-reporting") ? { enabled: privateReports } : {}), { status: 200 });
+  }) as unknown as typeof fetch,
+});
 
 const tested = (entries: LockEntry[]): Tested => ({
   config: "version: 1\n",
@@ -30,7 +39,7 @@ describe("sentinly contribute", () => {
     const said: string[] = [];
     let runs = 0;
     const go = (over: Partial<ContributeOptions> = {}) =>
-      runContribute({ cwd, home, log: (l) => said.push(l), docker: async () => undefined, runs: (_repo, use) => use(async () => (runs++, tested(entries))), ...over });
+      runContribute({ cwd, home, log: (l) => said.push(l), docker: async () => undefined, github: github(), runs: (_repo, use) => use(async () => (runs++, tested(entries))), ...over });
     return { cwd, home, said, go, ran: () => runs };
   };
   const answers = (...list: string[]) => {
@@ -104,12 +113,58 @@ describe("sentinly contribute", () => {
     expect(text).toMatch(/1 hole proved\n {2}1\. /);
     expect(text).toContain("Nothing was sent to anyone");
     expect(git(t.cwd, "status", "--porcelain")).toBe("");
-    expect(readdirSync(o.folder).sort()).toEqual(["agreed.json", "results.json", "runs", "sentinly.yml"]);
-    expect(JSON.parse(readFileSync(join(o.folder, "results.json"), "utf8"))).toMatchObject({ version: 1, repo: "some-one/notes", holes: [{ n: 1, action: "GET /notes/{id}" }] });
+    expect(readdirSync(o.folder).sort()).toEqual(["agreed.json", "drafts", "results.json", "runs", "sentinly.yml"]);
+    expect(JSON.parse(readFileSync(join(o.folder, "results.json"), "utf8"))).toMatchObject({ version: 2, repo: "some-one/notes", holes: [{ n: 1, action: "GET /notes/{id}" }] });
     if (process.platform !== "win32") {
       expect(statSync(o.folder).mode & 0o077).toBe(0);
       expect(statSync(join(o.folder, "results.json")).mode & 0o077).toBe(0);
     }
+  });
+
+  const issue = (number: number, title: string, state = "open") => ({ number, title, body: "", html_url: `https://github.com/some-one/notes/issues/${number}`, state });
+  const three = [entry({}), entry({ action: "DELETE /notes/{id}" }), entry({ action: "GET /files/{id}" })];
+
+  it("says which holes were reported, and has nothing to report when all of them were", async () => {
+    const t = setUp(three);
+    const some = await t.go({ yes: true, github: github([issue(98, "Any user can read another user's note")]) });
+    expect(some.exit).toBe(1);
+    const text = formatContribute(some);
+    expect(text).toMatch(/1 {2}already in #98 +skipped/);
+    expect(text).toMatch(/2 {2}related to #98 {2}read it before you report/);
+    expect(text).toMatch(/3 {2}no match found {2}draft ready/);
+    expect(text).toContain("Private reports can't be searched");
+    const all = [issue(98, "Any user can read another user's note"), issue(99, "Any user can delete another user's note"), issue(100, "Any user can read another user's file")];
+    expect((await t.go({ yes: true, github: github(all) })).exit).toBe(0);
+    // Closed, and it still happens.
+    expect((await t.go({ yes: true, github: github([...all.slice(1), issue(98, "Any user can read another user's note", "closed")]) })).exit).toBe(1);
+  });
+
+  it("never calls a hole new without GitHub", async () => {
+    const t = setUp([entry({})]);
+    const o = await t.go({ yes: true });
+    expect(o.unchecked).toBe("GitHub couldn't be reached");
+    const text = `${formatContribute(o)}\n${formatShow(runShow("1", t))}`;
+    expect(text).toMatch(/Duplicates weren't checked\. GitHub couldn't be reached/);
+    expect(text).not.toMatch(/no match|\bnew\b/i);
+  });
+
+  it("shows one finding from the last run, ready to send, without running anything", async () => {
+    const t = setUp(three, { ...EXPRESS, "CONTRIBUTING.md": "We don't accept AI-written reports.\n" });
+    expect(() => runShow("1", t)).toThrow(/no results for some-one\/notes yet/);
+    await t.go({ yes: true, github: github([], true) });
+    expect(t.said.join("\n")).toMatch(/We don't accept AI-written reports.*CONTRIBUTING\.md line 1.*\n.*AI stays off/);
+    const o = runShow("2", t);
+    expect(t.ran()).toBe(2);
+    expect(o.report).toMatchObject({ n: 2, action: "DELETE /notes/{id}", where: { kind: "form" } });
+    const text = formatShow(o);
+    for (const box of ["Title", "Summary", "Details", "Proof of concept", "Impact"]) expect(text).toContain(`--- ${box} -`);
+    expect(text).toMatch(/security\/advisories\/new/);
+    expect(text).toMatch(/AI is off for this project.*no AI in it/);
+    expect(readFileSync(o.file, "utf8")).toContain("Found with Sentinly");
+    expect(() => runShow("9", t)).toThrow("There's no finding 9. The last run here has 1 to 3.");
+    // Another commit is another app.
+    git(t.cwd, "commit", "-q", "--allow-empty", "-m", "more");
+    expect(formatShow(runShow("2", t))).toMatch(/the clone has moved since/);
   });
 
   it("never calls it clean when something couldn't be tried", async () => {
@@ -170,6 +225,7 @@ describe("sentinly contribute", () => {
     const text = formatContribute(await t.go({ yes: true, runs: (_repo, use) => use(async () => ({ ...tested([half]), firebase: true })) }));
     expect(text).toMatch(/Unsure: no hole proved for sure\n\n1 result Sentinly is unsure about: /);
     expect(text).not.toMatch(/No holes found|smaller thing/);
+    expect(formatShow(runShow("1", t))).toMatch(/unsure about this one/);
   });
 
   it("without Docker, tests the real app twice on fresh copies and leaves the clone alone", async () => {

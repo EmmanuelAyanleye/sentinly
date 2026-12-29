@@ -1,13 +1,16 @@
 // `sentinly contribute` with real Docker, on clones of the demos in demos/contribute: exactly the
 // planted holes, a safe app clean, a hole that comes and goes dropped, and an app that looks for your
 // files, your computer and the internet finding none of them.
-// Usage: node e2e/contribute-checks.mjs [apps firebase binary] (after npm run build; binary needs npm run build:binary too)
+// Then the reports: with a pretend GitHub, and with every draft's steps followed on a fresh app.
+// Usage: node e2e/contribute-checks.mjs [apps firebase binary drafts] (after npm run build; binary needs
+// npm run build:binary too). drafts is the only one that doesn't need Docker: it needs the Firebase CLI and Java.
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { follow } from "./follow.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const work = realpathSync(mkdtempSync(join(tmpdir(), "sentinly-contribute-checks-")));
@@ -56,7 +59,33 @@ const run = (dir, args = ["--yes"], { program = [process.execPath, join(root, "d
     if (after) setTimeout(() => child.kill(signal), after);
     child.on("close", (code) => done({ code, out, err, all: `${err}\n${out}\nexit ${code}` }));
   });
-const holes = (out) => [...out.matchAll(/^ {2}\d+\. (.*)$/gm)].map((m) => m[1]);
+/** The app itself, on an empty database, for as long as this takes. */
+async function withApp(dir, use) {
+  rmSync(join(dir, "notes.db"), { force: true });
+  const port = 20_000 + Math.floor(Math.random() * 20_000);
+  const app = spawn(process.execPath, ["server.js"], { cwd: dir, env: { ...process.env, PORT: String(port) }, stdio: "ignore" });
+  try {
+    for (let i = 0; i < 100 && !(await fetch(`http://127.0.0.1:${port}/health`).then((r) => r.ok, () => false)); i++) await new Promise((ok) => setTimeout(ok, 100));
+    return await use(`http://127.0.0.1:${port}`);
+  } finally {
+    await new Promise((ok) => (app.on("close", ok), app.kill()));
+    rmSync(join(dir, "notes.db"), { force: true });
+  }
+}
+/** Firebase's emulator with a repo's own rules, where the drafts say it is. */
+async function withEmulator(dir, use) {
+  const at = "http://localhost:8080";
+  const up = () => fetch(at).then(() => true, () => false);
+  if (await up()) throw new Error("Something else is on port 8080, where these checks need Firestore's emulator");
+  const emulator = spawn("firebase", ["emulators:start", "--only", "firestore", "--project", "demo-test"], { cwd: dir, stdio: "ignore", shell: process.platform === "win32" });
+  try {
+    for (let i = 0; i < 600 && !(await up()); i++) await new Promise((ok) => setTimeout(ok, 200));
+    return await use(() => fetch(`${at}/emulator/v1/projects/demo-test/databases/(default)/documents`, { method: "DELETE" }));
+  } finally {
+    await new Promise((ok) => (emulator.on("close", ok), emulator.kill("SIGINT")));
+  }
+}
+const holes = (out) => [...(/^\d+ holes? proved\n([\s\S]*?)\n(?=\n|Sentinly)/m.exec(out)?.[1] ?? "").matchAll(/^ {2}\d+\. (.*)$/gm)].map((m) => m[1]);
 
 if (groups.includes("apps")) {
   let knocks = 0;
@@ -149,6 +178,80 @@ if (groups.includes("binary")) {
   const file = readdirSync(join(root, "bin")).find((n) => n.startsWith("sentinly-"));
   const r = await run(clone("contribute/holes", {}, "with-binary"), ["--yes"], { program: [join(root, "bin", file)] });
   check("the single-file download does the same", r.code === 1 && holes(r.out).length === 3, r.all);
+}
+
+if (groups.includes("drafts")) {
+  // A project that has rules, and a GitHub with a report of one hole, a talk about another, and nothing on the third.
+  const issue = (number, title, body = "") => ({ number, title, body, state: "open", html_url: `https://github.com/demo/notes/issues/${number}` });
+  let reachable = true;
+  const hub = createServer((req, res) => {
+    const path = req.url.split("?")[0];
+    const answer = path.endsWith("/issues") ? [issue(98, "Any user can delete another user's note", "DELETE /api/notes/:id doesn't check the owner."), issue(142, "Permissions for invoices", "Who should see them?"), issue(7, "Dark mode")] : path.endsWith("/private-vulnerability-reporting") ? { enabled: true } : path === "/repos/demo/notes" ? { has_issues: true } : undefined;
+    if (!reachable) return req.socket.destroy();
+    res.writeHead(answer ? 200 : 404, { "Content-Type": "application/json" }).end(JSON.stringify(answer ?? {}));
+  });
+  await new Promise((ok) => hub.listen(0, "127.0.0.1", ok));
+  const online = { GITHUB_API_URL: `http://127.0.0.1:${hub.address().port}`, GITHUB_TOKEN: "" };
+  // The emulator is kept in the real home folder.
+  const firebase = { FIREBASE_EMULATORS_PATH: process.env.FIREBASE_EMULATORS_PATH ?? join(homedir(), ".cache", "firebase", "emulators") };
+  const local = async (dir, more = {}) => {
+    const r = await run(dir, ["--without-docker", "--json"], { with: { ...online, ...firebase, ...more } });
+    try {
+      return { ...r, o: JSON.parse(r.out) };
+    } catch {
+      return { ...r, o: { reports: [], holes: [] } };
+    }
+  };
+  const asks = clone("contribute/holes", { "CONTRIBUTING.md": "# Contributing\n\nWe do not accept AI-generated reports or pull requests.\n", "SECURITY.md": "Please don't report security problems in public issues.\n", ".gitignore": "node_modules\n" }, "asks");
+  git(asks, "remote", "add", "origin", "https://github.com/demo/notes.git");
+  // Its packages are for whoever tests it here to install.
+  spawnSync("npm", ["ci", "--no-audit", "--no-fund", "--prefer-offline"], { cwd: asks, shell: process.platform === "win32" });
+  const said = await run(asks, ["--without-docker"], { with: online });
+  check("a project that bans AI help: AI is off, and the line that says so is shown", /"We do not accept AI-generated reports or pull requests\." \(CONTRIBUTING\.md line 3\)[\s\S]*AI stays off/.test(said.err), said.all);
+  check("a reported hole, a similar one and a new one each get the right mark", /already in #98 +skipped/.test(said.out) && /related to #142 +read it/.test(said.out) && /no match found +draft ready/.test(said.out), said.all);
+  const { o, all } = await local(asks);
+  const marks = Object.fromEntries(o.reports.filter((r) => r.level === "hole").map((r) => [r.action, r.mark]));
+  check("with links to them", marks["DELETE /api/notes/{id}"]?.reports[0]?.url.endsWith("/98") && marks["GET /api/invoices/{id}"]?.reports[0]?.url.endsWith("/142"), all);
+  check("no hole goes anywhere public", o.reports.length > 0 && o.reports.every((r) => r.level === "small" || r.where.kind === "form"), JSON.stringify(o.reports.map((r) => r.where)));
+  const shown = spawnSync(process.execPath, [join(root, "dist", "cli.js"), "contribute", "show", "1"], { cwd: asks, env, encoding: "utf8" });
+  check("show has the four boxes of GitHub's form, and the credit line", shown.status === 0 && ["Summary", "Details", "Proof of concept", "Impact"].every((b) => shown.stdout.includes(`--- ${b} -`)) && /Found with Sentinly \d/.test(shown.stdout), shown.stdout + shown.stderr);
+  check("and there's no finding 99", spawnSync(process.execPath, [join(root, "dist", "cli.js"), "contribute", "show", "99"], { cwd: asks, env }).status === 2);
+  reachable = false;
+  const off = await run(asks, ["--without-docker"], { with: online });
+  check("with GitHub out of reach, it says duplicates weren't checked and calls nothing new", off.code === 1 && /Duplicates weren't checked/.test(off.out) && !/no match|\bnew\b/i.test(off.out), off.all);
+  hub.close();
+
+  // What every step ends with, on an app nobody has touched.
+  const shows = { "GET /api/invoices/{id}": /hello from user 2.*\n200/s, "PATCH /api/me": /"role":"member".*"role":"user".*\n200/s, "DELETE /api/notes/{id}": /\n204\n.*\n404/s };
+  for (const [action, expected] of Object.entries(shows)) {
+    const report = o.reports.find((r) => r.level === "hole" && r.action === action);
+    const got = await withApp(asks, (app) => report && follow(report, { app }));
+    check(`following the draft for ${action} shows it happen`, report?.draft.steps.whole && got?.code === 0 && expected.test(got.out), got?.out ?? all);
+  }
+  const fixed = clone("contribute/safe", {}, "fixed");
+  cpSync(join(asks, "node_modules"), join(fixed, "node_modules"), { recursive: true });
+  const read = o.reports.find((r) => r.action === "GET /api/invoices/{id}");
+  const closed = await withApp(fixed, (app) => read && follow(read, { app }));
+  check("and on the app without the hole, the same steps are refused", closed?.code === 0 && /\n404/.test(closed.out) && !/hello from/.test(closed.out), closed?.out);
+
+  const rules = clone("firebase");
+  const { o: fire, all: fireAll } = await local(rules);
+  const wrong = await withEmulator(rules, async (empty) => {
+    const bad = [];
+    for (const r of fire.reports) {
+      await empty();
+      const f = follow(r);
+      if (f.code !== 0 || !/\n200\s*$/.test(f.out)) bad.push(`${r.n}. ${r.draft.title}\n${f.out}`);
+      // Nobody at all isn't let in by it, or the steps show nothing.
+      if (r.n === 3) {
+        await empty();
+        const nobody = follow({ ...r, draft: { ...r.draft, steps: { lines: r.draft.steps.lines.map((l) => ({ ...l, ...(l.code ? { code: l.code.replace(/ -H "Authorization: Bearer \$USER_TOKEN"/, "") } : {}) })) } } });
+        if (!/\n403\s*$/.test(nobody.out)) bad.push(`signed out: ${nobody.out}`);
+      }
+    }
+    return bad;
+  });
+  check(`following each of the ${fire.reports.length} Firestore drafts shows it happen`, fire.holes.length > 0 && wrong.length === 0, wrong.join("\n") || fireAll);
 }
 
 const left = docker("ps", "-aq", "--filter", "label=dev.sentinly.contribute") + docker("images", "-q", "--filter", "label=dev.sentinly.contribute");

@@ -55,6 +55,8 @@ export interface AutoOptions {
   /** Ids of guesses somebody says are wrong, or right: saved before the run. */
   fix?: string[];
   right?: string[];
+  /** Keep the start of each answer in the result, for a report on somebody else's project. */
+  keepAnswers?: boolean;
 }
 
 export interface AutoOutcome {
@@ -324,7 +326,7 @@ async function startFirebase(dir: string, project: FirebaseProject, options: Aut
   writeFileSync(path, RULES_HEADER + stringify(config, { lineWidth: 0 }));
   let map: MapOutcome;
   try {
-    map = await runMap({ cwd: dir, env: options.env ?? process.env, log: detail, force: true, decide: settlePublic({ first: true, ask: options.yes ? undefined : options.ask, log }) });
+    map = await runMap({ cwd: dir, env: options.env ?? process.env, log: detail, force: true, ...(options.keepAnswers ? { keepAnswers: true } : {}), decide: settlePublic({ first: true, ask: options.yes ? undefined : options.ask, log }) });
   } catch (err) {
     // The rules didn't even load: there's nothing to come back to.
     if (err instanceof EmulatorError) rmSync(path, { force: true });
@@ -375,7 +377,7 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
     const firebase = loaded.config.framework === "firebase";
     if (firebase) log(`Testing ${loaded.config.firebase!.rules} in Firebase's local emulator. Your real Firebase project isn't used`);
     if (!copy) log(`There's no copy this time: ${env.SENTINLY_URL ? "with an address given" : "your sentinly.yml has no start"}, Sentinly uses your own app, running at ${loaded.config.app.url}`);
-    const shared = { cwd: dir, env, log: detail, ...(copy ? {} : { confirm: { yes: Boolean(options.yes), ...(options.ask ? {} : { interactive: false }) } }) };
+    const shared = { cwd: dir, env, log: detail, ...(options.keepAnswers ? { keepAnswers: true } : {}), ...(copy ? {} : { confirm: { yes: Boolean(options.yes), ...(options.ask ? {} : { interactive: false }) } }) };
     const where = { copy, ...(firebase ? { firebase: true as const } : {}), ...(copy ? {} : { url: loaded.config.app.url }), ...(saved ? { saved } : {}) };
     // Only in a file Sentinly wrote, and only until there's a first map, does a guess count by itself.
     const decide = settlePublic({ first: !again && copy && Boolean(loaded.config.assumptions), ask: options.yes ? undefined : options.ask, log });
@@ -404,7 +406,7 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
   keepUnfinished(dir, log);
   writeFileSync(path, HEADER + stringify(configFrom(project, { command, standIn }, found, guessRoles(found.roles)), { lineWidth: 0 }));
   log(`Trying every action as two of each kind of user (${found.roles.join(", ")}) and as someone signed out`);
-  const map = await runMap({ cwd: dir, env, log: detail, force: true, decide: settlePublic({ first: true, ask: options.yes ? undefined : options.ask, log }) });
+  const map = await runMap({ cwd: dir, env, log: detail, force: true, ...(options.keepAnswers ? { keepAnswers: true } : {}), decide: settlePublic({ first: true, ask: options.yes ? undefined : options.ask, log }) });
   return { kind: "map", map, copy: true, assumptions: map.assumptions, report: map.report, exit: 0 };
 }
 

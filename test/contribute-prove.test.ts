@@ -51,6 +51,22 @@ describe("what counts as proved", () => {
     expect(prove([e], [e])).toMatchObject({ holes: [], dropped: [], looks: [{ action: "GET /notes/{id}" }] });
   });
 
+  it("is for a person to judge when the app's own list shows it to everyone signed in", () => {
+    const list = entry({ action: "GET /games", target: "none", leaks: ["user 2"], theirs: [{ of: "user 2", field: "games.name" }], why: "gets another account's data back" });
+    const one = entry({ action: "GET /games/{id}", leaks: ["user 2"], theirs: [{ of: "user 2", field: "name" }] });
+    const [file, change] = [entry({ action: "GET /games/{id}/file" }), entry({ action: "PUT /games/{id}" })];
+    const all = [list, one, file, change];
+    const proof = prove(all, all);
+    expect(proof.unsettled.map((u) => [u.n, u.action, u.kind])).toEqual([[3, "GET /games", "shared"], [4, "GET /games/{id}", "shared"]]);
+    expect(proof.holes.map((h) => [h.n, h.action])).toEqual([[1, "GET /games/{id}/file"], [2, "PUT /games/{id}"]]);
+    // Without such a list, reading one is a hole. So is a list with what people keep to themselves, or for no account at all.
+    expect(prove([one], [one]).holes).toHaveLength(1);
+    const emails = { ...list, theirs: [{ of: "user 2", field: "games.email" }] };
+    expect(prove([emails, one], [emails, one])).toMatchObject({ holes: [{}, {}], unsettled: [] });
+    const out = [list, one].map((e) => entry({ ...e, role: "anonymous" }));
+    expect(prove(out, out).unsettled).toEqual([]);
+  });
+
   it("isn't that other websites may call an app they'd need the user's token for", () => {
     const why = "any website may call it with the user's credentials";
     const e = entry({ target: "none", notes: ["cors_any_origin"], why });

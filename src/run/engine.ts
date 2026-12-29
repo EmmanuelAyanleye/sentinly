@@ -52,7 +52,7 @@ export interface RunResult {
   app: string;
   /** "anonymous" first, then the config's roles. */
   roles: string[];
-  accounts: Array<{ label: string; role: string; tenant: 1 | 2; keyOf?: string }>;
+  accounts: Array<{ label: string; role: string; tenant: 1 | 2; keyOf?: string; /** With keepAnswers: the id its records and paths name it by. */ userId?: string | number }>;
   actions: string[];
   records: RecordRef[];
   tries: Try[];
@@ -369,7 +369,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
     finishedAt: new Date().toISOString(),
     app: loaded.copy ? (loaded.urlInFile ?? config.app.url) : config.app.url,
     roles: [ANONYMOUS, ...config.roles],
-    accounts: sessions.map((s) => ({ label: s.label, role: s.role, tenant: s.tenant, ...(s.keyOf ? { keyOf: s.keyOf } : {}) })),
+    accounts: sessions.map((s) => ({ label: s.label, role: s.role, tenant: s.tenant, ...(s.keyOf ? { keyOf: s.keyOf } : {}), ...(options.keepAnswers && s.userId !== undefined ? { userId: s.userId } : {}) })),
     actions: map.actions.map((a) => a.key),
     records: pass.records,
     tries,

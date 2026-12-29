@@ -194,11 +194,17 @@ function serverTimes(d: Data, at: string[] = []): { fields: Data; times: string[
 
 const part = (o: unknown) => Buffer.from(JSON.stringify(o)).toString("base64url");
 
+/** What their sign-in says about them, beside who they are. */
+export function claimsOf(me: Me): Record<string, unknown> {
+  const { firebase: _provider, ...rest } = me.token;
+  return Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, v instanceof Time ? Math.floor(v.ms / 1000) : v]));
+}
+
 /** Sign-in the way Firebase's own rules tests do it: a token nobody signed, which only the emulator takes. */
 export function tokenFor(project: string, me: Me): string {
   const now = Math.floor(Date.now() / 1000);
-  const { firebase, ...rest } = me.token;
-  const claims = Object.fromEntries(Object.entries(rest).map(([k, v]) => [k, v instanceof Time ? Math.floor(v.ms / 1000) : v]));
+  const { firebase } = me.token;
+  const claims = claimsOf(me);
   return `${part({ alg: "none", type: "JWT" })}.${part({ iss: `https://securetoken.google.com/${project}`, aud: project, iat: now, exp: now + 3600, auth_time: now, sub: me.uid, user_id: me.uid, firebase: { sign_in_provider: "password", identities: {}, ...(isData(firebase) ? firebase : {}) }, ...claims })}.`;
 }
 
@@ -218,7 +224,28 @@ export interface Filter {
 /** Whoever asks: a signed-in user, nobody, or Sentinly itself, which the rules don't apply to. */
 export type Asker = Me | undefined | "admin";
 
+/** What was in the database when somebody asked for something, and what they sent. */
+export interface Asked {
+  docs: Map<string, Record<string, Wire>>;
+  method: string;
+  path: string;
+  body?: unknown;
+}
+
 export class Emulator {
+  /** Everything in the database, when somebody wants to know what a request met. */
+  private docs?: Map<string, Record<string, Wire>>;
+  /** What each answer was to, for those that weren't Sentinly's own. */
+  private readonly asked = new WeakMap<Answer, Asked>();
+  askedFor(answer: Answer): Asked | undefined {
+    return this.asked.get(answer);
+  }
+
+  /** From here on, remember what's in the database and what's asked of it. */
+  watch(): void {
+    this.docs = new Map();
+  }
+
   constructor(
     readonly origin: string,
     readonly project: string,
@@ -231,6 +258,7 @@ export class Emulator {
 
   private async send(method: string, path: string, body: unknown, as: Asker): Promise<Answer> {
     const token = as === "admin" ? "owner" : as && tokenFor(this.project, as);
+    const asked: Asked | undefined = this.docs && as !== "admin" ? { docs: new Map(this.docs), method, path, ...(body === undefined ? {} : { body }) } : undefined;
     const res = await fetch(`${this.origin}${path}`, {
       method,
       headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
@@ -244,7 +272,9 @@ export class Emulator {
     } catch {
       json = undefined;
     }
-    return { status: res.status, text, json };
+    const answer = { status: res.status, text, json };
+    if (asked) this.asked.set(answer, asked);
+    return answer;
   }
 
   private url = (path: string) => `/v1/${this.root}/${path.split("/").map(encodeURIComponent).join("/")}`;
@@ -253,14 +283,21 @@ export class Emulator {
     return this.send("GET", this.url(path), undefined, as);
   }
 
-  write(writes: Write[], as: Asker): Promise<Answer> {
+  async write(writes: Write[], as: Asker): Promise<Answer> {
     const all = writes.map((w) => {
       const exists = w.when === undefined ? {} : { currentDocument: { exists: w.when === "there" } };
       if ("remove" in w) return { delete: `${this.root}/${w.remove}`, ...exists };
       const { fields, times } = serverTimes(w.data);
       return { update: { name: `${this.root}/${w.set}`, fields: fieldsToWire(fields) }, ...(times.length ? { updateTransforms: times.map((fieldPath) => ({ fieldPath, setToServerValue: "REQUEST_TIME" })) } : {}), ...exists };
     });
-    return this.send("POST", `/v1/${this.root}:commit`, { writes: all }, as);
+    const answer = await this.send("POST", `/v1/${this.root}:commit`, { writes: all }, as);
+    if (this.docs && answer.status === 200) {
+      for (const w of writes) {
+        if ("remove" in w) this.docs.delete(w.remove);
+        else this.docs.set(w.set, fieldsToWire(serverTimes(w.data).fields));
+      }
+    }
+    return answer;
   }
 
   /** The documents of one collection, "users/abc/orders", that match every filter. */
