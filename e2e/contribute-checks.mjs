@@ -114,14 +114,14 @@ if (groups.includes("apps")) {
   const stopped = await run(clone("contribute/safe", {}, "stopped"), ["--yes"], { stopAt: /Found the API/ });
   check("Ctrl+C in the middle stops it", stopped.code === 130, stopped.all);
   const remains = () => [docker("ps", "-a", "--filter", "label=dev.sentinly.contribute", "--format", "{{.Names}} {{.State}}"), ...readdirSync(env.TMPDIR).filter((n) => n.startsWith("sentinly-"))].filter(Boolean);
-  const again = join(work, "stopped");
+  const sameClone = join(work, "stopped");
   for (const after of [1500, 3000, 5000, 9000]) {
-    const r = await run(again, ["--yes"], { after });
+    const r = await run(sameClone, ["--yes"], { after });
     check(`Ctrl+C after ${after / 1000} seconds leaves no container and no folder`, r.code === 130 && !remains().length, `${remains().join("\n")}\n${r.all}`);
   }
-  await run(again, ["--yes"], { stopAt: /Found the API/, signal: "SIGKILL" });
+  await run(sameClone, ["--yes"], { stopAt: /Found the API/, signal: "SIGKILL" });
   const killed = remains();
-  const next = await run(again);
+  const next = await run(sameClone);
   check("what a killed run left is gone after the next run", killed.length >= 3 && next.code === 0 && !remains().length, `${killed.join("\n")}\nthen\n${remains().join("\n")}\n${next.all}`);
   // A PATH with Node and Git, and no Docker.
   if (process.platform !== "win32") {
