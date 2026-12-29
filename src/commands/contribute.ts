@@ -1,13 +1,12 @@
 // `sentinly contribute`: find access holes in somebody else's project, on a clone of it. Runs their
 // code, so it says so and asks, keeps it inside Docker, and only counts what happened twice.
-import { mkdtempSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
-import { stopWithUs } from "../copy/copy.js";
 import { copyLimits } from "../copy/run.js";
 import { installedIn, testOnComputer } from "../contribute/computer.js";
 import { dockerProblem, inDocker } from "../contribute/docker.js";
+import { removeOldFolders, tempFolder } from "../contribute/leftovers.js";
 import { prove, type Proof } from "../contribute/prove.js";
 import { ContributeError, copyTracked, InstallError, mayUse22, needsPackages, nodeFor, repoAt, stepsFor, type Repo } from "../contribute/source.js";
 import { folderFor, hasAgreed, rememberAgreed, saveResults } from "../contribute/store.js";
@@ -109,9 +108,8 @@ export async function runContribute(options: ContributeOptions = {}): Promise<Co
   const detail = options.detail ?? (() => {});
   const repo = repoAt(options.cwd ?? process.cwd());
   const folder = folderFor(repo, options.home ?? homedir());
-  const temp = mkdtempSync(join(tmpdir(), "sentinly-repo-"));
-  const remove = () => rmSync(temp, { recursive: true, force: true });
-  const forget = stopWithUs(remove);
+  removeOldFolders();
+  const { dir: temp, remove } = tempFolder("repo");
   try {
     const files = join(temp, "repo");
     copyTracked(repo.root, files);
@@ -151,7 +149,6 @@ export async function runContribute(options: ContributeOptions = {}): Promise<Co
       return await run(22);
     }
   } finally {
-    forget();
     remove();
   }
 }
