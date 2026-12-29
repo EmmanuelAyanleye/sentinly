@@ -54,6 +54,36 @@ describe("somebody's words about a hole", () => {
   });
 });
 
+describe("somebody's words about what a function does", () => {
+  const add = { action: "POST /questions", target: "own", op: "create" as const };
+  const stops = finding(4, { ...add, pass: "stops:publishQuestions", stuck: ["jobId"] });
+  const fakes = finding(5, { ...add, pass: "fakes:publishQuestions", stuck: ["answeredBy"] });
+
+  it.each<[Finding, string, string, string]>([
+    [stops, "publishQuestions crashes when jobId is missing", "", "reported"],
+    [stops, "One bad record stops the publish questions job", "", "reported"],
+    [stops, "publishQuestions fails", "TypeError: jobId is undefined", "reported"],
+    // For another reason, as far as anybody can tell.
+    [stops, "publishQuestions fails when the quota is used up", "", "related"],
+    [stops, "The question page crashes", "", "related"],
+    [stops, "Run publishQuestions every hour", "", "near"],
+    [stops, "Any user can fake an answer through publishQuestions", "", "near"],
+    [fakes, "Any user can fake an answer through publishQuestions", "", "reported"],
+    [fakes, "Questions can be published in another user's name", "", "related"],
+    [fakes, "publishQuestions crashes when jobId is missing", "", "near"],
+    [fakes, "Dark mode", "", "no"],
+  ])("%#: %s, %s", (f, title, body, state) => expect(near(f, title, body)).toBe(state));
+
+  it("are searched by the function's name and by what it works on", async () => {
+    const many = Array.from({ length: 100 }, (_, i) => issue(i + 1, "Something else"));
+    const h = hub({ "/repos/o/r/issues": () => Response.json(many), "/search/issues": () => ({ items: [issue(500, "publishQuestions crashes when jobId is missing")] }), "/repos/o/r": () => ({}) });
+    const looked = await lookOnGitHub({ owner: "o", repo: "r" }, "abc", [stops], h);
+    expect(looked.marks.get(4)).toMatchObject({ state: "reported", reports: [{ number: 500 }] });
+    const searches = h.asked.map((a) => decodeURIComponent(a)).filter((a) => a.includes("/search/"));
+    expect(searches.some((q) => /publishQuestions/.test(q)) && searches.some((q) => / questions?$/.test(q))).toBe(true);
+  });
+});
+
 const issue = (number: number, title: string, body = "", over = {}) => ({ number, title, body, html_url: `https://github.com/o/r/issues/${number}`, state: "open", ...over });
 
 /** GitHub, with these answers by the start of their path. Anything else is a 404. */
