@@ -84,7 +84,7 @@ async function withEmulator(dir, use) {
     await new Promise((ok) => (emulator.on("close", ok), emulator.kill("SIGINT")));
   }
 }
-const holes = (out) => [...out.matchAll(/^ {2}\d+\. (.*)$/gm)].map((m) => m[1]);
+const holes = (out) => [...(/^\d+ holes? proved\n([\s\S]*?)\n(?=\n|Sentinly)/m.exec(out)?.[1] ?? "").matchAll(/^ {2}\d+\. (.*)$/gm)].map((m) => m[1]);
 
 if (groups.includes("apps")) {
   let knocks = 0;

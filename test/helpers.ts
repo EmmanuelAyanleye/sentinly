@@ -2,10 +2,11 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { OURS } from "./temp.js";
 
-/** A fresh temporary folder, optionally with files in it. */
+/** A fresh temporary folder, optionally with files in it. test/temp.ts removes it when the run is over. */
 export function tempDir(files: Record<string, string> = {}): string {
-  const dir = mkdtempSync(join(tmpdir(), "sentinly-test-"));
+  const dir = mkdtempSync(join(tmpdir(), process.env[OURS] ?? "sentinly-test-"));
   for (const [name, content] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, name)), { recursive: true });
     writeFileSync(join(dir, name), content);
