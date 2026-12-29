@@ -1,11 +1,14 @@
 // The draft: what it says, how it hides what nobody should see, and steps that are the run's own.
 // e2e/contribute-checks.mjs drafts follows the steps on real apps.
+import { spawnSync } from "node:child_process";
+import { chmodSync, existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { stringify } from "yaml";
 import { draftBoxes, draftText, isHarmless, makeDraft, whatsWrong } from "../src/contribute/draft.js";
 import type { Finding } from "../src/contribute/prove.js";
 import { installFor, placesIn, sayMark } from "../src/contribute/report.js";
-import { apiSteps, idPath, readable, shownAnswer, stepsToText } from "../src/contribute/steps.js";
+import { apiSteps, idPath, readable, ruleSteps, shownAnswer, stepsToText } from "../src/contribute/steps.js";
 import type { LockEntry } from "../src/lock/entries.js";
 import type { RunResult } from "../src/run/engine.js";
 import type { Try } from "../src/run/results.js";
@@ -83,7 +86,44 @@ describe("the steps", () => {
     const evil = "x'; touch /tmp/no; '$(touch /tmp/no)`touch /tmp/no`";
     const steps = stepsFor({ found: { ...found, request: { method: "PUT", path: "/teams/41/notes/7?q=%24(touch)%60a%60", body: { text: evil } } } });
     expect(code(steps)).toContain(`-d '{"text":"x'\\''; touch /tmp/no; '\\''$(touch /tmp/no)\`touch /tmp/no\`"}'`);
-    expect(code(steps)).toContain('?q=\\$(touch)\\`a\\`"');
+    expect(code(steps)).toContain(`'?q=$(touch)%60a%60'`);
+  });
+
+  // In a real shell, with a curl that only writes down what it was asked.
+  it.each([
+    ["$( )", "$(touch$IFS.pwned)"],
+    ["backticks", "`touch\t.pwned`"],
+    [";", ";touch .pwned;"],
+    ["a double quote", '";touch .pwned;"'],
+    ["a single quote", "';touch .pwned;'"],
+    ["a line break", "\ntouch .pwned\n"],
+    ["a backslash", "\\\";touch .pwned;\\"],
+  ])("run nothing of the app's own, wherever it has %s", (_, evil) => {
+    const auth = { ...config.auth, login: `POST /api/${evil}/login`, header: `X-${evil}`, scheme: evil, token_field: `data.${evil}` };
+    const accounts = { ...config.accounts, signup: `POST /api/${evil}/signup`, user_id_field: evil };
+    const app = { url: `http://localhost:3000/${evil}` };
+    const resources = { ...config.resources, teams: { ...config.resources.teams, create: `POST /${evil}/teams` } };
+    const attack = { ...found, request: { method: "DELETE", path: `/teams/41/notes/7/${encodeURIComponent(evil).replace(/%24|%28|%29|%3B/g, decodeURIComponent)}?q=${encodeURIComponent(evil)}`, headers: { [evil]: evil }, body: { [evil]: evil } } };
+    const steps = stepsFor({ config: { auth, accounts, app, resources, start: { command: "npm start", folder: evil } }, found: attack });
+    expect(steps.whole).toBe(true);
+    const dir = tempDir({ "bin/curl": '#!/bin/sh\nfor a in "$@"; do printf "%s\\n" "$a" >> "$OUT"; done\necho \'{"id":1,"note":{"id":7}}\'\n' });
+    chmodSync(join(dir, "bin/curl"), 0o755);
+    const env = { ...process.env, PATH: `${dir}/bin:${process.env.PATH}`, OUT: join(dir, "asked") };
+    const commands = steps.lines.map((l) => (l.start ? `npm() { :; }\nmkdir -p sub\n${l.code}` : l.code)).join("\n");
+    for (const shell of ["bash", "sh"]) spawnSync(shell, ["-c", commands], { cwd: dir, env, encoding: "utf8" });
+    expect(existsSync(join(dir, ".pwned"))).toBe(false);
+    // It went out as text instead.
+    const asked = readFileSync(join(dir, "asked"), "utf8");
+    expect(asked).toContain("/login");
+    if (evil.startsWith("$")) expect(asked).toContain(`http://localhost:3000/${evil}/api/${evil}/login`);
+  });
+});
+
+describe("the steps for security rules", () => {
+  it("run nothing that's in the name of a collection or document", () => {
+    const sent = { method: "GET", path: "/v1/projects/demo/databases/(default)/documents/notes/$(touch .pwned)`touch .pwned`", docs: [], as: { uid: "u-1", claims: {} } };
+    const steps = ruleSteps({ entry: entry({ action: "GET /notes/{id}", op: "get" }), found: { ...found, sent } }, "firestore.rules");
+    expect(code(steps)).toContain(`"$DB"'/notes/$(touch .pwned)\`touch .pwned\`' -H "Authorization: Bearer $USER_TOKEN"`);
   });
 });
 
