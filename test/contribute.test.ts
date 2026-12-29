@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { forContribute, formatContribute, runContribute, type ContributeOptions } from "../src/commands/contribute.js";
 import type { Tested } from "../src/contribute/test.js";
+import { untriedIn } from "../src/contribute/unsure.js";
 import type { LockEntry } from "../src/lock/entries.js";
 import { clone, entry, git } from "./clone.js";
 import { tempDir } from "./helpers.js";
@@ -108,6 +109,37 @@ describe("sentinly contribute", () => {
       expect(statSync(o.folder).mode & 0o077).toBe(0);
       expect(statSync(join(o.folder, "results.json")).mode & 0o077).toBe(0);
     }
+  });
+
+  it("never calls it clean when something couldn't be tried", async () => {
+    const t = setUp();
+    const run = (over: object) => t.go({ yes: true, runs: (_repo, use) => use(async () => ({ ...tested([]), result: { ...tested([]).result, ...over } }) as Tested) });
+    const clean = await run({ skipped: [{ action: "POST /login", reason: "Sentinly's own sign-in action" }, { action: "POST /logout", reason: "would sign the test account out" }] });
+    expect(clean.untried).toEqual([]);
+    expect(formatContribute(clean)).toContain("No holes found");
+    const o = await run({ skipped: [{ action: "POST /notes/{id}/sticker", reason: "Sentinly couldn't work out what it expects. Give it a body under actions.bodies to have it tried" }] });
+    expect(o).toMatchObject({ exit: 0, untried: [{ action: "POST /notes/{id}/sticker", why: "Sentinly couldn't work out what it expects" }] });
+    const text = formatContribute(o);
+    expect(text).not.toContain("No holes found");
+    expect(text).toMatch(/Unsure: no hole proved for sure\n\n1 action Sentinly is unsure about, because it couldn't be tried\. There may be a hole in it\n {2}- POST \/notes\/\{id\}\/sticker: Sentinly couldn't work out what it expects\n/);
+  });
+
+  it("nor when the app turned down everybody's requests, the owner's own too", () => {
+    const t = (over: object) => ({ action: "POST /notes/{id}/sticker", role: "user", target: "own", pass: "main", status: 400, result: "rejected", ...over });
+    const untried = (...tries: object[]) => untriedIn({ skipped: [], tries } as unknown as Parameters<typeof untriedIn>[0]).map((u) => u.action);
+    expect(untried(t({}), t({ target: "other" }))).toEqual(["POST /notes/{id}/sticker"]);
+    // Somebody got through, or was refused for who they are.
+    expect(untried(t({}), t({ role: "admin", status: 200, result: "allowed" }))).toEqual([]);
+    expect(untried(t({ status: 403, result: "denied" }))).toEqual([]);
+    expect(untried(t({ role: "anonymous", target: "none" }))).toEqual([]);
+  });
+
+  it("nor when only the code that reads a record can say if it's a hole", async () => {
+    const t = setUp();
+    const half = entry({ action: "create /questions", op: "create", target: "own", pass: "half", colour: "yellow", stuck: ["jobId"], why: "unsure: the rule accepts it without jobId, and backend code that reads it may fail", rule: { file: "firestore.rules", line: 9 } } as Partial<LockEntry>);
+    const text = formatContribute(await t.go({ yes: true, runs: (_repo, use) => use(async () => ({ ...tested([half]), firebase: true })) }));
+    expect(text).toMatch(/Unsure: no hole proved for sure\n\n1 result Sentinly is unsure about: /);
+    expect(text).not.toMatch(/No holes found|smaller thing/);
   });
 
   it("without Docker, tests the real app twice on fresh copies and leaves the clone alone", async () => {

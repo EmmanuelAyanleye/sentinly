@@ -13,6 +13,7 @@ import { ContributeError, copyTracked, InstallError, mayUse22, needsPackages, no
 import { folderFor, hasAgreed, rememberAgreed, saveResults } from "../contribute/store.js";
 import type { Hooks, Tested, TestInput } from "../contribute/test.js";
 import { clean } from "../contribute/text.js";
+import { isUnsure, untriedIn, type Untried } from "../contribute/unsure.js";
 import { plain } from "../said.js";
 import { sayNothingShown } from "../report/findings.js";
 import { ME } from "../version.js";
@@ -47,6 +48,8 @@ export interface ContributeOutcome extends Proof {
   /** Its Firestore rules were tested, not an API. */
   firebase: boolean;
   tried: { actions: number; roles: string[]; tries: number };
+  /** What couldn't be tried, and why. There may be a hole in it. */
+  untried: Untried[];
   /** What wasn't tested, in sentences. */
   limits: string[];
   /** Where the results are. */
@@ -156,7 +159,6 @@ export async function runContribute(options: ContributeOptions = {}): Promise<Co
 function finish(repo: Repo, folder: string, docker: boolean, first: Tested, second: Tested): ContributeOutcome {
   const proof = clean(prove(first.lock.entries, second.lock.entries, second.assumptions, (parse(first.config) as { auth?: { type?: string } } | null)?.auth?.type !== "cookie"));
   const { result } = second;
-  const skipped = result.skipped.length;
   const outcome: ContributeOutcome = {
     repo: plain(repo.name),
     commit: repo.commit,
@@ -165,7 +167,8 @@ function finish(repo: Repo, folder: string, docker: boolean, first: Tested, seco
     firebase: second.firebase,
     ...proof,
     tried: { actions: result.actions.length, roles: clean(result.roles), tries: result.tries.filter((t) => t.result !== "skipped").length },
-    limits: [...clean(sayNothingShown(second.lock.entries)), ...copyLimits(result).map(forContribute), ...(skipped ? [`${many(skipped, "action")} couldn't be tried. The reasons are in the results.`] : [])],
+    untried: clean(untriedIn(result)),
+    limits: [...clean(sayNothingShown(second.lock.entries)), ...copyLimits(result).map(forContribute)],
     folder,
     exit: proof.holes.length ? 1 : 0,
   };
@@ -180,20 +183,31 @@ function finish(repo: Repo, folder: string, docker: boolean, first: Tested, seco
 
 export function formatContribute(o: ContributeOutcome): string {
   const lines = [`${o.repo} at ${o.commit.slice(0, 7)}: tried ${many(o.tried.actions, "action")} as ${o.tried.roles.map((r) => (r === "anonymous" ? "someone signed out" : r.replace(/_/g, " "))).join(", ")}, twice.`, ""];
+  const unsure = o.looks.filter(isUnsure);
+  const small = o.looks.filter((f) => !isUnsure(f));
   if (o.holes.length) {
     lines.push(`${many(o.holes.length, "hole")} proved`);
     for (const h of o.holes) lines.push(`  ${h.n}. ${h.sentence}${h.rule ? `\n     ${h.rule.file}:${h.rule.line}` : ""}`);
     lines.push("Sentinly can't know what a project shares on purpose. Check each one against its README and docs first.");
-  } else lines.push(o.unsettled.length ? "No hole proved for sure" : "No holes found");
+  } else lines.push(o.unsettled.length || o.untried.length || unsure.length ? "Unsure: no hole proved for sure" : "No holes found");
   if (o.unsettled.length) {
     lines.push("", `${many(o.unsettled.length, "result")} you'd have to judge: it works, both times, and it could be on purpose`);
     for (const u of o.unsettled) lines.push(`  - ${u.sentence} ${u.kind === "role" ? `Fine if ${u.about} is staff.` : u.kind === "public" ? "Fine if that's meant to be public." : "Fine if that's meant for everyone signed in."}`);
+  }
+  if (o.untried.length) {
+    lines.push("", `${many(o.untried.length, "action")} Sentinly is unsure about, because ${o.untried.length === 1 ? "it" : "they"} couldn't be tried. There may be a hole in ${o.untried.length === 1 ? "it" : "them"}`);
+    for (const u of o.untried.slice(0, 10)) lines.push(`  - ${u.action}: ${u.why}`);
+    if (o.untried.length > 10) lines.push(`  - and ${o.untried.length - 10} more, in the results`);
+  }
+  if (unsure.length) {
+    lines.push("", `${many(unsure.length, "result")} Sentinly is unsure about: the rules let it through, and whether that's a hole depends on the code that reads it`);
+    for (const f of unsure) lines.push(`  - ${f.sentence}`);
   }
   if (o.dropped.length) {
     lines.push("", `${many(o.dropped.length, "result")} dropped, because ${o.dropped.length === 1 ? "it" : "they"} didn't happen every time`);
     for (const d of o.dropped) lines.push(`  - ${d}`);
   }
-  if (o.looks.length) lines.push("", `${many(o.looks.length, "smaller thing")} to look at, which ${o.looks.length === 1 ? "isn't a hole" : "aren't holes"} by ${o.looks.length === 1 ? "itself" : "themselves"}. In the results.`);
+  if (small.length) lines.push("", `${many(small.length, "smaller thing")} to look at, which ${small.length === 1 ? "isn't a hole" : "aren't holes"} by ${small.length === 1 ? "itself" : "themselves"}. In the results.`);
   if (o.limits.length) lines.push("", ...o.limits);
   if (o.changed) lines.push("", "This clone has changes that aren't committed, so check that a finding isn't from those.");
   lines.push("", `Results: ${o.folder}`);
