@@ -19,6 +19,7 @@ const hole = entry({ action: "DELETE /notes/{id}" });
 const fine = (over: Partial<LockEntry>) => entry({ target: "own", colour: "green", why: "allowed on its own record", ...over });
 const refused = (over: Partial<LockEntry>) => entry({ result: "denied", status: 404, colour: "green", why: "refused", ...over });
 const owner = fine({ action: "DELETE /notes/{id}" });
+const noRoute = refused({ action: "DELETE /notes/{id}", target: "own" });
 const before = [hole, owner, fine({ action: "GET /notes/{id}" }), refused({ action: "GET /notes/{id}" }), fine({ action: "POST /notes", target: "none" })];
 const closed = [refused({ action: "DELETE /notes/{id}" }), ...before.slice(1)];
 
@@ -60,8 +61,17 @@ describe("a fix", () => {
     expect(judged(before.slice(1)).hole).toBe("untested");
     expect(judged(swap(closed, entry({ ...hole, result: "skipped", colour: "grey" }))).hole).toBe("untested");
     expect(judged(swap(closed, entry({ ...hole, result: "unclear", colour: "yellow", why: "couldn't tell" }))).hole).toBe("untested");
-    // Unless the route is gone from the code.
-    expect(judge(finding(hole), [before, before], [run(before.slice(2)), run(before.slice(2))], prove([], []), [], (a) => a === hole.action)).toMatchObject({ hole: "closed", broken: [] });
+  });
+
+  it("isn't taking the route out: that closes the hole for its owner too", () => {
+    const gone = (a: string) => a === hole.action;
+    const out = (after: LockEntry[], was = before) => judge(finding(hole), [was, was], [run(after), run(after)], prove(after, after), [], gone);
+    const lost = { hole: "closed", removed: ["DELETE /notes/{id}"], broken: ["A user could delete their own note with DELETE /notes/{id} before, and now can't: it isn't in the code any more."] };
+    // Answered with a 404, or not tried at all.
+    expect(out(swap(closed, noRoute))).toMatchObject(lost);
+    expect(out(before.slice(2))).toMatchObject(lost);
+    // Nobody had a use for it but the hole.
+    expect(out(before.slice(2), [hole, ...before.slice(2)])).toMatchObject({ hole: "closed", removed: ["DELETE /notes/{id}"], broken: [] });
   });
 
   it("isn't leaving a field out of the answers while it's still saved", () => {
@@ -154,7 +164,8 @@ describe("sentinly contribute verify and pr", () => {
     const text = formatPr(s.pr());
     expect(text).toMatch(/public the moment you open it.*timing with the maintainer/);
     expect(text).toMatch(/its own form for this: \.github\/pull_request_template\.md/);
-    expect(text).toMatch(/doesn't take AI help/);
+    expect(text).toMatch(/AI is off for this project.*We don't accept AI-written pull requests/);
+    expect(text).toContain("The hole is closed. Nothing else opened, and everybody can still get to their own things.");
     expect(text).toContain("Stop users from deleting another user's note");
     expect(text).toContain("- `server.js` (1 added, 0 removed)");
     expect(text).toContain("| As user 1, `DELETE /notes/{id}` on the note of user 2 | allowed (200), and the record was gone | refused (404), and nothing changed |");
@@ -164,6 +175,24 @@ describe("sentinly contribute verify and pr", () => {
     expect(s.pr().title).toMatch(/^Stop users/);
     s.change("// and more\n");
     expect(() => s.pr()).toThrow(/has changed since your fix was checked/);
+  });
+
+  it("never says everybody still gets to their own things when the route was taken out", async () => {
+    for (const mine of [true, false]) {
+      const s = await setUp();
+      if (!mine) {
+        s.now.entries = before.filter((e) => e !== owner);
+        await runContribute(s.options);
+      }
+      writeFileSync(join(s.cwd, "server.js"), 'app.post("/login", login);\napp.post("/signup", signup);\n');
+      s.now.entries = swap(closed, noRoute);
+      const o = await s.verify();
+      expect(o).toMatchObject({ hole: "closed", passed: !mine, exit: mine ? 1 : 0 });
+      const said = formatVerify(o) + (mine ? "" : formatPr(s.pr()));
+      expect(said).not.toMatch(/everybody can still/);
+      expect(said).toMatch(mine ? /stopped working:\n.*isn't in the code any more/ : /DELETE \/notes\/\{id\} was taken out, so nobody can use it any more[\s\S]*## How it was tested[\s\S]*was taken out, so nobody/);
+      if (mine) expect(() => s.pr()).toThrow(/didn't pass/);
+    }
   });
 
   it("fails a fix that opens another hole, and says when nothing could be told", async () => {

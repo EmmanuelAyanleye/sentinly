@@ -100,7 +100,7 @@ npx sentinly contribute show 1
 
 You get a draft of the report: what's wrong, commands that show it happen, the request and the answer, why it matters, and a suggested fix with the file and line. It also says where to send it. A hole goes to the project's private form or security contact. If there isn't one, you get a public issue that asks for a contact and says nothing about the hole.
 
-Before that, Sentinly reads the project's contributing and security files and shows you the lines that matter, like a rule against AI-written reports. It also searches the project's issues and pull requests on GitHub, open and closed, so you don't report what somebody else already did. It can't see private reports, so it never says a hole is new, only that it found no match. GitHub allows more searches with a token, so set `GITHUB_TOKEN` if you run into its limit.
+Before that, Sentinly reads the project's contributing and security files and shows you the lines that matter, like a rule against AI-written reports. Every line about AI is shown, and AI stays off unless one of them clearly allows it. It also searches the project's issues and pull requests on GitHub, open and closed, so you don't report what somebody else already did. It can't see private reports, so it never says a hole is new, only that it found no match. GitHub allows more searches with a token, so set `GITHUB_TOKEN` if you run into its limit.
 
 If you'd like to fix it as well, change the code in the clone and run:
 
@@ -108,7 +108,7 @@ If you'd like to fix it as well, change the code in the clone and run:
 npx sentinly contribute verify 1
 ```
 
-That tries the same finding on your changed code, and then everything else. It passes when the hole is closed, nothing else opened, and people can still get to their own things. `contribute show` also has a prompt you can paste into your own coding agent, unless the project doesn't take AI help. Once the check has passed, `npx sentinly contribute pr 1` writes the text of a pull request, with the results before and after your fix. A pull request is public, so agree on the timing with the maintainer first.
+That tries the same finding on your changed code, and then everything else. It passes when the hole is closed, nothing else opened, and people can still get to their own things. Taking the whole route out doesn't pass when its owners were using it. `contribute show` also has a prompt you can paste into your own coding agent, unless AI is off for the project. Once the check has passed, `npx sentinly contribute pr 1` writes the text of a pull request, with the results before and after your fix. A pull request is public, so agree on the timing with the maintainer first.
 
 **Nothing is sent to anyone.** You read the draft, change what you like and send it yourself. It ends with a line that says it was found with Sentinly, and you can take that out. Sentinly also can't know what a project shares on purpose, like posts anyone may read. Read the project's docs before you report something, and follow its security policy.
 
@@ -129,7 +129,7 @@ Before anything is sent, you see who gets it, which files and about how much, an
 
 In a Firebase project with a key and Docker, Sentinly can also run the project's own Cloud Functions, against the same emulator. That shows what a bad record does to other people: a reply in somebody else's name, or a job that stops for everyone. It does that for functions that run at set times or when a document is added.
 
-If the project says it doesn't take AI help, the AI stays off for that repo, and you see the line that says so. If it helped with a draft, the draft says that. `--no-ai` leaves it out for one run.
+The AI stays off for a project that says no to AI help, or mentions it without clearly allowing it, and you see the line. If it helped with a draft, the draft says that. `--no-ai` leaves it out for one run.
 
 ### What it works for
 

@@ -67,7 +67,7 @@ export async function runContribute(options: ContributeOptions = {}): Promise<Co
   const settings = aiFrom(options.env ?? process.env);
   const ai = settings && new Ai(settings, { log, ...(options.yes ? { yes: true } : options.ask ? { ask: options.ask } : {}) });
   let rules: ProjectRules = { files: [], lines: [], issues: { blank: true } };
-  /** What the AI may read. Undefined when there's none, or the project doesn't take AI help. */
+  /** What the AI may read. Undefined when there's none, or it's off for this project. */
   let open: Map<string, string> | undefined;
   const look = ({ repo, files }: { repo: Repo; files: string }) => {
     rules = readRules(files);
@@ -292,7 +292,7 @@ export function formatShow(o: ShowOutcome): string {
   lines.push(r.mark.state === "none" ? "No match found on GitHub. Private reports can't be searched, so somebody may have sent one already." : r.mark.state === "unchecked" ? "Duplicates weren't checked, so search the project's issues first." : `${mark[0]!.toUpperCase()}${mark.slice(1)}: ${todo}.`);
   if (r.mark.reports.length) lines.push(...(r.mark.state === "none" || r.mark.state === "unchecked" ? ["The closest ones:"] : []), ...r.mark.reports.map((x) => `  ${sayReport(x)} ${x.title}\n    ${x.url}`));
   if (o.moved) lines.push("", `This is from commit ${o.commit.slice(0, 7)}, and the clone has moved since. Run ${ME} contribute again before you report it.`);
-  if (o.noAi) lines.push("", `The project doesn't take AI help: ${o.noAi}. This draft is from a template, with no AI in it.`);
+  if (o.noAi) lines.push("", `AI is off for this project, because of a line in its files: ${o.noAi}. This draft is from a template, with no AI in it.`);
   if (r.draft.ai) lines.push("", `${r.draft.ai} worded what's wrong, why it matters and the suggested fix. Sentinly didn't test that fix. The steps and the proof are from the tests.`);
   lines.push("", line("Where to send it"), r.where.say, ...(r.where.url ? [r.where.url] : []));
   if (r.where.text) lines.push("", r.where.text);

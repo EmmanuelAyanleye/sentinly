@@ -5,6 +5,7 @@ import { parseConfig } from "../src/config/load.js";
 import type { Config } from "../src/config/schema.js";
 import { buildEntries, entryId, type LockEntry } from "../src/lock/entries.js";
 import { carryVerdicts, diffLocks, formatLock, makeLock, readLock, writeMapLock } from "../src/lock/file.js";
+import { madeUpAddress } from "../src/run/answers.js";
 import type { Try } from "../src/run/results.js";
 import { minimalConfig, tempDir } from "./helpers.js";
 
@@ -90,6 +91,30 @@ describe("colours", () => {
     );
     expect(entries).toHaveLength(1);
     expect(entries[0]).toMatchObject({ result: "allowed", status: 200, colour: "red" });
+  });
+});
+
+describe("a page the app may send for any address", () => {
+  const page = { result: "unclear" as const, status: 200, notes: ["any_page"] };
+
+  it("is never green or grey where getting through would be a hole", () => {
+    expect(one(page)).toMatchObject({ colour: "yellow", why: "unclear: answered with a page that any address may get" });
+    expect(one({ ...page, action: "DELETE /api/bookings/{id}", role: "anonymous", caller: "signed out" }).colour).toBe("yellow");
+    // Read back, it says what happened.
+    expect(one({ ...page, action: "DELETE /api/bookings/{id}", readBack: "unchanged" }).why).toBe("unclear: answered 2xx but nothing changed");
+    expect(one({ ...page, target: "own" })).toMatchObject({ colour: "grey", why: "not tried" });
+  });
+
+  it("is looked for at an address with a word of the route made up, and never the id", () => {
+    expect(madeUpAddress("/api/alerts/{id}", "/api/alerts/7")).toBe("/api/sentinly-no-such-page/7");
+    expect(madeUpAddress("/api/alerts/{id}/pin", "/api/alerts/7/pin?x=1")).toBe("/api/alerts/7/sentinly-no-such-page?x=1");
+    // The other spellings of an address.
+    expect(madeUpAddress("/api/alerts/{id}", "/api//alerts/7/")).toBe("/api//sentinly-no-such-page/7/");
+    expect(madeUpAddress("/api/alerts/{id}.json", "/API/ALERTS/7.json")).toBe("/API/sentinly-no-such-page/7.json");
+    // Nothing to make up.
+    expect(madeUpAddress("/{kind}/{id}", "/alerts/7")).toBeUndefined();
+    expect(madeUpAddress("/", "/")).toBeUndefined();
+    expect(madeUpAddress("/files/{name}", "/files/a/b.txt")).toBeUndefined();
   });
 });
 
