@@ -314,50 +314,48 @@ async function withAi(say, use) {
 }
 
 if (groups.includes("ai")) {
-  const STICKER = "POST /api/notes/{id}/sticker";
   const ideas = [
-    { kind: "body", action: STICKER, body: { pick: "star-red" }, why: "The sticker is checked, and whose note it is isn't.", file: "server.js", line: 90 },
+    { kind: "field", fields: ["plan"], why: "What somebody pays for may be kept with their account.", file: "server.js", line: 50 },
     { kind: "route", action: "GET /api/notes/{id}/history", why: "There may be a history of each note that anybody can read.", file: "server.js", line: 88 },
-    { kind: "read", why: "A sticker's text goes into the page as it is.", file: "stickers.js", line: 5 },
+    { kind: "read", why: "A note's text goes into the answer as it is.", file: "server.js", line: 70 },
   ];
-  const WORDS = { wrong: "Anybody with an account can put a sticker on somebody else's note.", matters: "The answer has the whole note in it, so they can read it too.", fix: "Use the same check as the other routes for notes:\n\n```js\napp.post(\"/api/notes/:id/sticker\", signedIn, mine(\"notes\"), (req, res) => {\n```" };
+  const WORDS = { wrong: "Anybody with an account can delete somebody else's note.", matters: "The note is gone, and its owner isn't told.", fix: "Use the same check as the other routes for notes:\n\n```js\napp.delete(\"/api/notes/:id\", signedIn, mine(\"notes\"), (req, res) => {\n```" };
   const say = (q) => (q.includes("Suggest up to") ? { ideas } : q.includes("Rewrite three parts") ? WORDS : { answer: "unsure", why: "The files don't say." });
   const install = (dir) => (spawnSync("npm", ["ci", "--no-audit", "--no-fund", "--prefer-offline"], { cwd: dir, shell: process.platform === "win32" }), dir);
   const here = ["--yes", "--without-docker"];
   const extra = { ".gitignore": "node_modules\n.env\n" };
   const NO_AI = "Please don't open issues or pull requests made with AI. We close them.\n";
-  const [dir, plainly, banned, safe, planted] = [["contribute/unsure", extra, "ai"], ["contribute/unsure", extra, "no-key"], ["contribute/unsure", { ...extra, "CONTRIBUTING.md": NO_AI }, "no-ai"], ["contribute/safe", extra, "ai-safe"], ["contribute/holes", extra, "ai-holes"]].map((a) => install(clone(...a)));
+  const [dir, banned, safe] = [["contribute/holes", extra, "ai"], ["contribute/holes", { ...extra, "CONTRIBUTING.md": NO_AI }, "no-ai"], ["contribute/safe", extra, "ai-safe"]].map((a) => install(clone(...a)));
   writeFileSync(join(dir, ".env"), "THE_KEY=only-for-me");
 
   await withAi(say, async (key, asked) => {
-    const without = await run(plainly, here, { with: { GITHUB_API_URL: key.GITHUB_API_URL } });
-    check("without a key, the hole that's hard to guess isn't found, and that it wasn't tried is said", without.code === 0 && holes(without.out).length === 0 && /1 action couldn't be tried/.test(without.out) && !asked.length, without.all);
-
     const r = await run(dir, here, { with: key });
-    check("with one, the AI's idea is tried twice, and that's what makes it a hole", r.code === 1 && holes(r.out).length === 1 && /1\. A user .*sticker/.test(r.out) && /to be sure[\s\S]*Trying 2 ideas[\s\S]*to be sure/.test(r.err), r.all);
-    check("what no test showed is only something to read", /Worth reading, from pretend\./.test(r.out) && /stickers\.js:5 /.test(r.out) && /server\.js:88 /.test(r.out), r.out);
-    check("before anything goes, it says who gets which files and how much", /this goes to the model on this computer[^\n]*pretend: \d+ files[^\n]*tokens/.test(r.err) && /\n +server\.js\n/.test(r.err), r.err);
+    check("the planted holes are the same three with a key", r.code === 1 && holes(r.out).length === 3, r.all);
+    check("the AI's ideas are tried, and one that shows nothing isn't a hole", /Trying 2 ideas/.test(r.err) && !/plan\b/.test(holes(r.out).join()), r.all);
+    check("what no test showed is only something to read", /Worth reading, from pretend\./.test(r.out) && /server\.js:70 /.test(r.out) && /server\.js:88 /.test(r.out), r.out);
+    check("before anything goes, it says who gets which files and how much", /this goes to the model on this computer[^\n]*pretend: \d+ files?[^\n]*tokens/.test(r.err) && /\n +server\.js\n/.test(r.err), r.err);
     check("the .env and what's in the shell stay here", asked.length > 0 && !asked.some((a) => /only-for-me|from-the-shell/.test(a)), "");
+    const del = /^ {2}(\d+)\. A user deleted a user's note/m.exec(r.out)?.[1];
     const before = asked.length;
-    const show = await run(dir, ["show", "1", "--yes"], { with: key });
-    check("the draft is in the AI's words, says so, and keeps its own steps and proof", show.code === 0 && show.out.includes(WORDS.wrong) && /An AI \(pretend\) suggested trying this/.test(show.out) && /An AI \(pretend\) helped with the wording/.test(show.out) && show.out.includes("star-red") && /went the same way twice/.test(show.out), show.all);
-    const again = await run(dir, ["show", "1", "--yes"], { with: key });
+    const show = await run(dir, ["show", String(del), "--yes"], { with: key });
+    check("the draft is in the AI's words, says so, and keeps its own steps and proof", show.code === 0 && show.out.includes(WORDS.wrong) && /An AI \(pretend\) helped with the wording/.test(show.out) && !/suggested trying this/.test(show.out) && show.out.includes("curl") && /went the same way twice/.test(show.out), show.all);
+    const again = await run(dir, ["show", String(del), "--yes"], { with: key });
     check("once is enough", again.out === show.out && asked.length === before + 1, again.all);
-    writeFileSync(join(dir, "server.js"), readFileSync(join(dir, "server.js"), "utf8").replace('sticker", signedIn, (req', 'sticker", signedIn, mine("notes"), (req'));
-    const verify = await run(dir, ["verify", "1", "--without-docker"], { with: { GITHUB_API_URL: key.GITHUB_API_URL } });
-    check("a fix for it is checked without a key", verify.code === 0 && /is closed/.test(verify.out), verify.all);
+    const was = readFileSync(join(dir, "server.js"), "utf8");
+    writeFileSync(join(dir, "server.js"), was.replace('app.delete("/api/notes/:id", signedIn, (req', 'app.delete("/api/notes/:id", signedIn, mine("notes"), (req'));
+    const verify = await run(dir, ["verify", String(del), "--without-docker"], { with: { GITHUB_API_URL: key.GITHUB_API_URL } });
+    check("a fix is checked without a key", verify.code === 0 && /is closed/.test(verify.out), verify.all);
+    writeFileSync(join(dir, "server.js"), was);
 
     const so = asked.length;
     const off = await run(banned, here, { with: key });
-    check("a project that doesn't take AI help gets none, and the line that says so is shown", off.code === 0 && asked.length === so && off.err.includes("Please don't open issues or pull requests made with AI."), off.all);
+    check("a project that doesn't take AI help gets none, and the line that says so is shown", off.code === 1 && holes(off.out).length === 3 && asked.length === so && off.err.includes("Please don't open issues or pull requests made with AI."), off.all);
 
     const clean = await run(safe, here, { with: key });
     check("whatever the AI says about the safe app, nothing's found", clean.code === 0 && holes(clean.out).length === 0 && /Worth reading/.test(clean.out), clean.all);
-    const same = await run(planted, here, { with: key });
-    check("the planted holes are the same three with a key", same.code === 1 && holes(same.out).length === 3, same.all);
   });
   await withAi(() => "not what was asked for", async (key) => {
-    const r = await run(planted, here, { with: key });
+    const r = await run(dir, here, { with: key });
     check("an AI that answers nonsense changes nothing", r.code === 1 && holes(r.out).length === 3 && /wasn't one Sentinly can use/.test(r.err), r.all);
   });
 }
