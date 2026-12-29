@@ -16,6 +16,8 @@ export interface Judged {
   broken: string[];
   /** Smaller things that weren't there before. */
   smaller: string[];
+  /** What the finding is about, where the fix took the whole route out of the code. */
+  removed?: string[];
 }
 
 /** Every entry of some runs by what it's about. */
@@ -92,20 +94,27 @@ export function judge(found: Finding, before: LockEntry[][], after: After[], pro
     if (own.has(key) || e.pass !== "main" || e.role === "anonymous" || !["own", "none"].includes(e.target)) continue;
     if (list.length < before.length || !list.every((x) => x.result === "allowed")) continue;
     const then = now.get(key) ?? [];
-    if (gone(e.action) || then.length < after.length || then.some((x) => ["allowed", "unclear", "skipped"].includes(x.result))) continue;
-    broken.add(sayBroken(then[0]!));
+    if (then.some((x) => ["allowed", "unclear", "skipped"].includes(x.result))) continue;
+    // Taking the route out closes the hole, and takes it away from everybody it was made for.
+    if (gone(e.action)) broken.add(sayBroken(then[0] ?? { ...e, status: undefined }, true));
+    else if (then.length >= after.length) broken.add(sayBroken(then[0]!));
   }
-  return { hole, opened: news([...proof.holes, ...proof.unsettled]), broken: [...broken], smaller: [...new Set(proof.looks.flatMap((f) => f.entries.filter(isNew)).map((e) => `${e.action}: ${e.why}`))] };
+  const removed = [...new Set(found.entries.map((e) => e.action))].filter(gone);
+  return { ...(removed.length ? { removed } : {}), hole, opened: news([...proof.holes, ...proof.unsettled]), broken: [...broken], smaller: [...new Set(proof.looks.flatMap((f) => f.entries.filter(isNew)).map((e) => `${e.action}: ${e.why}`))] };
 }
 
 const DO: Record<string, string> = { GET: "read", HEAD: "read", POST: "use", PUT: "replace", PATCH: "edit", DELETE: "delete" };
-function sayBroken(e: LockEntry): string {
+function sayBroken(e: Omit<LockEntry, "status"> & { status?: number | undefined }, removed = false): string {
   const { method } = splitAction(e.action);
   const { noun, tail } = partsOf(e.action);
   const who = `${/^[aeiou]/i.test(e.role) && !/^(us|uni)/i.test(e.role) ? "An" : "A"} ${e.role.replace(/_/g, " ")}`;
   const what = e.op ? `${e.op === "get" ? "read" : e.op} their own document with ${e.action}` : e.target === "own" && !tail ? `${DO[method] ?? "use"} their own ${noun} with ${e.action}` : `use ${e.action}`;
-  return `${who} could ${what} before, and now can't${e.status ? ` (${e.status})` : ""}.`;
+  return `${who} could ${what} before, and now can't${removed ? ": it isn't in the code any more" : e.status ? ` (${e.status})` : ""}.`;
 }
+
+/** What a fix that passed did to everybody else, and only what's true of it. */
+export const sayOthers = (removed: string[] = []): string =>
+  removed.length ? `${removed.join(" and ")} ${removed.length > 1 ? "were" : "was"} taken out, so nobody can use ${removed.length > 1 ? "them" : "it"} any more. Nothing else opened, and nothing else stopped working` : "Nothing else opened, and everybody can still get to their own things";
 
 // ---------- Before and after, for the pull request ----------
 

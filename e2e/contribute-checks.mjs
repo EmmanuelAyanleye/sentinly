@@ -272,6 +272,9 @@ if (groups.includes("fixes")) {
   check("a fix that opens another hole fails, and gets no pull request", opens.code === 1 && /opened that wasn't there before:\n +- A user read a user's note/.test(opens.out) && opens.pr.code === 2, opens.all);
   const breaks = await fix(dir, "server.js", del, [['app.delete("/api/notes/:id", signedIn, (req, res) => {', 'app.delete("/api/notes/:id", signedIn, (req, res) => {\n  if (req.user) return res.status(403).json({ error: "No" });']]);
   check("so does one that stops the owner too", breaks.code === 1 && /stopped working:\n +- A user could delete their own note/.test(breaks.out), breaks.all);
+  const route = readFileSync(join(dir, "server.js"), "utf8").match(/^app\.delete\("\/api\/notes\/:id"[\s\S]*?^\}\);\n/m)?.[0];
+  const out = await fix(dir, "server.js", del, [[route, ""]]);
+  check("and one that takes the whole route out, which never says everybody still gets to their own", out.code === 1 && /could delete their own note [^\n]*isn't in the code any more/.test(out.out) && !/everybody can still/.test(out.out) && out.pr.code === 2, out.all);
   const hides = await fix(dir, "server.js", me, [["name: u.name, role: u.role })", "name: u.name })"]]);
   check("leaving the role out of the answers doesn't pass for closing it", hides.code === 2 && /no telling whether finding/.test(hides.out) && hides.pr.code === 2, hides.all);
   const gone = await fix(dir, "server.js", me, [['typeof role === "string" ? role : req.user.role', "req.user.role"], ["const { name, role } = req.body", "const { name } = req.body"]]);

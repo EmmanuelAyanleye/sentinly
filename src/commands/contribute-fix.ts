@@ -10,7 +10,7 @@ import { changedSince, ContributeError, copyTracked, printOf, repoAt, untracked 
 import { folderFor, readResults, readSaved, saveBeside } from "../contribute/store.js";
 import type { Tested } from "../contribute/test.js";
 import { clean } from "../contribute/text.js";
-import { holeIn, judge, rowsFor, sentOf, type After, type Judged, type Row } from "../contribute/verify.js";
+import { holeIn, judge, rowsFor, sayOthers, sentOf, type After, type Judged, type Row } from "../contribute/verify.js";
 import { stopWithUs } from "../copy/copy.js";
 import type { LockEntry } from "../lock/entries.js";
 import { listed } from "../report/hints.js";
@@ -108,7 +108,7 @@ export function formatVerify(o: VerifyOutcome): string {
   if (o.opened.length) lines.push("", `${o.opened.length === 1 ? "Something" : `${o.opened.length} things`} opened that ${o.opened.length === 1 ? "wasn't" : "weren't"} there before:`, ...o.opened.map((s) => `  - ${s}`));
   if (o.broken.length) lines.push("", `${o.broken.length === 1 ? "Something" : `${o.broken.length} things`} stopped working:`, ...o.broken.map((s) => `  - ${s}`));
   if (o.smaller.length) lines.push("", "New, and not a hole by itself:", ...o.smaller.map((s) => `  - ${s}`));
-  if (o.passed) lines.push("", `Everything else was tried too, ${o.tried.actions} actions, twice. Nothing opened, and everybody can still get to their own things.`, `For the pull request's text: ${ME} contribute pr ${o.n}`);
+  if (o.passed) lines.push("", `Everything else was tried too, ${o.tried.actions} actions, twice. ${sayOthers(o.removed)}.`, `For the pull request's text: ${ME} contribute pr ${o.n}`);
   else if (o.exit === 1) lines.push("", `Change the fix and run this again: ${ME} contribute verify ${o.n}`);
   return lines.join("\n");
 }
@@ -136,7 +136,7 @@ export function runPr(n: string, options: Pick<ContributeOptions, "cwd" | "home"
   if (!checked.passed) throw new ContributeError(`The last check of your fix didn't pass. Change it and run this again: ${verify}`);
 
   const files = changedSince(repo.root, last!.commit);
-  const text = clean(pullText({ draft: report.draft, mark: report.mark, rows: checked.rows, ...(files ? { files } : {}), tried: checked.tried, version: version(), commit: last!.commit, firebase: last!.firebase }));
+  const text = clean(pullText({ draft: report.draft, mark: report.mark, rows: checked.rows, ...(files ? { files } : {}), tried: checked.tried, ...(checked.removed ? { removed: checked.removed } : {}), version: version(), commit: last!.commit, firebase: last!.firebase }));
   const title = clean(pullTitle(report.draft));
   const { rules } = last!;
   const template = rules.files.find((f) => /pull_request_template/i.test(f));
@@ -144,7 +144,7 @@ export function runPr(n: string, options: Pick<ContributeOptions, "cwd" | "home"
     ...(report.level === "small" ? [] : ["A pull request is public the moment you open it, and it shows how the hole works. Agree on the timing with the maintainer first. On GitHub they can also give you a private copy of the repo to fix it in."]),
     "Add a sentence on how your fix works. Sentinly only knows what it does.",
     ...(template ? [`The project has its own form for this: ${template}. Put this in it.`] : []),
-    ...(rules.noAi ? [`The project doesn't take AI help: "${rules.noAi.text}" (${rules.noAi.file} line ${rules.noAi.line}). There's no AI in this text.`] : []),
+    ...(rules.noAi ? [`AI is off for this project, because of a line in its files: "${rules.noAi.text}" (${rules.noAi.file} line ${rules.noAi.line}). There's no AI in this text.`] : []),
     ...rules.lines.filter((l) => l.about === "first").map((l) => `It asks: "${l.text}" (${l.file} line ${l.line})`),
     ...(files && files.length > 5 ? [`${files.length} files are different from the commit where it was found. Leave out what isn't part of the fix.`] : []),
   ];

@@ -4,7 +4,7 @@ import { ME } from "../version.js";
 import { stepsToText } from "./steps.js";
 import type { Draft } from "./draft.js";
 import type { Mark } from "./github.js";
-import type { Row } from "./verify.js";
+import { sayOthers, type Row } from "./verify.js";
 
 const table = (text: string): string => text.replace(/\|/g, "\\|");
 
@@ -25,6 +25,8 @@ export interface PullInput {
   /** What the fix changes. */
   files?: Array<{ file: string; added?: number; removed?: number }>;
   tried: { actions: number };
+  /** Routes the fix took out. */
+  removed?: string[];
   version: string;
   commit: string;
   firebase: boolean;
@@ -53,7 +55,7 @@ export function pullText(p: PullInput): string {
     "## Before and after",
     ["| Request | Before | After |", "|---|---|---|", ...p.rows.map((r) => `| ${[r.request, r.before, r.after].map(table).join(" | ")} |`)].join("\n"),
     "## How it was tested",
-    `Sentinly tried ${p.tried.actions} actions as test users before and after the fix, twice each time, ${p.firebase ? "in a fresh copy of Firebase's local emulator" : "on a fresh copy of the app"}. The hole is closed, nothing else opened, and everybody can still get to their own things.`,
+    `Sentinly tried ${p.tried.actions} actions as test users before and after the fix, twice each time, ${p.firebase ? "in a fresh copy of Firebase's local emulator" : "on a fresh copy of the app"}. The hole is closed. ${sayOthers(p.removed)}.`,
     "To see it on the version before the fix:",
     stepsToText(p.draft.steps).trimEnd(),
     `Found and checked with Sentinly ${p.version}. Before is commit ${p.commit.slice(0, 12)}.`,
