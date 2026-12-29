@@ -119,6 +119,8 @@ const NOT = /\b(no|not|never|cannot|\w+n't|ban(s|ned)?|prohibit(s|ed)?|forbid(s|
 const NOT_EITHER = /\b(clos(e|es|ed|ing)|block(s|ed|ing)?|delet(e|es|ed|ing)|remov(e|es|ed|ing)|ignor(e|es|ed|ing)|lock(s|ed)?|unacceptable|discourag\w+|spam|slop|junk|hardly|rarely|barely|seldom|human[- ](only|written|authored|made)|only (for|by|to) \w+|free (of|from)|AI[- ]free)\b/i;
 /** Giving something to the project, and not only working on it. */
 const GIVEN = /\b(contribut\w+|pull requests?|PRs?|issues?|reports?|patch(es)?|submi\w+)\b/i;
+/** A command's name says nothing about what people may send: `app contribute` isn't a contribution. */
+const withoutCode = (text: string): string => text.replace(/`[^`]*`/g, " ");
 const HELP = /\b(contribut\w+|pull requests?|PRs?|issues?|reports?|patch(es)?|submi\w+|code|commits?|content|text|comments?|accept\w*|allow\w*|use|using|used|welcome|generated|authored|created|written|assist\w*|policy|bugs?|vulnerabilit\w+)\b/i;
 
 /** The ways to say it's fine. */
@@ -133,8 +135,8 @@ const UNLESS_CHECKED = /\b(do not|don't|never|no|cannot|can't|not)\b[^.;]*?\bwit
 const ON_TERMS = /\b(must|should|please|need to|needs to|have to|has to|required to|asked to|make sure (you |to )?|be sure to)\b[^.;,]{0,40}?\b(disclos\w+|say so|sa(y|id)|mention\w*|tell|declar\w+|label\w*|mark(ed)?|stat(e|ed)|credit\w*|attribut\w+|understand|review\w*|test(ed)?|check(ed)?|verif(y|ied))\b|\bdisclose\b/gi;
 const POLICY = /\b(polic(y|ies)|guidelines?|rules?)\b/i;
 /** About a feature of the app, or about training on its code. */
-const SET_UP = /\b(AI|LLM)[- ]feature|\b(API keys?|provider|model weights)\b|_KEY\b/i;
-const ELSE = /\b(train(ing|ed)?|feature|our (AI|LLM)|the (AI|LLM|model) (will|can|may|is|does)|model weights|API keys?|provider)\b/i;
+const SET_UP = /\b(AI|LLM)[- ]feature|\b((API|AI|LLM) keys?|provider|model weights)\b|_KEY\b/i;
+const ELSE = /\b(train(ing|ed)?|feature|our (AI|LLM)|the (AI|LLM|model) (will|can|may|is|does)|model weights|(API|AI|LLM) keys?|provider)\b/i;
 
 /**
  * What a sentence says about help from AI. Undefined when it isn't about AI.
@@ -220,7 +222,7 @@ export function readRules(dir: string): ProjectRules {
         // A readme is mostly about the app, and a file for coding agents about working in the project. Outside
         // of a readme's part on contributing, only a plain no to AI counts there.
         const asks = kind === "readme" ? /contribut|pull request|\bAI[- ](polic|contribut|assist|disclos)/i.test(`${s.under} ${s.heading ? s.text : ""}`) : !/^(agents|claude)$/.test(kind);
-        if (ai && ai !== "else" && (asks || (ai === "no" && !ELSE.test(s.text) && (kind === "readme" ? GIVEN : HELP).test(s.text) && (kind === "readme" || NOT.test(s.text))))) found[ai].push(line("ai"));
+        if (ai && ai !== "else" && (asks || (ai === "no" && !ELSE.test(s.text) && (kind === "readme" ? GIVEN : HELP).test(withoutCode(s.text)) && (kind === "readme" || NOT.test(s.text))))) found[ai].push(line("ai"));
         else if (/^(agents|claude|readme)$/.test(kind)) continue;
         else if (SECURITY.test(s.text) && TELLS.test(s.text)) found.security.push(line("security"));
         else if (FIRST.test(s.text) && !/^before\b.*:$|\||^no\b.*\b(required|needed)\b/i.test(s.text)) found.first.push(line("first"));
@@ -255,7 +257,7 @@ const SAYS: Record<RuleLine["about"], string> = { ai: "On AI", security: "On sec
 
 /** For the terminal. */
 export function sayRules(rules: ProjectRules): string[] {
-  if (!rules.files.length) return ["The project has no contributing or security file."];
-  if (!rules.lines.length) return [`Read ${rules.files.join(", ")}: nothing in there about AI, security reports or what to do first.`];
+  // A line of the readme counts too, also when it's the only file there is.
+  if (!rules.lines.length) return !rules.files.length ? ["The project has no contributing or security file."] : [`Read ${rules.files.join(", ")}: nothing in there about AI, security reports or what to do first.`];
   return ["What the project asks of contributors:", ...rules.lines.map((l) => `  ${SAYS[l.about]}: "${l.text}" (${l.file} line ${l.line})`), ...(rules.noAi ? ["  So AI stays off for this repo."] : [])];
 }
