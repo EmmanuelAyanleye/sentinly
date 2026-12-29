@@ -6,7 +6,7 @@
 // And an AI key, with somebody answering in the AI's place: what it suggests is only a hole once a test shows it.
 // Usage: node e2e/contribute-checks.mjs [apps firebase binary drafts fixes ai functions] (after npm run build; binary needs
 // npm run build:binary too). drafts, fixes and ai don't
-// need Docker, and the first two need the Firebase CLI and Java.
+// need Docker, and the first two need the Firebase CLI and Java. ai and functions need Python 3.
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -47,8 +47,10 @@ const clone = (demo, extra = {}, name = basename(demo)) => {
   git(dir, "commit", "-q", "-m", "first");
   return dir;
 };
-const run = (dir, args = ["--yes"], { program = [process.execPath, join(root, "dist", "cli.js")], stopAt, with: more = {} } = {}) =>
+const run = (dir, args = ["--yes"], { program = [process.execPath, join(root, "dist", "cli.js")], stopAt, with: more = {}, toAi } = {}) =>
   new Promise((done) => {
+    // Only somebody at a terminal can say yes to sending files to an AI.
+    if (toAi) program = ["python3", join(root, "e2e", "terminal.py"), "Send th", toAi, ...program];
     const child = spawn(program[0], [...program.slice(1), "contribute", ...args], { cwd: dir, env: { ...env, ...more }, stdio: ["ignore", "pipe", "pipe"] });
     let [out, err] = ["", ""];
     child.stdout.on("data", (c) => (out += c));
@@ -59,7 +61,10 @@ const run = (dir, args = ["--yes"], { program = [process.execPath, join(root, "d
         child.kill("SIGINT");
       }
     });
-    child.on("close", (code) => done({ code, out, err, all: `${err}\n${out}\nexit ${code}` }));
+    child.on("close", (code) => {
+      if (toAi) err = err.replace(/\x1b\[[0-?]*[ -/]*[@-~]|\r/g, "");
+      done({ code, out, err, all: `${err}\n${out}\nexit ${code}` });
+    });
   });
 /** The app itself, on an empty database, for as long as this takes. */
 async function withApp(dir, use) {
@@ -314,48 +319,62 @@ async function withAi(say, use) {
 }
 
 if (groups.includes("ai")) {
+  const STICKER = "POST /api/notes/{id}/sticker";
   const ideas = [
-    { kind: "field", fields: ["plan"], why: "What somebody pays for may be kept with their account.", file: "server.js", line: 50 },
+    { kind: "body", action: STICKER, body: { pick: "star-red" }, why: "The sticker is checked, and whose note it is isn't.", file: "server.js", line: 90 },
     { kind: "route", action: "GET /api/notes/{id}/history", why: "There may be a history of each note that anybody can read.", file: "server.js", line: 88 },
-    { kind: "read", why: "A note's text goes into the answer as it is.", file: "server.js", line: 70 },
+    { kind: "read", why: "A sticker's text goes into the page as it is.", file: "stickers.js", line: 5 },
   ];
-  const WORDS = { wrong: "Anybody with an account can delete somebody else's note.", matters: "The note is gone, and its owner isn't told.", fix: "Use the same check as the other routes for notes:\n\n```js\napp.delete(\"/api/notes/:id\", signedIn, mine(\"notes\"), (req, res) => {\n```" };
+  const WORDS = { wrong: "Anybody with an account can put a sticker on somebody else's note.", matters: "The answer has the whole note in it, so they can read it too.", fix: "Use the same check as the other routes for notes:\n\n```js\napp.post(\"/api/notes/:id/sticker\", signedIn, mine(\"notes\"), (req, res) => {\n```" };
   const say = (q) => (q.includes("Suggest up to") ? { ideas } : q.includes("Rewrite three parts") ? WORDS : { answer: "unsure", why: "The files don't say." });
   const install = (dir) => (spawnSync("npm", ["ci", "--no-audit", "--no-fund", "--prefer-offline"], { cwd: dir, shell: process.platform === "win32" }), dir);
   const here = ["--yes", "--without-docker"];
   const extra = { ".gitignore": "node_modules\n.env\n" };
   const NO_AI = "Please don't open issues or pull requests made with AI. We close them.\n";
-  const [dir, banned, safe] = [["contribute/holes", extra, "ai"], ["contribute/holes", { ...extra, "CONTRIBUTING.md": NO_AI }, "no-ai"], ["contribute/safe", extra, "ai-safe"]].map((a) => install(clone(...a)));
+  const [dir, plainly, banned, safe, planted] = [["contribute/unsure", extra, "ai"], ["contribute/unsure", extra, "no-key"], ["contribute/unsure", { ...extra, "CONTRIBUTING.md": NO_AI }, "no-ai"], ["contribute/safe", extra, "ai-safe"], ["contribute/holes", extra, "ai-holes"]].map((a) => install(clone(...a)));
   writeFileSync(join(dir, ".env"), "THE_KEY=only-for-me");
 
   await withAi(say, async (key, asked) => {
-    const r = await run(dir, here, { with: key });
-    check("the planted holes are the same three with a key", r.code === 1 && holes(r.out).length === 3, r.all);
-    check("the AI's ideas are tried, and one that shows nothing isn't a hole", /Trying 2 ideas/.test(r.err) && !/plan\b/.test(holes(r.out).join()), r.all);
-    check("what no test showed is only something to read", /Worth reading, from pretend\./.test(r.out) && /server\.js:70 /.test(r.out) && /server\.js:88 /.test(r.out), r.out);
-    check("before anything goes, it says who gets which files and how much", /this goes to the model on this computer[^\n]*pretend: \d+ files?[^\n]*tokens/.test(r.err) && /\n +server\.js\n/.test(r.err), r.err);
+    const nokey = { with: { GITHUB_API_URL: key.GITHUB_API_URL } };
+    const withKey = { with: key, toAi: "y" };
+    const without = await run(plainly, here, nokey);
+    check("without a key, the action that's hard to guess shows as unsure, never as clean", without.code === 0 && holes(without.out).length === 0 && /Unsure: no hole proved for sure/.test(without.out) && /1 action Sentinly is unsure about[^\n]*There may be a hole in it\n +- POST \/api\/notes\/\{id\}\/sticker: /.test(without.out) && !/No holes found/.test(without.all) && !asked.length, without.all);
+    const json = await run(plainly, [...here, "--json"], nokey);
+    check("--json says so too", JSON.parse(json.out).untried.map((u) => u.action).join() === STICKER, json.all);
+
+    const yes = await run(plainly, here, { with: key });
+    check("--yes isn't a yes to sending files: it's said what would go, and nothing does", !asked.length && /this goes to the model on this computer[^\n]*pretend: \d+ files/.test(yes.err) && /nothing was sent/.test(yes.err) && /Unsure: no hole proved for sure/.test(yes.out) && !/No holes found/.test(yes.all), yes.all);
+    const no = await run(plainly, here, { with: key, toAi: "n" });
+    check("a no at the terminal sends nothing either", !asked.length && /Send these files to the model on this computer/.test(no.err) && /That wasn't sent/.test(no.err) && !/No holes found/.test(no.all), no.all);
+
+    const r = await run(dir, here, withKey);
+    check("with a key and a yes, the AI's idea is tried twice, and that's what makes it a hole", r.code === 1 && holes(r.out).length === 1 && /1\. A user .*sticker/.test(r.out) && /to be sure[\s\S]*Trying 2 ideas[\s\S]*to be sure/.test(r.err) && !/unsure/i.test(r.out), r.all);
+    const both = JSON.parse(readFileSync(join(/^Results: (.*)$/m.exec(r.out)[1], "runs", "entries.json"), "utf8"));
+    check("it's red in both runs", both.length === 2 && both.every((list) => list.some((e) => e.action === STICKER && e.colour === "red" && e.result === "allowed")), "");
+    check("what no test showed is only something to read", /Worth reading, from pretend\./.test(r.out) && /stickers\.js:5 /.test(r.out) && /server\.js:88 /.test(r.out), r.out);
+    check("before anything goes, it says who gets which files and how much, and asks", /this goes to the model on this computer[^\n]*pretend: \d+ files[^\n]*tokens[\s\S]*\n +server\.js\n[\s\S]*Send these files to /.test(r.err), r.err);
     check("the .env and what's in the shell stay here", asked.length > 0 && !asked.some((a) => /only-for-me|from-the-shell/.test(a)), "");
-    const del = /^ {2}(\d+)\. A user deleted a user's note/m.exec(r.out)?.[1];
     const before = asked.length;
-    const show = await run(dir, ["show", String(del), "--yes"], { with: key });
-    check("the draft is in the AI's words, says so, and keeps its own steps and proof", show.code === 0 && show.out.includes(WORDS.wrong) && /An AI \(pretend\) helped with the wording/.test(show.out) && !/suggested trying this/.test(show.out) && show.out.includes("curl") && /went the same way twice/.test(show.out), show.all);
-    const again = await run(dir, ["show", String(del), "--yes"], { with: key });
+    const show = await run(dir, ["show", "1"], withKey);
+    check("the draft is in the AI's words, says so, and keeps its own steps and proof", show.code === 0 && show.out.includes(WORDS.wrong) && /An AI \(pretend\) suggested trying this/.test(show.out) && /An AI \(pretend\) helped with the wording/.test(show.out) && show.out.includes("star-red") && /went the same way twice/.test(show.out), show.all);
+    check("in the prompt for a coding agent, those words are quoted", show.out.includes(`> ${WORDS.wrong}`) && WORDS.fix.split("\n").every((l) => show.out.includes(`\n> ${l}\n`)), show.out);
+    const again = await run(dir, ["show", "1"], withKey);
     check("once is enough", again.out === show.out && asked.length === before + 1, again.all);
-    const was = readFileSync(join(dir, "server.js"), "utf8");
-    writeFileSync(join(dir, "server.js"), was.replace('app.delete("/api/notes/:id", signedIn, (req', 'app.delete("/api/notes/:id", signedIn, mine("notes"), (req'));
-    const verify = await run(dir, ["verify", String(del), "--without-docker"], { with: { GITHUB_API_URL: key.GITHUB_API_URL } });
-    check("a fix is checked without a key", verify.code === 0 && /is closed/.test(verify.out), verify.all);
-    writeFileSync(join(dir, "server.js"), was);
+    writeFileSync(join(dir, "server.js"), readFileSync(join(dir, "server.js"), "utf8").replace('sticker", signedIn, (req', 'sticker", signedIn, mine("notes"), (req'));
+    const verify = await run(dir, ["verify", "1", "--without-docker"], nokey);
+    check("a fix for it is checked without a key", verify.code === 0 && /is closed/.test(verify.out), verify.all);
 
     const so = asked.length;
-    const off = await run(banned, here, { with: key });
-    check("a project that doesn't take AI help gets none, and the line that says so is shown", off.code === 1 && holes(off.out).length === 3 && asked.length === so && off.err.includes("Please don't open issues or pull requests made with AI."), off.all);
+    const off = await run(banned, here, withKey);
+    check("a project that doesn't take AI help gets none, and the line that says so is shown", off.code === 0 && asked.length === so && off.err.includes("Please don't open issues or pull requests made with AI.") && !/No holes found/.test(off.out), off.all);
 
-    const clean = await run(safe, here, { with: key });
-    check("whatever the AI says about the safe app, nothing's found", clean.code === 0 && holes(clean.out).length === 0 && /Worth reading/.test(clean.out), clean.all);
+    const clean = await run(safe, here, withKey);
+    check("whatever the AI says about the safe app, nothing's found", clean.code === 0 && /No holes found/.test(clean.out) && /Worth reading/.test(clean.out), clean.all);
+    const same = await run(planted, here, withKey);
+    check("the planted holes are the same three with a key", same.code === 1 && holes(same.out).length === 3, same.all);
   });
   await withAi(() => "not what was asked for", async (key) => {
-    const r = await run(dir, here, { with: key });
+    const r = await run(planted, here, { with: key, toAi: "y" });
     check("an AI that answers nonsense changes nothing", r.code === 1 && holes(r.out).length === 3 && /wasn't one Sentinly can use/.test(r.err), r.all);
   });
 }
@@ -368,9 +387,9 @@ if (groups.includes("functions")) {
     const broken = clone("firebase-jobs", {}, "functions-broken");
     writeFileSync(join(broken, "functions", "index.js"), `require("./not-there.js");\n${readFileSync(join(broken, "functions", "index.js"), "utf8")}`);
     git(broken, "commit", "-qam", "break it");
-    const [r, safe, wont] = await Promise.all([run(bad, ["--yes"], { with: key }), run(clone("firebase-jobs-safe", {}, "functions-safe"), ["--yes"], { with: key }), run(broken, ["--yes"], { with: key })]);
+    const [r, safe, wont] = await Promise.all([run(bad, ["--yes"], { with: key, toAi: "y" }), run(clone("firebase-jobs-safe", {}, "functions-safe"), ["--yes"], { with: key, toAi: "y" }), run(broken, ["--yes"], { with: key, toAi: "y" })]);
     check("the fake reply and the stopped job are both proved, by running the function", r.code === 1 && holes(r.out).length === 3 && /make publishQuestions write in somebody else's name, by putting answer and answeredBy in/.test(r.out) && /stop publishQuestions for everyone, by adding a question without jobId and text/.test(r.out) && !/smaller thing/.test(r.out), r.all);
-    check("with rules that say what a question is, neither happens", safe.code === 0 && holes(safe.out).length === 0, safe.all);
+    check("with rules that say what a question is, neither happens", safe.code === 0 && /No holes found/.test(safe.out), safe.all);
     check("functions that don't start are something to read, and nothing more is called a hole", wont.code === 1 && holes(wont.out).length === 1 && (wont.out.match(/functions\/index\.js:13 /g) ?? []).length === 2, wont.all);
     // Its steps, the way a maintainer would follow them.
     spawnSync("npm", ["install", "--no-audit", "--no-fund", "--prefer-offline"], { cwd: join(bad, "functions"), shell: process.platform === "win32" });
