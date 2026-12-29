@@ -8,7 +8,7 @@ import type { LoadedConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
 import type { Journal } from "./journal.js";
-import { ANY_PAGE, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, retryAfterMs } from "./answers.js";
+import { ANY_PAGE, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
 import { classify, comparedFields, compareRecord, fieldsOf, findLeaks, type Marked, type Try, type TryRequest } from "./results.js";
 
@@ -595,8 +595,10 @@ export class MainPass {
       if (entry.leaks.length) entry.theirs = theirFields(answer, this.marked, exclude);
       if (entry.result === "allowed" && !entry.leaks.length) {
         const unknown = await this.isUnknownPage(action, options.as ?? caller, request, options.headers, answer);
-        if (unknown) entry.result = classify(404);
-        else if (unknown === undefined) {
+        if (unknown) {
+          entry.result = classify(404);
+          entry.reason = SAME_PAGE;
+        } else if (unknown === undefined) {
           // It may have got through, so it isn't "not tried" either. A write is still read back.
           entry.result = "unclear";
           entry.notes = [ANY_PAGE];

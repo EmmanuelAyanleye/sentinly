@@ -7,6 +7,7 @@ import { forContribute, formatContribute, runContribute, type ContributeOptions 
 import type { Tested } from "../src/contribute/test.js";
 import { untriedIn } from "../src/contribute/unsure.js";
 import type { LockEntry } from "../src/lock/entries.js";
+import { SAME_PAGE } from "../src/run/answers.js";
 import { clone, entry, git } from "./clone.js";
 import { tempDir } from "./helpers.js";
 import { smallApp, TASKS } from "./small-app.js";
@@ -121,17 +122,46 @@ describe("sentinly contribute", () => {
     expect(o).toMatchObject({ exit: 0, untried: [{ action: "POST /notes/{id}/sticker", why: "Sentinly couldn't work out what it expects" }] });
     const text = formatContribute(o);
     expect(text).not.toContain("No holes found");
-    expect(text).toMatch(/Unsure: no hole proved for sure\n\n1 action Sentinly is unsure about, because it couldn't be tried\. There may be a hole in it\n {2}- POST \/notes\/\{id\}\/sticker: Sentinly couldn't work out what it expects\n/);
+    expect(text).toMatch(/Unsure: no hole proved for sure\n\n1 action Sentinly is unsure about, because nobody it signed in as got through\. There may be a hole in it\n {2}- POST \/notes\/\{id\}\/sticker: Sentinly couldn't work out what it expects\n/);
   });
 
-  it("nor when the app turned down everybody's requests, the owner's own too", () => {
-    const t = (over: object) => ({ action: "POST /notes/{id}/sticker", role: "user", target: "own", pass: "main", status: 400, result: "rejected", ...over });
-    const untried = (...tries: object[]) => untriedIn({ skipped: [], tries } as unknown as Parameters<typeof untriedIn>[0]).map((u) => u.action);
-    expect(untried(t({}), t({ target: "other" }))).toEqual(["POST /notes/{id}/sticker"]);
-    // Somebody got through, or was refused for who they are.
+  it("nor when nobody got through an action, its owner included", async () => {
+    const sticker = "POST /api/notes/{id}/sticker";
+    const t = (over: object) => ({ action: sticker, role: "user", target: "own", pass: "main", status: 400, result: "rejected", ...over });
+    const untried = (...tries: object[]) => untriedIn({ skipped: [], tries } as unknown as Parameters<typeof untriedIn>[0]);
+    const both = (over: object) => [t(over), t({ ...over, target: "other" }), t({ role: "anonymous", target: "none", status: 401, result: "denied" })];
+    const why = (over: object) => untried(...both(over)).map((u) => u.why);
+    expect(why({})).toEqual(["the app answered 400 to everybody, also on their own note, so Sentinly may not know what it expects"]);
+    expect(why({ status: 404, result: "denied" })).toEqual(["everybody was refused (404), also on their own note"]);
+    expect(why({ status: 403, result: "denied" })).toEqual(["everybody was refused (403), also on their own note"]);
+    expect(why({ status: 200, result: "unclear", readBack: "unchanged", noEffect: true })).toEqual(["the app answered 200 to everybody and nothing changed, not even on their own note"]);
+    expect(untried(...both({ status: 200, result: "unclear" }), t({ pass: "extra_fields", status: 200, result: "allowed" }))).toHaveLength(1);
+    expect(why({ status: 429, result: "skipped", reason: "still rate limited (429) after waiting and trying again" })).toEqual(["still rate limited (429) after waiting and trying again"]);
+    expect(why({ status: undefined, result: "error", reason: "no answer within 10 seconds" })).toEqual(["no answer within 10 seconds"]);
+    expect(untried(t({ action: "GET /admin/stats", target: "none", status: 403, result: "denied" }))).toEqual([{ action: "GET /admin/stats", why: "everybody was refused (403)" }]);
+    // Said in the terminal and in --json.
+    const run = setUp();
+    const o = await run.go({ yes: true, runs: (_repo, use) => use(async () => ({ ...tested([]), result: { ...tested([]).result, tries: both({ status: 404, result: "denied" }) } }) as unknown as Tested) });
+    expect(JSON.parse(readFileSync(join(o.folder, "results.json"), "utf8"))).toMatchObject({ untried: [{ action: sticker, why: "everybody was refused (404), also on their own note" }] });
+    const text = formatContribute(o);
+    expect(text).toMatch(/Unsure: no hole proved for sure\n\n1 action .*\n {2}- POST \/api\/notes\/\{id\}\/sticker: everybody was refused \(404\), also on their own note\n/);
+    expect(text).not.toContain("No holes found");
+  });
+
+  it("and says nothing about an action somebody got through, or one with nothing in it", () => {
+    const t = (over: object) => ({ action: "PATCH /notes/{id}", role: "user", target: "own", pass: "main", status: 404, result: "denied", ...over });
+    const untried = (...tries: object[]) => untriedIn({ skipped: [], tries } as unknown as Parameters<typeof untriedIn>[0]);
     expect(untried(t({}), t({ role: "admin", status: 200, result: "allowed" }))).toEqual([]);
-    expect(untried(t({ status: 403, result: "denied" }))).toEqual([]);
+    expect(untried(t({ target: "other", ownerStatus: 200 }))).toEqual([]);
+    expect(untried(t({ target: "other", ownerStatus: 404 }))).toHaveLength(1);
+    // Nobody signed in was tried.
     expect(untried(t({ role: "anonymous", target: "none" }))).toEqual([]);
+    // What rules refuse can be read in them.
+    expect(untried(t({ op: "update" }))).toEqual([]);
+    const page = { action: "GET /welcome", target: "none", status: 200, reason: SAME_PAGE };
+    expect(untried(t(page))).toEqual([]);
+    expect(untried(t({ ...page, action: "GET /notes/{id}/print", target: "own" }))).toHaveLength(1);
+    expect(untried(t({ action: "GET /", target: "none", status: 302, result: "other" }))).toEqual([]);
   });
 
   it("nor when only the code that reads a record can say if it's a hole", async () => {

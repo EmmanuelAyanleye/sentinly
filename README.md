@@ -90,7 +90,7 @@ That runs somebody else's code, so it's kept away from yours:
 - It's online only while the packages install, and then only to public addresses. While it's being tested it has no network at all.
 - Without Docker it explains the risk and stops, unless you say yes to that by itself. `--yes` isn't enough. It never installs the project's packages on your computer.
 
-Everything is tried twice, on two fresh copies. What doesn't happen both times is dropped, and the summary says so. It ends with a short list of the holes, and exits with 1 when there are any, 0 when there are none and 2 when it couldn't test the project. What it couldn't try, or can't judge, is listed as unsure, and then it doesn't say "No holes found". The details go in `~/.sentinly/contribute/`, not in the clone.
+Everything is tried twice, on two fresh copies. What doesn't happen both times is dropped, and the summary says so. It ends with a short list of the holes, and exits with 1 when there are any, 0 when there are none and 2 when it couldn't test the project. What it couldn't try, what nobody got through (the owner included) and what it can't judge is listed as unsure, and then it doesn't say "No holes found". The details go in `~/.sentinly/contribute/`, not in the clone.
 
 **Nothing is sent to anyone.** Sentinly also can't know what a project shares on purpose, like posts anyone may read. Read the project's docs before you report something, and follow its security policy.
 
