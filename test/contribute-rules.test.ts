@@ -105,6 +105,25 @@ describe("a project's rule on AI", () => {
   });
 });
 
+describe("a readme's words about AI", () => {
+  const read = (text: string) => readRules(tempDir({ "README.md": text }));
+  it.each([
+    "It doesn't run the function, except with `npx app contribute`, Docker and an AI key: then it shows more.",
+    "Without an AI key, `app report` doesn't summarize anything.",
+    "AI isn't used when you run `app issues`.",
+  ])("don't turn it off when they're about the app: %s", (text) => {
+    const rules = read(`# App\n\n${text}\n`);
+    expect(rules.noAi).toBeUndefined();
+    expect(rules.lines).toEqual([]);
+  });
+  it("turn it off when they're about what people send, and that's said when there's no other file", () => {
+    const rules = read("# App\n\nWe don't accept AI-written pull requests. Run `app contribute` instead.\n");
+    expect(rules.files).toEqual([]);
+    expect(rules.noAi?.line).toBe(3);
+    expect(sayRules(rules).join("\n")).toMatch(/On AI: "We don't accept AI-written pull requests\." \(README\.md line 3\)\n {2}So AI stays off for this repo\./);
+  });
+});
+
 describe("a file made to take long", () => {
   const n = 290_000;
   it.each([
