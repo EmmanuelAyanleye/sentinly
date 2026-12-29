@@ -6,7 +6,7 @@ import { splitAction } from "../auth/template.js";
 import type { Config } from "../config/schema.js";
 import { ANY_PAGE } from "../run/answers.js";
 import { sameField } from "../run/owned.js";
-import type { Checked, ReadBack, ResultClass, RuleRef, Try } from "../run/results.js";
+import type { Checked, Holds, ReadBack, ResultClass, RuleRef, Try } from "../run/results.js";
 
 export type Colour = "red" | "yellow" | "expected" | "green" | "grey";
 export type Verdict = "unreviewed" | "expected" | "wrong";
@@ -40,6 +40,8 @@ export interface LockEntry {
   /** It changed nothing for the owner either. */
   noEffect?: boolean;
   readBack?: ReadBack;
+  /** Kept by contribute only: whose things were in what a read answered. */
+  holds?: Holds;
   flaky?: boolean;
   colour: Colour;
   /** Why it has its colour, in a few words. */
@@ -303,6 +305,7 @@ export function buildEntries(tries: Try[], config: Config, context: EntryContext
       ...(list.some((t) => t.notes?.length) ? { notes: union(list.map((t) => t.notes)) } : {}),
       ...(list.some((t) => t.stuck?.length) ? { stuck: union(list.map((t) => t.stuck)) } : {}),
       ...(rep.readBack ? { readBack: rep.readBack } : {}),
+      ...(holdsMost(list) ? { holds: holdsMost(list)! } : {}),
       ...(rep.op ? { op: rep.op } : {}),
       ...(rep.unowned ? { unowned: true as const } : {}),
       ...(rep.granted ? { granted: true as const } : {}),
@@ -315,6 +318,9 @@ export function buildEntries(tries: Try[], config: Config, context: EntryContext
   }
   return sortEntries(uniqueIds(entries), config);
 }
+
+/** Several tries make one entry: one that had something of the caller's in it is enough. */
+const holdsMost = (list: Try[]): Holds | undefined => (["own", "other", "nothing"] as const).find((h) => list.some((t) => t.holds === h));
 
 /** The lock's one order: by action (path, then method), role, target, pass. */
 export function sortEntries(entries: LockEntry[], config: Config): LockEntry[] {

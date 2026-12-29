@@ -11,7 +11,7 @@ import type { Tested } from "../src/contribute/test.js";
 import { holeIn, judge, sentOf, type After } from "../src/contribute/verify.js";
 import type { LockEntry } from "../src/lock/entries.js";
 import type { RunResult } from "../src/run/engine.js";
-import type { Try } from "../src/run/results.js";
+import { holdsOf, type Try } from "../src/run/results.js";
 import { clone, entry, git } from "./clone.js";
 import { tempDir } from "./helpers.js";
 
@@ -75,6 +75,51 @@ describe("a fix", () => {
     expect(judged(after, after, before).broken).toEqual([]);
     const unknown = swap(after, { ...owner, ...nothing, readBack: "unknown" });
     expect(judged(unknown, unknown, does).broken).toEqual([]);
+  });
+
+  it("doesn't when the owner's own read has nothing of theirs in it any more", () => {
+    const read = fine({ action: "GET /notes/{id}", holds: "own" });
+    const found = entry({ action: "GET /notes/{id}" });
+    const was = [found, read, owner];
+    const after = (holds: LockEntry["holds"], shut = refused({ action: "GET /notes/{id}" })) => [shut, fine({ action: "GET /notes/{id}", ...(holds ? { holds } : {}) }), owner];
+    const by = (first: LockEntry[], second = first, from = was, f = found) => judge(finding(f), [from, from], [run(first), run(second)], prove(first, second)).broken;
+    const lost = ["A user could read their own note with GET /notes/{id} before, and now it answers 200 with nothing of theirs in it."];
+    for (const holds of ["nothing", "other", undefined] as const) expect(by(after(holds))).toEqual(lost);
+    expect(by(after("own"))).toEqual([]);
+    // Once isn't proof, on either side.
+    expect(by(after("nothing"), after("own"))).toEqual([]);
+    expect(judge(finding(found), [was, after("other", found)], [run(after("other")), run(after("other"))], prove(after("other"), after("other"))).broken).toEqual([]);
+    // A record with nothing in it that Sentinly wrote still had something in it.
+    const plain = after("other", found);
+    expect(by(after("nothing"), after("nothing"), plain)).toEqual(lost);
+    expect(by(after("other"), after("other"), plain)).toEqual([]);
+
+    // One's account and lists are one's own things too.
+    const me = (holds: LockEntry["holds"]) => fine({ action: "GET /me", target: "none", ...(holds ? { holds } : {}) });
+    expect(by([...after("own"), me("other")], undefined, [...was, me("own")])).toEqual(["A user could use GET /me before, and now it answers 200 with nothing of theirs in it."]);
+    expect(by([...after("own"), me("nothing")], undefined, [...was, me(undefined)])).toEqual([]);
+    // The list that showed too much may show less of its own, as long as it isn't nothing.
+    const list = entry({ action: "GET /members", target: "none", holds: "own" });
+    const listed = (holds: LockEntry["holds"]) => [fine({ action: "GET /members", target: "none", ...(holds ? { holds } : {}) }), owner];
+    expect(by(listed("other"), undefined, [list, owner], list)).toEqual([]);
+    expect(by(listed(undefined), undefined, [list, owner], list)).toEqual([]);
+    expect(by(listed("nothing"), undefined, [list, owner], list)).toHaveLength(1);
+  });
+
+  it("goes by what's in the answer, and not by what was asked for", () => {
+    const mark = "sn-mark-1-user-1";
+    const of = (json: unknown, path = "/api/invoices/7f3a", said = { name: "sentinly" }) => holdsOf({ text: JSON.stringify(json), json }, path, [mark], said);
+    expect(of({ id: "7f3a", customer: mark, amount: 1 })).toBe("own");
+    expect(of({ data: [{ id: 1, title: `${mark}-w2` }] }, "/api/notes")).toBe("own");
+    expect(of({ id: 1, name: "sentinly" }, "/api/members/1")).toBe("own");
+    for (const empty of [{}, { id: "7f3a" }, { id: 9, user_id: "u1", ownerId: 4 }, { invoice: "7f3a" }, { customer: "", amount: null }, [], [{ id: 1 }], null, { items: [], total: 0, more: false }, { status: "success", data: [] }]) expect(of(empty), JSON.stringify(empty)).toBe("nothing");
+    expect(of({ q: mark, name: "x" }, `/api/search?q=${mark}`)).toBe("other");
+    expect(of({ username: mark }, `/api/users/${mark}`)).toBe("nothing");
+    expect(of({ amount: 5 })).toBe("other");
+    expect(of({ status: "ok" })).toBe("other");
+    expect(of([{ title: "somebody else's" }])).toBeUndefined();
+    const page = (text: string, path = "/notes/1") => holdsOf({ text }, path, [mark]);
+    expect([page(`<p>${mark}</p>`), page("<p></p>"), page(""), page(`<p>${mark}</p>`, `/n/${mark}`)]).toEqual(["own", "other", "nothing", "other"]);
   });
 
   it("has to be seen to work: nothing tried isn't closed", () => {
@@ -153,7 +198,7 @@ describe("the words for it", () => {
 });
 
 describe("sentinly contribute verify and pr", () => {
-  const t = (e: LockEntry): Try => ({ action: e.action, role: e.role, target: e.target, pass: e.pass, caller: "user 1", ...(e.target === "other" ? { targetOwner: "user 2" } : {}), request: { method: "DELETE", path: "/notes/7" }, status: e.status!, result: e.result, fields: [], leaks: [], readBack: e.result === "allowed" ? "gone" : "unchanged" });
+  const t = (e: LockEntry): Try => ({ action: e.action, role: e.role, target: e.target, pass: e.pass, caller: "user 1", ...(e.target === "other" ? { targetOwner: "user 2" } : {}), request: { method: "DELETE", path: "/notes/7" }, status: e.status!, result: e.result, fields: [], leaks: [], ...(e.holds ? { holds: e.holds } : {}), readBack: e.result === "allowed" ? "gone" : "unchanged" });
   const tested = (entries: LockEntry[]): Tested => ({ config: "version: 1\n", lock: { entries } as Tested["lock"], result: { roles: ["anonymous", "user"], accounts: [], records: [], actions: ["DELETE /notes/{id}"], tries: entries.map(t), skipped: [], leftovers: [] } as unknown as Tested["result"], assumptions: [], firebase: false });
   const setUp = async (files: Record<string, string> = {}) => {
     const cwd = clone(tempDir({ "package.json": JSON.stringify({ scripts: { start: "node server.js" }, dependencies: { express: "5" } }), "server.js": 'app.delete("/notes/:id", (req, res) => res.json({}));\napp.post("/login", login);\napp.post("/signup", signup);\n', ...files }), "https://github.com/some-one/notes");
@@ -233,6 +278,21 @@ describe("sentinly contribute verify and pr", () => {
     const o = await s.verify();
     expect(o).toMatchObject({ exit: 1, hole: "closed", passed: false });
     expect(formatVerify(o)).toMatch(/stopped working:\n.*now it answers 204 and nothing changes\./);
+    expect(formatVerify(o)).not.toMatch(/everybody can still/);
+    expect(() => s.pr()).toThrow(/didn't pass/);
+  });
+
+  it("fails a fix that answers the owner's own read with nothing, and gives no text for it", async () => {
+    const s = await setUp();
+    const read = fine({ action: "GET /notes/{id}", holds: "own" });
+    s.now.entries = [entry({ action: "GET /notes/{id}" }), read, owner];
+    await runContribute(s.options);
+    s.change();
+    s.now.entries = [refused({ action: "GET /notes/{id}" }), { ...read, holds: "nothing" }, owner];
+    const o = await s.verify();
+    expect(o).toMatchObject({ exit: 1, hole: "closed", passed: false });
+    expect(formatVerify(o)).toMatch(/on their own note\n +before: allowed \(200\)[^\n]*\n +now: +allowed \(200\)[^\n]*, with nothing of theirs in it\n/);
+    expect(formatVerify(o)).toMatch(/stopped working:\n.*now it answers 200 with nothing of theirs in it\./);
     expect(formatVerify(o)).not.toMatch(/everybody can still/);
     expect(() => s.pr()).toThrow(/didn't pass/);
   });

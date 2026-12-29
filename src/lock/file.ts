@@ -48,6 +48,7 @@ function ordered(e: LockEntry): LockEntry {
     ...(e.granted ? { granted: true as const } : {}),
     ...(e.rule ? { rule: e.rule } : {}),
     ...(e.readBack ? { readBack: e.readBack } : {}),
+    ...(e.holds ? { holds: e.holds } : {}),
     ...(e.flaky ? { flaky: true } : {}),
     colour: e.colour,
     why: e.why,
