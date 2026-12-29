@@ -144,9 +144,10 @@ if (groups.includes("apps")) {
   check("Ctrl+C in the middle stops it", stopped.code === 130, stopped.all);
   const remains = () => [docker("ps", "-a", "--filter", "label=dev.sentinly.contribute", "--format", "{{.Names}} {{.State}}"), ...readdirSync(env.TMPDIR).filter((n) => n.startsWith("sentinly-"))].filter(Boolean);
   const sameClone = join(work, "stopped");
-  for (const after of [1500, 3000, 5000, 9000]) {
-    const r = await run(sameClone, ["--yes"], { after });
-    check(`Ctrl+C after ${after / 1000} seconds leaves no container and no folder`, r.code === 130 && !remains().length, `${remains().join("\n")}\n${r.all}`);
+  // The first ones by the clock, while containers are being made. Later by what it's doing: a fast computer is done in 9 seconds.
+  for (const [when, how] of [["after 1.5 seconds", { after: 1500 }], ["after 3 seconds", { after: 3000 }], ["while it installs", { stopAt: /Installing/ }], ["while it tries things", { stopAt: /Trying every action/ }], ["at the second copy", { stopAt: /Trying it all again/ }]]) {
+    const r = await run(sameClone, ["--yes"], how);
+    check(`Ctrl+C ${when} leaves no container and no folder`, r.code === 130 && !remains().length, `${remains().join("\n")}\n${r.all}`);
   }
   await run(sameClone, ["--yes"], { stopAt: /Found the API/, signal: "SIGKILL" });
   const killed = remains();
