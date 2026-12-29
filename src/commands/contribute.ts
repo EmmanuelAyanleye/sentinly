@@ -69,7 +69,7 @@ export async function runContribute(options: ContributeOptions = {}): Promise<Co
   const detail = options.detail ?? (() => {});
   // A mistake in the AI's settings is said before anything else happens.
   const settings = aiFrom(options.env ?? process.env);
-  const ai = settings && new Ai(settings, { log, ...(options.yes ? { yes: true } : options.ask ? { ask: options.ask } : {}) });
+  const ai = settings && new Ai(settings, { log, ...(options.askAi ? { ask: options.askAi } : {}) });
   let rules: ProjectRules = { files: [], lines: [], issues: { blank: true } };
   /** What the AI may read. Undefined when there's none, or it's off for this project. */
   let open: Map<string, string> | undefined;
@@ -164,7 +164,8 @@ async function finish(repo: Repo, files: string, folder: string, docker: boolean
     firebase: second.firebase,
     ...proof,
     tried: { actions: result.actions.length, roles: clean(result.roles), tries: result.tries.filter((t) => t.result !== "skipped").length },
-    untried: clean(untriedIn(result)),
+    // An AI's body that got nothing isn't a sign that the action is safe: there may be others.
+    untried: clean(untriedIn(result).map((u) => (tested.ideas?.tried.some((t) => t.result === "nothing" && t.action === u.action) ? { ...u, why: "only a body from the AI was tried, and nothing came of that one" } : u))),
     limits: [...clean(sayNothingShown(second.lock.entries)), ...copyLimits(result).map(forContribute)],
     rules: clean(known.rules),
     reports,
@@ -202,7 +203,7 @@ export function formatContribute(o: ContributeOutcome): string {
     for (const u of o.unsettled) lines.push(`  ${u.n}. ${u.sentence} ${u.kind === "role" ? `Fine if ${u.about} is staff.` : u.kind === "field" ? `Fine if anybody may choose ${u.about}.` : u.kind === "public" ? "Fine if that's meant to be public." : u.kind === "shared" ? "The app's own list shows it to everyone signed in. Fine if that's meant." : "Fine if that's meant for everyone signed in."}`);
   }
   if (o.untried.length) {
-    lines.push("", `${many(o.untried.length, "action")} Sentinly is unsure about, because ${o.untried.length === 1 ? "it" : "they"} couldn't be tried. There may be a hole in ${o.untried.length === 1 ? "it" : "them"}`);
+    lines.push("", `${many(o.untried.length, "action")} Sentinly is unsure about, because it couldn't try ${o.untried.length === 1 ? "it" : "them"} by itself. There may be a hole in ${o.untried.length === 1 ? "it" : "them"}`);
     for (const u of o.untried.slice(0, 10)) lines.push(`  - ${u.action}: ${u.why}`);
     if (o.untried.length > 10) lines.push(`  - and ${o.untried.length - 10} more, in the results`);
   }
@@ -266,7 +267,7 @@ export interface ShowOutcome {
 }
 
 /** Put a finding's draft in an AI's words, when there's an AI and the project takes its help. Once is enough: it's kept. */
-export async function rewordDraft(n: string, options: Pick<ContributeOptions, "cwd" | "home" | "log" | "ask" | "yes" | "env"> = {}): Promise<void> {
+export async function rewordDraft(n: string, options: Pick<ContributeOptions, "cwd" | "home" | "log" | "askAi" | "env"> = {}): Promise<void> {
   const log = options.log ?? (() => {});
   const settings = aiFrom(options.env ?? process.env);
   if (!settings) return;
@@ -277,7 +278,7 @@ export async function rewordDraft(n: string, options: Pick<ContributeOptions, "c
   if (last!.rules.noAi || report.draft.ai) return;
   const { print, open } = lookAt(repo.root);
   if (print !== last!.print) return log(`The code has changed since finding ${report.n} was found, so its draft stays as it was.`);
-  const ai = new Ai(settings, { log, ...(options.yes ? { yes: true } : options.ask ? { ask: options.ask } : {}) });
+  const ai = new Ai(settings, { log, ...(options.askAi ? { ask: options.askAi } : {}) });
   const words = await clearer(ai, report, open);
   if (!words) return;
   const now = clean(reworded(report, words, settings.model));

@@ -241,7 +241,7 @@ program
 const contribute = program
   .command("contribute")
   .description("Look for access holes in somebody else's project: run it in a clone. Its code runs inside Docker, everything is tried twice, and nothing is sent to anyone")
-  .option("--yes", "don't ask before running a repo for the first time inside Docker. It isn't a yes to running it without Docker")
+  .option("--yes", "don't ask before running a repo for the first time inside Docker. It isn't a yes to running it without Docker, or to sending files to an AI")
   .option("--without-docker", "run the repo's code on this computer itself, where it could reach your files. Only for code you trust")
   .option("--start <command>", 'how the app starts, when Sentinly can\'t tell, like "node server.js"')
   .option("--folder <path>", "the folder to start it in")
@@ -259,6 +259,8 @@ const contribute = program
       ...(opts.json ? {} : { log: say }),
       ...(opts.verbose && !opts.json ? { detail: say } : {}),
       ...(!opts.json && !opts.yes && process.stdin.isTTY && process.stderr.isTTY ? { ask: askInTerminal } : {}),
+      // Asked with --yes too: that was a yes to something else.
+      ...(!opts.json && process.stdin.isTTY && process.stderr.isTTY ? { askAi: askInTerminal } : {}),
     });
     console.log(redact(opts.json ? JSON.stringify(outcome, null, 2) : formatContribute(outcome)));
     process.exitCode = outcome.exit;
@@ -272,9 +274,8 @@ contribute
     const opts = command.optsWithGlobals<{ yes?: boolean; json?: boolean }>();
     if (own.ai && contribute.opts<{ ai: boolean }>().ai) {
       await rewordDraft(n, {
-        yes: opts.yes,
         ...(opts.json ? {} : { log: (line: string) => console.error(redact(line)) }),
-        ...(!opts.json && !opts.yes && process.stdin.isTTY && process.stderr.isTTY ? { ask: askInTerminal } : {}),
+        ...(!opts.json && process.stdin.isTTY && process.stderr.isTTY ? { askAi: askInTerminal } : {}),
       });
     }
     const outcome = runShow(n);

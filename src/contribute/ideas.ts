@@ -12,6 +12,8 @@ export interface Tried {
   place?: { file: string; line: number };
   /** What was tried, in words. */
   what: string;
+  /** The action it gave a body for. */
+  action?: string;
   /** shown: a test showed something, twice. nothing: it was tried, and nothing came of it. untested: it couldn't be. */
   result: "shown" | "nothing" | "untested";
 }
@@ -104,7 +106,7 @@ function together(base: Tested, more: Tested, keys: Set<string>, ideas: Iterable
 /** What became of each idea. */
 function outcomeOf(idea: Idea, used: boolean, last: Tested | undefined, held: Set<string>): Tried {
   const { way, why, place } = idea;
-  const tell = (what: string, result: Tried["result"]): Tried => ({ why, ...(place ? { place } : {}), what, result });
+  const tell = (what: string, result: Tried["result"]): Tried => ({ why, ...(place ? { place } : {}), what, result, ...(way.kind === "body" ? { action: way.action } : {}) });
   if (way.kind === "read" || way.kind === "job") return tell("Sentinly can't test this", "untested");
   if (!used) return tell("It was tried already, or Sentinly can't try it", "untested");
   const what = way.kind === "field" ? `Sent ${way.fields.join(", ")} along` : `Tried ${way.action}${way.kind === "body" ? " with a body from the AI" : ""}`;

@@ -25,7 +25,7 @@ export interface ContributeOptions {
   cwd?: string;
   /** Where .sentinly goes. The home folder, unless a test says otherwise. */
   home?: string;
-  /** Don't ask before running a new repo inside Docker. Says nothing about running it without. */
+  /** Don't ask before running a new repo inside Docker. Says nothing about running it without, or about an AI. */
   yes?: boolean;
   /** Run it on this computer itself: the clear yes, for somebody who can't be asked. */
   withoutDocker?: boolean;
@@ -34,6 +34,8 @@ export interface ContributeOptions {
   log?: (line: string) => void;
   detail?: (line: string) => void;
   ask?: (question: string) => Promise<string>;
+  /** Asked before files go to an AI, whatever `yes` says. Without somebody to ask, nothing goes. */
+  askAi?: (question: string) => Promise<string>;
   /** How GitHub is asked. For tests, somebody who answers in its place. */
   github?: GitHubOptions;
   /** For tests: what Docker is like here, and one test of the repo. */

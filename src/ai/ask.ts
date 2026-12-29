@@ -1,4 +1,4 @@
-// Asking an AI something, with the developer's own key: says first who gets which files, asks once per run,
+// Asking an AI something, with the developer's own key: says first who gets which files, needs a yes to those,
 // and only takes an answer in the shape that was asked for. What comes back is an idea or a wording, never
 // a verdict: nothing here can call something a hole.
 import { randomBytes } from "node:crypto";
@@ -24,9 +24,8 @@ export interface Question<T> {
 export interface AiOptions {
   /** Shown whatever happens: what's sent, and to whom. */
   log: (line: string) => void;
+  /** The only way to say yes to it. Without somebody to ask, nothing is sent. */
   ask?: (question: string) => Promise<string>;
-  /** Nobody is there to answer, and they said so. */
-  yes?: boolean;
   /** For tests. */
   wait?: (ms: number) => Promise<void>;
 }
@@ -42,7 +41,8 @@ Don't guess. When the files don't show something, leave it out.
 Answer with one JSON object and nothing else.`;
 
 export class Ai {
-  private agreed = false;
+  /** The files somebody said yes to sending. Undefined before the first yes. */
+  private agreed?: Set<string>;
   private off = false;
   /** It answered something that was used. */
   used = false;
@@ -80,24 +80,23 @@ export class Ai {
     return undefined;
   }
 
-  /** Who gets what, before it goes. A yes covers the rest of the run, and each time is shown. */
+  /** Who gets what, before it goes. A yes is for the files that were shown, so a new one is asked about again. */
   private async mayGo(to: string, files: Shared[], size: number): Promise<boolean> {
     const { who, model, local, learns } = this.settings;
     const { log } = this.options;
     const names = files.map((f) => plain(f.file));
     log(`To ${to}, this goes to ${plain(who)}, ${plain(model)}: ${names.length ? `${names.length === 1 ? "1 file" : `${names.length} files`} and what Sentinly found` : "what Sentinly found"}, about ${sizeOf(size)}${names.length ? `\n  ${names.join("\n  ")}` : ""}`);
-    if (this.agreed) return true;
-    log("Files called .env and whatever Git ignores are never sent. Passwords and keys that Sentinly recognizes in the rest are taken out, but it can't know every one.");
-    if (!local) log(learns ? "On Gemini's free plan, Google uses what's sent to improve its products. Don't use that with private code." : "Some free AI plans use what's sent to improve their products. Don't use one like that with private code.");
-    if (!this.options.yes) {
-      const said = this.options.ask ? await this.options.ask("Send it, and what it needs later in this run? (y/n) ") : "";
-      if (!/^y(es)?$/i.test(said.trim())) {
-        this.off = true;
-        log(this.options.ask ? "Nothing was sent. Sentinly goes on without AI." : "Nobody is here to say yes to that, so nothing was sent and Sentinly goes on without AI. To say it beforehand: --yes");
-        return false;
-      }
+    if (this.agreed && files.every((f) => this.agreed!.has(f.file))) return true;
+    if (!this.agreed) log("Files called .env and whatever Git ignores are never sent. Passwords and keys that Sentinly recognizes in the rest are taken out, but it can't know every one.");
+    if (!local && !this.agreed) log(learns ? "On Gemini's free plan, Google uses what's sent to improve its products. Don't use that with private code." : "Some free AI plans use what's sent to improve their products. Don't use one like that with private code.");
+    const said = this.options.ask ? await this.options.ask(`Send ${files.length === 1 ? "this file" : files.length ? "these files" : "this"} to ${plain(who)}? (y/n) `) : "";
+    if (!/^y(es)?$/i.test(said.trim())) {
+      this.off = true;
+      log(this.options.ask ? "That wasn't sent. Sentinly goes on without AI." : "That needs a yes from you, and nobody is here to ask. So nothing was sent, and Sentinly goes on without AI. Run this in a terminal to be asked. --yes isn't a yes to this.");
+      return false;
     }
-    return (this.agreed = true);
+    this.agreed = new Set([...(this.agreed ?? []), ...files.map((f) => f.file)]);
+    return true;
   }
 
   private async send(messages: Array<{ role: string; content: string }>): Promise<string> {

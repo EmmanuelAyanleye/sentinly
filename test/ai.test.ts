@@ -254,7 +254,7 @@ describe("asking", () => {
     const server = await fakeAi(say);
     const log: string[] = [];
     try {
-      const ai = new Ai(aiFrom({ SENTINLY_AI_URL: server.url, SENTINLY_AI_MODEL: "small", SENTINLY_AI_KEY: "made-up-key-4", ...env })!, { log: (l) => log.push(l), yes: true, wait: async () => {}, ...options });
+      const ai = new Ai(aiFrom({ SENTINLY_AI_URL: server.url, SENTINLY_AI_MODEL: "small", SENTINLY_AI_KEY: "made-up-key-4", ...env })!, { log: (l) => log.push(l), ask: async () => "y", wait: async () => {}, ...options });
       const got: unknown[] = [];
       for (const m of more) got.push(await ai.ask({ ...q, ...m }));
       return { got, log: log.join("\n"), asked: server.asked, used: ai.used };
@@ -282,16 +282,26 @@ describe("asking", () => {
     expect(log.join("\n")).toMatch(/2,\d00 tokens \(\d+ KB\)\n {2}b\.js/);
   });
 
-  it("asks once, and sends nothing without a yes", async () => {
-    let times = 0;
-    const no = await asking(() => ({ word: "hi" }), { yes: false, ask: async () => (times++, "n") }, [{}, {}]);
+  it("sends nothing without a yes to that, from somebody who's there", async () => {
+    const questions: string[] = [];
+    const no = await asking(() => ({ word: "hi" }), { ask: async (question) => (questions.push(question), "n") }, [{}, {}]);
     expect(no).toMatchObject({ got: [undefined, undefined], asked: [], used: false });
-    const nobody = await asking(() => ({ word: "hi" }), { yes: false });
+    expect(questions).toEqual([expect.stringMatching(/^Send this file to the model on this computer \(127\.0\.0\.1:\d+\)\? \(y\/n\) $/)]);
+    const nobody = await asking(() => ({ word: "hi" }), { ask: undefined });
     expect(nobody.asked).toEqual([]);
-    expect(nobody.log).toMatch(/--yes/);
-    const yes = await asking(() => ({ word: "hi" }), { yes: false, ask: async () => (times++, "y") }, [{}, {}]);
-    expect(yes.asked).toHaveLength(2);
-    expect(times).toBe(2);
+    expect(nobody.log).toMatch(/nothing was sent.*--yes isn't a yes to this/);
+  });
+
+  it("asks once for the same files, and again for one that wasn't shown", async () => {
+    const other = { files: [{ file: "b.js", text: "1: let b" }] };
+    let times = 0;
+    const same = await asking(() => ({ word: "hi" }), { ask: async () => (times++, "y") }, [{}, {}]);
+    expect([same.asked.length, times]).toEqual([2, 1]);
+    const answers = ["y", "n"];
+    const more = await asking(() => ({ word: "hi" }), { ask: async () => answers.shift()! }, [{}, other, {}]);
+    expect(answers).toEqual([]);
+    expect(more.asked).toHaveLength(1);
+    expect(JSON.stringify(more.asked)).not.toContain("let b");
   });
 
   it("warns about free plans that learn from what's sent", async () => {

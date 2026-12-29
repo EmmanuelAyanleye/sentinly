@@ -32,7 +32,7 @@ async function go(say: Say, over: Partial<ContributeOptions> & { files?: Record<
   const said: string[] = [];
   const inputs: TestInput[] = [];
   try {
-    const outcome = await runContribute({ cwd, home, yes: true, log: (l) => said.push(l), docker: async () => undefined, env: { SENTINLY_AI_URL: server.url, SENTINLY_AI_MODEL: "small" }, runs: (_repo, use) => use(async (input, hooks) => (inputs.push(input), test(input, hooks.ask))), ...options }).catch((err: Error) => err);
+    const outcome = await runContribute({ cwd, home, yes: true, askAi: async () => "y", log: (l) => said.push(l), docker: async () => undefined, env: { SENTINLY_AI_URL: server.url, SENTINLY_AI_MODEL: "small" }, runs: (_repo, use) => use(async (input, hooks) => (inputs.push(input), test(input, hooks.ask))), ...options }).catch((err: Error) => err);
     return { outcome, said: said.join("\n"), asked: server.asked as AiRequest[], inputs, cwd, home };
   } finally {
     await server.close();
@@ -48,9 +48,11 @@ describe("AI in setting up", () => {
     const r = await go(() => ({ answer: "yes", why: "README.md calls it a public board." }), {
       yes: false,
       ask: async (q) => (questions.push(q), "y"),
+      askAi: async (q) => (questions.push(q), "y"),
       test: async (_input, ask) => (ask && answers.push(await ask(question)), tested([])),
     });
-    expect(questions).toEqual([expect.stringMatching(/^Run /), expect.stringMatching(/^Send it/), question]);
+    // The last one is about more files, to read the code with.
+    expect(questions).toEqual([expect.stringMatching(/^Run /), expect.stringMatching(/^Send th/), question, expect.stringMatching(/^Send th/)]);
     expect(answers).toEqual(["y"]);
     expect(r.said).toMatch(/small thinks yes: README\.md calls it a public board\. Check that before you answer/);
     const about = r.asked.find((a) => a.text.includes("On purpose?"))!;
@@ -234,6 +236,18 @@ describe("AI in reading a project's functions", () => {
   });
 });
 
+describe("a yes to something else", () => {
+  it("sends nothing to an AI: not --yes, and not a yes to running the project", async () => {
+    for (const over of [{ yes: true }, { yes: false, ask: async () => "y" }]) {
+      const r = await go(() => ({ ideas: [] }), { ...over, askAi: undefined });
+      expect(r.outcome).toMatchObject({ exit: 1 });
+      expect(r.asked).toEqual([]);
+      expect(r.said).toMatch(/this goes to the model on this computer[^\n]*small: \d+ files?[^\n]*tokens/);
+      expect(r.said).toMatch(/nothing was sent/);
+    }
+  });
+});
+
 describe("AI in writing", () => {
   const WORDS = { wrong: "Signed-in users can open notes that other people wrote.", matters: "Notes are private to whoever wrote them.", fix: "In `server.js` line 2, check the owner:\n\n```js\nif (note.owner !== req.user.id) return res.status(404).end();\n```" };
   const reword = async (answer: object, change?: (cwd: string) => void, over: Partial<ContributeOptions> = {}, files = EXPRESS) => {
@@ -241,7 +255,7 @@ describe("AI in writing", () => {
     change?.(r.cwd);
     const server = await fakeAi(() => answer);
     const said: string[] = [];
-    const again = () => rewordDraft("1", { cwd: r.cwd, home: r.home, yes: true, log: (l) => said.push(l), env: { SENTINLY_AI_URL: server.url, SENTINLY_AI_MODEL: "small" }, ...over });
+    const again = () => rewordDraft("1", { cwd: r.cwd, home: r.home, askAi: async () => "y", log: (l) => said.push(l), env: { SENTINLY_AI_URL: server.url, SENTINLY_AI_MODEL: "small" }, ...over });
     const before = runShow("1", r).report;
     await again();
     const after = runShow("1", r);
@@ -279,7 +293,7 @@ describe("AI in writing", () => {
     const changed = await reword(WORDS, (cwd) => writeFileSync(join(cwd, "server.js"), "// fixed\n"));
     expect(changed.asked).toEqual([]);
     expect(changed.said).toMatch(/has changed since finding 1 was found/);
-    const no = await reword(WORDS, undefined, { yes: false, ask: async () => "n" });
+    const no = await reword(WORDS, undefined, { askAi: async () => "n" });
     expect(no.asked).toEqual([]);
     const banned = await reword(WORDS, undefined, {}, { ...EXPRESS, "CONTRIBUTING.md": "We do not accept AI-generated reports or code.\n" } as typeof EXPRESS);
     expect(banned.asked).toEqual([]);
