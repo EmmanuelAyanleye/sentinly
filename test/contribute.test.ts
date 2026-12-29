@@ -228,6 +228,24 @@ describe("sentinly contribute", () => {
     expect(formatShow(runShow("1", t))).toMatch(/unsure about this one/);
   });
 
+  it("notes whether an edit of one's own account does anything", async () => {
+    const own = `app.get("/me", (req, res) => (req.user ? res.json(200, { id: req.user.id, email: req.user.email, name: req.user.name, city: "Here" }) : res.json(401, {})));
+app.patch("/me", (req, res) => {
+  if (!req.user) return res.json(401, {});
+  const { name } = req.body;
+  if (typeof name !== "string") return res.json(400, { error: "name is text" });
+  if (SAVES) req.user.name = name;
+  res.json(200, { id: req.user.id, email: req.user.email, name: req.user.name });
+});`;
+    const readBack = async (saves: boolean) => {
+      const home = tempDir();
+      const o = await runContribute({ cwd: clone(smallApp(TASKS(`const SAVES = ${saves};\n${own}`))), home, withoutDocker: true });
+      const { tries } = JSON.parse(readFileSync(join(o.folder, "runs", "2.json"), "utf8")) as Tested["result"];
+      return tries.find((x) => x.action === "PATCH /me" && x.role === "member" && x.pass === "main")?.readBack;
+    };
+    expect(await Promise.all([readBack(true), readBack(false)])).toEqual(["changed", "unchanged"]);
+  }, 120_000);
+
   it("without Docker, tests the real app twice on fresh copies and leaves the clone alone", async () => {
     const cwd = clone(smallApp(TASKS()));
     const o = await runContribute({ cwd, home: tempDir(), withoutDocker: true });

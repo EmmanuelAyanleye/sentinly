@@ -57,6 +57,26 @@ describe("a fix", () => {
     expect(judged(swap(closed, mine), closed).broken).toEqual([]);
   });
 
+  it("doesn't when it says yes to the owner and does nothing", () => {
+    const nothing = { result: "unclear", status: 204, readBack: "unchanged", noEffect: true, colour: "grey", why: "no effect to check" } as const;
+    const does = swap(before, { ...hole, readBack: "gone" }, { ...owner, readBack: "gone" });
+    const after = swap(does, { ...hole, ...nothing }, { ...owner, ...nothing });
+    const lost = ["A user could delete their own note with DELETE /notes/{id} before, and now it answers 204 and nothing changes."];
+    expect(judged(after, after, does)).toMatchObject({ hole: "closed", broken: lost });
+    // Refused in one run and ignored in the other is lost too. Working once isn't.
+    expect(judged(swap(after, { ...noRoute, readBack: "unchanged" }), after, does).broken).toHaveLength(1);
+    expect(judged(after, swap(does, { ...hole, ...nothing }), does).broken).toEqual([]);
+    // One's own account answers 200 with nothing saved: only reading it back tells.
+    const me = fine({ action: "PATCH /me", target: "none", readBack: "changed" });
+    const idle = [...closed, fine({ ...me, readBack: "unchanged" })];
+    expect(judged(idle, idle, [...before, me]).broken).toEqual(["A user could use PATCH /me before, and now it answers 200 and nothing changes."]);
+    expect(judged([...closed, me], idle, [...before, me]).broken).toEqual([]);
+    // Nobody could see it do anything before either, or can tell now.
+    expect(judged(after, after, before).broken).toEqual([]);
+    const unknown = swap(after, { ...owner, ...nothing, readBack: "unknown" });
+    expect(judged(unknown, unknown, does).broken).toEqual([]);
+  });
+
   it("has to be seen to work: nothing tried isn't closed", () => {
     expect(judged(before.slice(1)).hole).toBe("untested");
     expect(judged(swap(closed, entry({ ...hole, result: "skipped", colour: "grey" }))).hole).toBe("untested");
@@ -201,6 +221,20 @@ describe("sentinly contribute verify and pr", () => {
       expect(said).toMatch(mine ? /stopped working:\n.*isn't in the code any more/ : /DELETE \/notes\/\{id\} was taken out, so nobody can use it any more[\s\S]*## How it was tested[\s\S]*was taken out, so nobody/);
       if (mine) expect(() => s.pr()).toThrow(/didn't pass/);
     }
+  });
+
+  it("fails a fix that says yes to the owner and does nothing, and gives no text for it", async () => {
+    const s = await setUp();
+    const nothing = { result: "unclear", status: 204, readBack: "unchanged", noEffect: true, colour: "grey", why: "no effect to check" } as const;
+    const does = (s.now.entries = swap(before, { ...hole, readBack: "gone" }, { ...owner, readBack: "gone" }));
+    await runContribute(s.options);
+    s.change();
+    s.now.entries = swap(does, { ...hole, ...nothing }, { ...owner, ...nothing });
+    const o = await s.verify();
+    expect(o).toMatchObject({ exit: 1, hole: "closed", passed: false });
+    expect(formatVerify(o)).toMatch(/stopped working:\n.*now it answers 204 and nothing changes\./);
+    expect(formatVerify(o)).not.toMatch(/everybody can still/);
+    expect(() => s.pr()).toThrow(/didn't pass/);
   });
 
   it("fails a fix that opens another hole, and says when nothing could be told", async () => {

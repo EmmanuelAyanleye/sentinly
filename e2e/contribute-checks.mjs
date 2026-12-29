@@ -299,6 +299,11 @@ if (groups.includes("fixes")) {
   const route = readFileSync(join(dir, "server.js"), "utf8").match(/^app\.delete\("\/api\/notes\/:id"[\s\S]*?^\}\);\n/m)?.[0];
   const out = await fix(dir, "server.js", del, [[route, ""]]);
   check("and one that takes the whole route out, which never says everybody still gets to their own", out.code === 1 && /could delete their own note [^\n]*isn't in the code any more/.test(out.out) && !/everybody can still/.test(out.out) && out.pr.code === 2, out.all);
+  const idle = await fix(dir, "server.js", del, [[route, 'app.delete("/api/notes/:id", signedIn, (req, res) => res.status(204).end());\n']]);
+  check("and one that says yes to everybody and deletes nothing", idle.code === 1 && /could delete their own note [^\n]*answers 204 and nothing changes/.test(idle.out) && !/everybody can still/.test(idle.out) && idle.pr.code === 2, idle.all);
+  const patch = readFileSync(join(dir, "server.js"), "utf8").match(/^app\.patch\("\/api\/me"[\s\S]*?^\}\);\n/m)?.[0];
+  const unsaved = await fix(dir, "server.js", me, [[patch, 'app.patch("/api/me", signedIn, (req, res) => res.json(profile(req.user)));\n']]);
+  check("nor does an edit of one's own account that saves nothing", unsaved.code === 1 && /PATCH \/api\/me before, and now it answers 200 and nothing changes/.test(unsaved.out) && unsaved.pr.code === 2, unsaved.all);
   const hides = await fix(dir, "server.js", me, [["name: u.name, role: u.role })", "name: u.name })"]]);
   check("leaving the role out of the answers doesn't pass for closing it", hides.code === 2 && /no telling whether finding/.test(hides.out) && hides.pr.code === 2, hides.all);
   const gone = await fix(dir, "server.js", me, [['typeof role === "string" ? role : req.user.role', "req.user.role"], ["const { name, role } = req.body", "const { name } = req.body"]]);
