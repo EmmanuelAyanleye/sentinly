@@ -15,6 +15,7 @@ import { promptFor } from "./pull.js";
 import type { ProjectRules } from "./rules.js";
 import { ContributeError, type Repo, type Step } from "./source.js";
 import { apiSteps, ruleSteps } from "./steps.js";
+import { isUnsure } from "./unsure.js";
 import { rewritten, whereTo, type Where } from "./where.js";
 
 export interface Reportable {
@@ -30,6 +31,8 @@ export interface Reportable {
   draft: Draft;
   /** The draft in one piece. */
   text: string;
+  /** Only the code that reads the record can say if it's a hole. */
+  unsure?: boolean;
   /** For GitHub's private form. */
   boxes?: Array<{ box: string; text: string }>;
   /** For the developer's own coding agent. Not when the project doesn't take AI help. */
@@ -87,7 +90,7 @@ export function reportOn(input: ReportInput): Reportable[] {
     const draft = makeDraft({ finding, found, steps, ...(place && !f.rule ? { place } : {}), commit: repo.commit, changed: repo.changed, version: version(), roles, sure: level, ...(input.ideas?.keys.has(entryKey(e)) ? { idea: input.ideas.by } : {}) });
     const text = draftText(draft);
     const where = whereTo({ ...(repo.github ? { github: repo.github } : {}), harmless: level === "small" && isHarmless(f.entries), rules, ...(looked ? { looked } : {}), draft: { title: draft.title, text } });
-    return { n: f.n, level, sentence: f.sentence, action: f.action, ...(place ? { place } : {}), mark: looked?.marks.get(f.n) ?? { state: "unchecked", reports: [] }, where, draft, text, ...(where.kind === "form" ? { boxes: draftBoxes(draft) } : {}), ...(rules.noAi ? {} : { prompt: promptFor(f.n, draft) }) };
+    return { n: f.n, level, sentence: f.sentence, action: f.action, ...(isUnsure(f) ? { unsure: true } : {}), ...(place ? { place } : {}), mark: looked?.marks.get(f.n) ?? { state: "unchecked", reports: [] }, where, draft, text, ...(where.kind === "form" ? { boxes: draftBoxes(draft) } : {}), ...(rules.noAi ? {} : { prompt: promptFor(f.n, draft) }) };
   };
   return [...proof.holes.map((f) => one(f, "hole")), ...proof.unsettled.map((f) => one(f, "judge")), ...proof.looks.map((f) => one(f, "small"))];
 }
