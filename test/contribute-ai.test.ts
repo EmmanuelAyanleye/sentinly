@@ -283,7 +283,7 @@ describe("AI in writing", () => {
     expect(no.asked).toEqual([]);
     const banned = await reword(WORDS, undefined, {}, { ...EXPRESS, "CONTRIBUTING.md": "We do not accept AI-generated reports or code.\n" } as typeof EXPRESS);
     expect(banned.asked).toEqual([]);
-    expect(banned.text).toMatch(/doesn't take AI help/);
+    expect(banned.text).toMatch(/AI is off for this project/);
   });
 });
 
