@@ -16,7 +16,7 @@ export interface ProjectRules {
   files: string[];
   /** What to know before sending anything, most important first. */
   lines: RuleLine[];
-  /** The line that says AI help isn't wanted. AI stays off for this repo. */
+  /** The line that says AI help isn't wanted, or doesn't clearly allow it. AI stays off for this repo. */
   noAi?: RuleLine;
   /** Where its security file says to write to: an address or a page. */
   contact?: { to: string; file: string; line: number };
@@ -63,6 +63,7 @@ interface Sentence {
   line: number;
   /** The headings it's under. */
   under: string;
+  heading?: true;
 }
 
 /** Sentences with the line they start on. Lines that belong together are read together. */
@@ -94,7 +95,7 @@ export function sentencesOf(text: string): Sentence[] {
       flush();
       headings = headings.slice(0, heading[1]!.length - 1);
       headings[heading[1]!.length - 1] = heading[2]!;
-      out.push({ text: heading[2]!, line: i + 1, under: headings.slice(0, -1).filter(Boolean).join(" / ") });
+      out.push({ text: heading[2]!, line: i + 1, under: headings.slice(0, -1).filter(Boolean).join(" / "), heading: true });
       return;
     }
     if (!raw.trim()) return flush();
@@ -106,21 +107,59 @@ export function sentencesOf(text: string): Sentence[] {
   return out;
 }
 
-const AI = /\b(AI|A\.I\.|LLMs?|GPT(-?\d\S*)?|ChatGPT|Copilot|Claude|Gemini|Cursor|generative|machine[- ]generated|artificial intelligence|(large )?language models?|coding (agents?|assistants?)|vibe[- ]cod\w+|AI[- ]\w+)\b/;
+/** AI, in the ways people write it. "ai" in small letters is also a word in other languages, and the end of an address. */
+const AI = /(?<![\w.@/'-])ai(?=[- ](\w+[- ])?(generated|written|authored|assisted|created|made|based|help|assistance|tools?|slop|content|code|text|models?|agents?|bots?|assistants?|contributions?|submissions?|prs?|pull|issues?|reports?|patch(es)?|use|usage|policy|is|are|was|isn't|aren't|may|must|can|cannot|should|will)\b)|\b(use|uses|used|using|with|by|via|from|no|of|any|an|the|through) ai\b|\b(artificial intelligence|LLMs?|GPT(-?\d\S*)?|ChatGPT|Copilot|generative|(machine|bot|robot|computer)[- ](generated|written|authored)|(large )?language models?|coding (agents?|assistants?)|agentic|vibe[- ]?cod\w+|human[- ](only|written|authored|made)|(written|made|authored) by (a )?(humans?|person|people))\b/i;
+/** What only means AI in capitals: names that are also people, or a thing on a screen. */
+const NAMED_AI = /(?<![\w.@/'-])(AI|A\.I\.)(?![\w/])|\b(Claude|Gemini|Cursor|Codex|Devin)\b/;
+const speaksOfAi = (text: string): boolean => AI.test(text) || NAMED_AI.test(text);
+
 /** Not wanted, whatever words it's in. */
-const NOT = /\b(no|not|never|don'?t|do not|cannot|can'?t|won'?t|ban(s|ned)?|prohibit(s|ed)?|forbid(s|den)?|reject(s|ed)?|refuse[sd]?|declined?|disallow(s|ed)?|unwelcome|closed (without|immediately|on sight)|against|zero[- ]tolerance|refrain|avoid)\b/i;
-const HELP = /\b(contribut\w+|pull requests?|PRs?|issues?|reports?|patch(es)?|submi\w+|code|commits?|content|text|comments?|accept\w*|allow\w*|use|using|used|welcome|generated|written|assisted)\b/i;
-/** Wanted on terms, or a ban on something narrower than AI itself. */
-const TERMS = /\b(unless|without (disclos|review|understand|read|test|check|a human|human|say|tell|mention|attribut)\w*|undisclosed|unreviewed|untested|low[- ]?(effort|quality)|slop|solely|only|entirely|fully|blindly|must (disclose|say|mention|review|understand)|please (disclose|say|mention)|disclose|as long as|if you|is fine|are fine|is ok(ay)?|are ok(ay)?|is allowed|are allowed|are welcome|is welcome|not (banned|prohibited|forbidden|against)|don'?t (mind|ban|prohibit|forbid)|no (problem|issue|objection|restriction)s?)\b/i;
+const NOT = /\b(no|not|never|cannot|\w+n't|ban(s|ned)?|prohibit(s|ed)?|forbid(s|den)?|reject(s|ed)?|refuse[sd]?|declined?|disallow(s|ed)?|unwelcome|against|zero[- ]tolerance|refrain|avoid)\b/i;
+/** The same, in words that a file on how to work in the code uses for other things. */
+const NOT_EITHER = /\b(clos(e|es|ed|ing)|block(s|ed|ing)?|delet(e|es|ed|ing)|remov(e|es|ed|ing)|ignor(e|es|ed|ing)|lock(s|ed)?|unacceptable|discourag\w+|spam|slop|junk|hardly|rarely|barely|seldom|human[- ](only|written|authored|made)|only (for|by|to) \w+|free (of|from)|AI[- ]free)\b/i;
+/** Giving something to the project, and not only working on it. */
+const GIVEN = /\b(contribut\w+|pull requests?|PRs?|issues?|reports?|patch(es)?|submi\w+)\b/i;
+const HELP = /\b(contribut\w+|pull requests?|PRs?|issues?|reports?|patch(es)?|submi\w+|code|commits?|content|text|comments?|accept\w*|allow\w*|use|using|used|welcome|generated|authored|created|written|assist\w*|policy|bugs?|vulnerabilit\w+)\b/i;
+
+/** The ways to say it's fine. */
+const FINE = [
+  /\b(is|are) (?!hardly|rarely|barely)(\w+ly |also |always |very |more than )?(fine|ok|okay|allowed|welcomed?|permitted|accepted|acceptable|encouraged)\b(?! (only )?(for|by|to) )/gi,
+  /\b(feel free|(fine|ok|okay|free|welcome|allowed|happy for you) to use|you (may|can) use|we (do )?(welcome|accept|allow|encourage|support)|(we're|we are) (happy|glad) to (accept|take|receive|get|review|merge))\b/gi,
+  /\b(do not|don't|doesn't|does not) (mind|ban|prohibit|forbid|object)\b|\bnot (banned|prohibited|forbidden|against)\b|\bno (problem|issue|objection|restriction)s?\b/gi,
+];
+/** It's the missing check or word about it that isn't wanted. */
+const UNLESS_CHECKED = /\b(do not|don't|never|no|cannot|can't|not)\b[^.;]*?\bwithout (first |also |fully )?(\w+ing )?(disclos|review|understand|read|test|check|a human|human|say|tell|mention|attribut)\w*/gi;
+/** Asked to say so, or to know what's in it. That's how it's allowed, unless it's a policy that's to be read. */
+const ON_TERMS = /\b(must|should|please|need to|needs to|have to|has to|required to|asked to|make sure (you |to )?|be sure to)\b[^.;,]{0,40}?\b(disclos\w+|say so|sa(y|id)|mention\w*|tell|declar\w+|label\w*|mark(ed)?|stat(e|ed)|credit\w*|attribut\w+|understand|review\w*|test(ed)?|check(ed)?|verif(y|ied))\b|\bdisclose\b/gi;
+const POLICY = /\b(polic(y|ies)|guidelines?|rules?)\b/i;
 /** About a feature of the app, or about training on its code. */
+const SET_UP = /\b(AI|LLM)[- ]feature|\b(API keys?|provider|model weights)\b|_KEY\b/i;
 const ELSE = /\b(train(ing|ed)?|feature|our (AI|LLM)|the (AI|LLM|model) (will|can|may|is|does)|model weights|API keys?|provider)\b/i;
 
-/** "no", "terms" or undefined when it isn't a rule on AI help. */
-export function onAi(s: Sentence): "no" | "terms" | undefined {
-  const about = AI.test(s.text) || (AI.test(s.under) && /\b(it|them|these|this|such)\b/i.test(s.text));
-  if (!about || !HELP.test(s.text) || ELSE.test(s.text)) return undefined;
-  if (TERMS.test(s.text)) return "terms";
-  return NOT.test(s.text) ? "no" : undefined;
+/**
+ * What a sentence says about help from AI. Undefined when it isn't about AI.
+ *   no       it isn't wanted
+ *   unclear  it doesn't clearly allow it, whatever else it's about
+ *   terms    allowed, or allowed on terms
+ *   else     about a feature of the app, or how to set it up
+ */
+export type OnAi = "no" | "unclear" | "terms" | "else";
+export function onAi(s: Sentence): OnAi | undefined {
+  const text = s.text.replace(/[\u2018\u2019\u02bc]/g, "'").replace(/[*_`]/g, "");
+  if (!speaksOfAi(text) && !(speaksOfAi(s.under) && /\b(it|them|these|this|such|they)\b/i.test(text))) return undefined;
+  // With the ways to allow it taken out, is there still a no?
+  let rest = text.replace(UNLESS_CHECKED, " ");
+  let fine = rest !== text;
+  for (const way of [...FINE, ...(POLICY.test(text) ? [] : [ON_TERMS])]) {
+    const without = rest.replace(way, " ");
+    fine ||= without !== rest;
+    rest = without;
+  }
+  if (NOT.test(rest) || NOT_EITHER.test(rest)) return "no";
+  if (fine) return "terms";
+  // A heading only names what comes under it.
+  if (s.heading) return undefined;
+  return SET_UP.test(text) ? "else" : "unclear";
 }
 
 const SECURITY = /\b(vulnerabilit(y|ies)|security (issue|bug|problem|report|hole|flaw|concern)s?|responsible disclosure|disclos(e|ure))\b/i;
@@ -166,7 +205,7 @@ export function contactIn(text: string): { to: string; line: number } | undefine
 /** Read the rules of the repo in `dir`: a copy of what Git tracks. */
 export function readRules(dir: string): ProjectRules {
   const rules: ProjectRules = { files: [], lines: [], issues: { blank: true } };
-  const found: Record<"no" | "terms" | "security" | "first", RuleLine[]> = { no: [], terms: [], security: [], first: [] };
+  const found: Record<OnAi | "security" | "first", RuleLine[]> = { no: [], unclear: [], terms: [], else: [], security: [], first: [] };
   for (const place of PLACES) {
     for (const name of listing(join(dir, place))) {
       if (!ABOUT.test(name)) continue;
@@ -178,11 +217,14 @@ export function readRules(dir: string): ProjectRules {
       for (const s of sentencesOf(text)) {
         const line = (about: RuleLine["about"]): RuleLine => ({ file, line: s.line, text: short(s.text), about });
         const ai = onAi(s);
-        // A file for coding agents is about working in the project, so its "don'ts" are about how. Only a plain no to AI counts there.
-        if (ai && !(ai === "terms" && /^(agents|claude)$/.test(kind))) found[ai].push(line("ai"));
+        // A readme is mostly about the app, and a file for coding agents about working in the project. Outside
+        // of a readme's part on contributing, only a plain no to AI counts there.
+        const asks = kind === "readme" ? /contribut|pull request|\bAI[- ](polic|contribut|assist|disclos)/i.test(`${s.under} ${s.heading ? s.text : ""}`) : !/^(agents|claude)$/.test(kind);
+        if (ai && ai !== "else" && (asks || (ai === "no" && !ELSE.test(s.text) && (kind === "readme" ? GIVEN : HELP).test(s.text) && (kind === "readme" || NOT.test(s.text))))) found[ai].push(line("ai"));
         else if (/^(agents|claude|readme)$/.test(kind)) continue;
         else if (SECURITY.test(s.text) && TELLS.test(s.text)) found.security.push(line("security"));
         else if (FIRST.test(s.text) && !/^before\b.*:$|\||^no\b.*\b(required|needed)\b/i.test(s.text)) found.first.push(line("first"));
+        else if (ai) found.else.push(line("ai"));
       }
       if (kind === "security" && !rules.contact) {
         const contact = contactIn(text);
@@ -190,11 +232,13 @@ export function readRules(dir: string): ProjectRules {
       }
     }
   }
-  if (found.no[0]) rules.noAi = found.no[0];
+  // One line that allows it answers for the ones that don't say. A no is a no.
+  const off = found.no[0] ?? (found.terms.length ? undefined : found.unclear[0]);
+  if (off) rules.noAi = off;
   // The same rule is often in more than one file.
   const seen = new Set<string>();
   const some = (list: RuleLine[], most: number) => list.filter((l) => !seen.has(l.text.toLowerCase()) && seen.add(l.text.toLowerCase())).slice(0, most);
-  rules.lines = [...some(found.no, 1), ...some(found.terms, 2), ...some(found.security, 2), ...some(found.first, 2)];
+  rules.lines = [...some([...found.no, ...found.unclear, ...found.terms, ...found.else], Infinity), ...some(found.security, 2), ...some(found.first, 2)];
 
   const templates = ".github/ISSUE_TEMPLATE";
   const names = listing(join(dir, templates));

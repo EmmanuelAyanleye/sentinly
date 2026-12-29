@@ -296,7 +296,7 @@ export function formatShow(o: ShowOutcome): string {
   lines.push(r.mark.state === "none" ? "No match found on GitHub. Private reports can't be searched, so somebody may have sent one already." : r.mark.state === "unchecked" ? "Duplicates weren't checked, so search the project's issues first." : `${mark[0]!.toUpperCase()}${mark.slice(1)}: ${todo}.`);
   if (r.mark.reports.length) lines.push(...(r.mark.state === "none" || r.mark.state === "unchecked" ? ["The closest ones:"] : []), ...r.mark.reports.map((x) => `  ${sayReport(x)} ${x.title}\n    ${x.url}`));
   if (o.moved) lines.push("", `This is from commit ${o.commit.slice(0, 7)}, and the clone has moved since. Run ${ME} contribute again before you report it.`);
-  if (o.noAi) lines.push("", `The project doesn't take AI help: ${o.noAi}. This draft is from a template, with no AI in it.`);
+  if (o.noAi) lines.push("", `AI is off for this project, because of a line in its files: ${o.noAi}. This draft is from a template, with no AI in it.`);
   lines.push("", line("Where to send it"), r.where.say, ...(r.where.url ? [r.where.url] : []));
   if (r.where.text) lines.push("", r.where.text);
   lines.push("", "Read the draft and try its steps before you send it. It goes out in your name.");

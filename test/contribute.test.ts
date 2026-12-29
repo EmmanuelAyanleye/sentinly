@@ -157,7 +157,7 @@ describe("sentinly contribute", () => {
     const text = formatShow(o);
     for (const box of ["Title", "Summary", "Details", "Proof of concept", "Impact"]) expect(text).toContain(`--- ${box} -`);
     expect(text).toMatch(/security\/advisories\/new/);
-    expect(text).toMatch(/doesn't take AI help.*no AI in it/);
+    expect(text).toMatch(/AI is off for this project.*no AI in it/);
     expect(readFileSync(o.file, "utf8")).toContain("Found with Sentinly");
     expect(() => runShow("9", t)).toThrow("There's no finding 9. The last run here has 1 to 3.");
     // Another commit is another app.

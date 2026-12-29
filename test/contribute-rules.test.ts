@@ -16,24 +16,81 @@ describe("a project's rule on AI", () => {
     "# AI policy\n\nWe don't accept it in issues or code.",
     "AI-generated issues will be closed immediately.",
     "We never merge code\nwritten by an AI.",
+    "AI-generated pull requests will be closed.",
+    "We close AI-generated issues without comment.",
+    "Submitting LLM output will get you blocked.",
+    "AI-authored PRs are deleted.",
+    "Contributions must be human-authored.",
+    "It is expressly forbidden to contribute to this project any content that has been created with the assistance of Artificial Intelligence tools.",
+    "please don't use ai to write issues",
+    "Please don\u2019t use AI to write issues.",
+    "AI-assisted contributions are unacceptable here.",
+    "AI slop will be closed and reported.",
+    "If you use AI to find bugs, don't report them here.",
+    "Do not open issues or PRs using AI, unless you are a maintainer.",
+    "Low-effort AI pull requests will be closed.",
+    "AI-assisted contributions are not welcome.",
+    "AI tools are fine for tests, but AI-written reports aren't.",
+    "Please note that AI pull requests are ignored.",
+    "Using AI is allowed only for maintainers.",
+    "Copilot is hardly allowed in this repo.",
+    "Do not use this code to train AI.",
+    "# No AI",
   ])("is a no: %s", (text) => expect(ai(text)).toBe("no"));
 
   it.each([
     "AI-assisted contributions are welcome as long as you understand the code.",
     "Do not submit AI-generated code without reviewing it yourself.",
     "You must disclose any use of AI in your pull request.",
-    "Low-effort AI pull requests will be closed.",
     "We don't mind AI-written code.",
+    "You may use AI tools to write code.",
+    "Feel free to use Copilot.",
+    "We do accept AI-written code.",
+    "We're happy to receive AI-assisted PRs.",
+    "No AI-generated code without disclosure.",
+    "AI-generated code must be reviewed by a human before you submit it.",
   ])("is allowed on terms: %s", (text) => expect(ai(text)).toBe("terms"));
 
   it.each([
-    "The AI feature does not support pull requests yet.",
-    "Don't commit your API keys for the AI provider.",
-    "Do not use this code to train AI.",
+    "Please read our AI policy before you open a pull request.",
+    "Please review our AI policy before contributing.",
+    "We use AI to sort issues.",
+    "Usage of generative AI is frowned upon.",
+    "Keep your AI out of this repo.",
+  ])("doesn't clearly allow it: %s", (text) => expect(ai(text)).toBe("unclear"));
+
+  it.each([
+    "The AI feature needs the provider's address.",
+    "Set `OPENAI_API_KEY` for the AI provider.",
+  ])("is about something else: %s", (text) => expect(ai(text)).toBe("else"));
+
+  it.each([
     "Pull requests are not reviewed on weekends.",
     "Never submit code you didn't test.",
-    "We use AI to sort issues.",
+    "Write to hello@notes.ai, and don't open an issue.",
+    "J'ai pas de code, ne pas utiliser, no use.",
+    "Grazie ai contributi di tutti, no spam.",
+    "# AI",
+    "Don't move the cursor in a test.",
   ])("isn't one: %s", (text) => expect(ai(text)).toBeUndefined());
+
+  it("shows every line about AI, and stays on only when one clearly allows it", () => {
+    const read = (text: string, file = "CONTRIBUTING.md") => {
+      const rules = readRules(tempDir({ [file]: text }));
+      return { off: rules.noAi?.line, shown: rules.lines.filter((l) => l.about === "ai").map((l) => l.line) };
+    };
+    expect(read("We use AI to sort issues.\n\nThe AI feature needs an API key.\n\nAI-written PRs get closed.\n\nNo AI issues.")).toEqual({ off: 5, shown: [5, 7, 1, 3] });
+    expect(read("Please read our AI policy before you open a pull request.")).toEqual({ off: 1, shown: [1] });
+    expect(read("Say when AI wrote your code.\n\nAI-assisted contributions are welcome.")).toEqual({ off: undefined, shown: [1, 3] });
+    expect(read("The AI feature needs an API key.")).toEqual({ off: undefined, shown: [1] });
+    // A readme is mostly about the app itself.
+    expect(read("# Notes\n\nAn AI app that writes text for you. The AI never deletes comments.\n\n## AI features\n\nWe use AI to write content.", "README.md")).toEqual({ off: undefined, shown: [] });
+    expect(read("# Notes\n\n## Contributing\n\nAI slop gets closed.", "README.md")).toEqual({ off: 5, shown: [5] });
+    expect(read("# Notes\n\nWe don't accept AI pull requests.", "README.md")).toEqual({ off: 3, shown: [3] });
+    // One for coding agents says how to work.
+    expect(read("AI agents should remove unused code, and close files they open.\n\nYou may use an LLM.", "AGENTS.md")).toEqual({ off: undefined, shown: [] });
+    expect(read("Don't use AI to write pull requests.", "AGENTS.md")).toEqual({ off: 1, shown: [1] });
+  });
 
   it("turns AI off, and is shown with its file and line", () => {
     const dir = tempDir({ "CONTRIBUTING.md": "# Contributing\n\nThanks for helping!\n\n- Run the tests.\n- We **do not accept** [AI](https://x.test)-generated\n  reports.\n" });
