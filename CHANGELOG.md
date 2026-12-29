@@ -14,6 +14,7 @@
 - Sentinly follows a route to its controller in another file, and reads the rules `express-validator` is given, so it knows what to send more often.
 - More apps work by themselves: ones that sign in with a short username, ones that need a secret `.env.example` leaves empty, and ones that can use SQLite as well as Postgres or MySQL.
 - When your app answers "too many requests", the summary says how many tries that cost.
+- When Firebase's emulator loses its port to another program right as it starts, Sentinly tries again on another one. If it stops for some other reason, you see what the emulator itself said.
 - When an app doesn't start, you see the error itself and not the lines of code around it.
 
 ## 0.1.3 (2026-12-28)

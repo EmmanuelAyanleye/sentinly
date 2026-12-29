@@ -4,7 +4,7 @@
 // project can't be reached even by mistake.
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { freePorts, PASSED_ON, stopWithUs } from "../copy/copy.js";
@@ -462,8 +462,9 @@ async function startOnce(rules: string, tools: Tools, log: (line: string) => voi
   let [others, since] = [0, 0];
   for (;;) {
     if (over) {
+      const own = ownWords(dir);
       await stop();
-      throw new EmulatorError(`Firebase's emulator didn't start. ${whyNot(said)}`);
+      throw new EmulatorError(`Firebase's emulator didn't start. ${own ?? whyNot(said)}`);
     }
     const who = await whoAnswers(emulator.origin, project);
     // It's ours when the CLI says it's up too: another run's may be on that port.
@@ -483,6 +484,19 @@ async function startOnce(rules: string, tools: Tools, log: (line: string) => voi
     await new Promise((ok) => setTimeout(ok, 150));
   }
   return emulator;
+}
+
+/** Why the emulator itself ended, from its log. The CLI only says that it did. */
+function ownWords(dir: string): string | undefined {
+  let log: string;
+  try {
+    log = readFileSync(join(dir, "firestore-debug.log"), "utf8").slice(-200_000);
+  } catch {
+    return undefined;
+  }
+  if (/\bBindException\b|address already in use/i.test(log)) return "Another program took its port just before it did (port taken).";
+  const why = /^SEVERE: .*\r?\n(\S.*)/m.exec(log)?.[1];
+  return why && `It said: ${why.trim().slice(0, 300)}`;
 }
 
 /** The line of the CLI's output that says what's wrong. */
