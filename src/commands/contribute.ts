@@ -1,13 +1,12 @@
 // `sentinly contribute`: find access holes in somebody else's project, on a clone of it. Runs their
 // code, so it says so and asks, keeps it inside Docker, and only counts what happened twice.
-import { mkdtempSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
-import { stopWithUs } from "../copy/copy.js";
 import { copyLimits } from "../copy/run.js";
 import { installedIn, testOnComputer } from "../contribute/computer.js";
 import { dockerProblem, inDocker } from "../contribute/docker.js";
+import { removeOldFolders, tempFolder } from "../contribute/leftovers.js";
 import { prove, type Proof } from "../contribute/prove.js";
 import { lookOnGitHub, sayReport, isTaken, type GitHubOptions, type Looked } from "../contribute/github.js";
 import { installFor, placesIn, reportOn, sayMark, type Reportable } from "../contribute/report.js";
@@ -54,7 +53,7 @@ export interface ContributeOutcome extends Proof {
   /** Its Firestore rules were tested, not an API. */
   firebase: boolean;
   tried: { actions: number; roles: string[]; tries: number };
-  /** What couldn't be tried, and why. There may be a hole in it. */
+  /** What nobody got through, and why. There may be a hole in it. */
   untried: Untried[];
   /** What wasn't tested, in sentences. */
   limits: string[];
@@ -123,9 +122,8 @@ export async function runContribute(options: ContributeOptions = {}): Promise<Co
   const detail = options.detail ?? (() => {});
   const repo = repoAt(options.cwd ?? process.cwd());
   const folder = folderFor(repo, options.home ?? homedir());
-  const temp = mkdtempSync(join(tmpdir(), "sentinly-repo-"));
-  const remove = () => rmSync(temp, { recursive: true, force: true });
-  const forget = stopWithUs(remove);
+  removeOldFolders();
+  const { dir: temp, remove } = tempFolder("repo");
   try {
     const files = join(temp, "repo");
     copyTracked(repo.root, files);
@@ -168,7 +166,6 @@ export async function runContribute(options: ContributeOptions = {}): Promise<Co
       return await run(22);
     }
   } finally {
-    forget();
     remove();
   }
 }
@@ -237,7 +234,7 @@ export function formatContribute(o: ContributeOutcome): string {
     for (const u of o.unsettled) lines.push(`  ${u.n}. ${u.sentence} ${u.kind === "role" ? `Fine if ${u.about} is staff.` : u.kind === "public" ? "Fine if that's meant to be public." : u.kind === "shared" ? "The app's own list shows it to everyone signed in. Fine if that's meant." : "Fine if that's meant for everyone signed in."}`);
   }
   if (o.untried.length) {
-    lines.push("", `${many(o.untried.length, "action")} Sentinly is unsure about, because ${o.untried.length === 1 ? "it" : "they"} couldn't be tried. There may be a hole in ${o.untried.length === 1 ? "it" : "them"}`);
+    lines.push("", `${many(o.untried.length, "action")} Sentinly is unsure about, because nobody it signed in as got through. There may be a hole in ${o.untried.length === 1 ? "it" : "them"}`);
     for (const u of o.untried.slice(0, 10)) lines.push(`  - ${u.action}: ${u.why}`);
     if (o.untried.length > 10) lines.push(`  - and ${o.untried.length - 10} more, in the results`);
   }
