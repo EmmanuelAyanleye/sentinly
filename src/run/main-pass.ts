@@ -8,7 +8,7 @@ import type { LoadedConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
 import type { Journal } from "./journal.js";
-import { classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, pageOf, retryAfterMs } from "./answers.js";
+import { ANY_PAGE, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
 import { classify, comparedFields, compareRecord, fieldsOf, findLeaks, type Marked, type Try, type TryRequest } from "./results.js";
 
@@ -543,17 +543,16 @@ export class MainPass {
 
   /**
    * An app with pages often sends the same one for any address it doesn't know, with a 200. A request that got
-   * the page a made-up address beside it gets never reached the action, so it wasn't let in. Asked right away,
-   * before an app that limits requests stops answering. Nothing is sent along. Undefined when it can't be told.
+   * the page a made-up address gets never reached the action, so it wasn't let in. Asked right away, before an
+   * app that limits requests stops answering. Nothing is sent along. Undefined when it can't be told.
+   *
+   * Only a word of the route is made up, never what's in a {placeholder}: another id still reaches the
+   * action, which can answer "Deleted" to any id at all.
    */
-  private async isUnknownPage(caller: Caller, request: TryRequest, headers: Record<string, string> | undefined, answer: HttpResponse): Promise<boolean | undefined> {
+  private async isUnknownPage(action: FoundAction, caller: Caller, request: TryRequest, headers: Record<string, string> | undefined, answer: HttpResponse): Promise<boolean | undefined> {
     if (!/html/i.test(answer.headers.get("content-type") ?? "")) return false;
-    const [bare, ...query] = request.path.split("?") as [string, ...string[]];
-    const segs = bare.split("/");
-    const last = segs.map((s) => s !== "").lastIndexOf(true);
-    if (last === -1) return false;
-    segs[last] = "sentinly-no-such-page";
-    const path = [segs.join("/"), ...query].join("?");
+    const path = madeUpAddress(action.path, request.path);
+    if (path === undefined) return false;
     const key = `${labelOf(caller)} ${request.method} ${path} ${JSON.stringify(headers ?? {})}`;
     if (!this.unknown.has(key)) this.unknown.set(key, this.send(caller, request.method, path, undefined, headers));
     const other = await this.unknown.get(key);
@@ -595,10 +594,12 @@ export class MainPass {
       entry.leaks = findLeaks(`${answer.text}\n${headersText(answer.headers)}`, this.marked, exclude);
       if (entry.leaks.length) entry.theirs = theirFields(answer, this.marked, exclude);
       if (entry.result === "allowed" && !entry.leaks.length) {
-        const unknown = await this.isUnknownPage(options.as ?? caller, request, options.headers, answer);
+        const unknown = await this.isUnknownPage(action, options.as ?? caller, request, options.headers, answer);
         if (unknown) entry.result = classify(404);
         else if (unknown === undefined) {
-          entry.result = "skipped";
+          // It may have got through, so it isn't "not tried" either. A write is still read back.
+          entry.result = "unclear";
+          entry.notes = [ANY_PAGE];
           entry.reason = "answered with a page, and the app didn't answer when asked whether any address gets that one";
         }
       }

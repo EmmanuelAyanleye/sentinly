@@ -66,6 +66,24 @@ export function classifyAnswer(answer: HttpResponse, rules: DeniedRule[]): Resul
   return classify(answer.status);
 }
 
+/** The note on a try that got a page, when the app didn't say whether any address gets that one. */
+export const ANY_PAGE = "any_page";
+
+/**
+ * The address of a request with the last word of its route made up: /notes/7/pin to /notes/7/no-such-page, and
+ * /notes/7 to /no-such-page/7. Undefined when the route has no word of its own, or the address isn't laid out like it.
+ */
+export function madeUpAddress(route: string, sent: string): string | undefined {
+  const words = route.split("?")[0]!.split("/").filter(Boolean);
+  const [bare, ...query] = sent.split("?") as [string, ...string[]];
+  const segs = bare.split("/");
+  const filled = segs.flatMap((s, i) => (s ? [i] : []));
+  const last = words.map((w) => !w.includes("{")).lastIndexOf(true);
+  if (last === -1 || filled.length !== words.length) return undefined;
+  segs[filled[last]!] = "sentinly-no-such-page";
+  return [segs.join("/"), ...query].join("?");
+}
+
 /** How long a 429 asks to wait, in milliseconds. */
 export function retryAfterMs(headers: Headers): number | undefined {
   const value = headers.get("retry-after");

@@ -34,6 +34,24 @@ export interface StepsInput {
 }
 
 const quote = (s: string) => `'${s.replace(/'/g, "'\\''")}'`;
+/** A shell variable, or a command whose output is wanted. Made here, never from what's in the app. */
+type Filled = { name: string } | { run: string };
+/** Text that means itself to a shell, inside double quotes. */
+const PLAIN = /^[\w./:@%+=,?&~ -]*$/;
+
+/**
+ * One word of a command. Everything that comes from the app or the run goes through here or `quote`: its
+ * addresses, header names and methods are somebody else's text, and are never read as part of a command.
+ */
+export function word(...parts: Array<string | Filled>): string {
+  // Nothing sends these on purpose, and a terminal can take them for keys.
+  const all = parts.map((p) => (typeof p === "string" ? p.replace(/[\x00-\x1f\x7f-\x9f]/g, "") : p)).filter((p) => p !== "");
+  if (all.length < 2 && typeof (all[0] ?? "") === "string") return /^[\w./:@%+=,-]+$/.test(String(all[0] ?? "")) ? String(all[0]) : quote(String(all[0] ?? ""));
+  if (all.every((p) => typeof p !== "string" || PLAIN.test(p))) {
+    return `"${all.map((p, i) => (typeof p === "string" ? p : "run" in p ? `$(${p.run})` : /^\w/.test(String(all[i + 1] ?? "")) && typeof all[i + 1] === "string" ? `\${${p.name}}` : `$${p.name}`)).join("")}"`;
+  }
+  return all.map((p) => (typeof p === "string" ? quote(p) : "run" in p ? `"$(${p.run})"` : `"$${p.name}"`)).join("");
+}
 const MARK = /sn-mark-[\w]+?-(anonymous|[a-z][a-z0-9_]*?-\d)(?:-org-?\d)?(?:-w\d+)?(?![\w-])/gi;
 const TEST_EMAIL = /sentinly-([a-z][a-z0-9_]*)-(\d)-[\w]+@example\.com/gi;
 
@@ -99,6 +117,10 @@ function dataOf(body: unknown, ids: Map<string, string>): string {
   };
   return quote(JSON.stringify(swap(body))).replace(/"@@(\d+)@@"/g, (_, i: string) => spots[Number(i)]!);
 }
+
+/** Text beside text, as one. */
+const join = (parts: Array<string | Filled>): Array<string | Filled> =>
+  parts.reduce<Array<string | Filled>>((all, p) => (typeof p === "string" && typeof all.at(-1) === "string" ? [...all.slice(0, -1), `${all.at(-1) as string}${p}`] : [...all, p]), []);
 
 const PASSWORD = "Example-pass-1";
 
@@ -194,8 +216,8 @@ export function apiSteps({ config: text, result, entry, found, install }: StepsI
   const usual = result.tries.find((t) => t.action === found.action && t.pass === "main" && t.request.body && typeof t.request.body === "object")?.request.body as Record<string, unknown> | undefined;
   const onlyStuck = (b: unknown): unknown => (entry.stuck?.length && entry.pass === "extra_fields" && usual && b && typeof b === "object" && !Array.isArray(b) ? Object.fromEntries(Object.entries(b).filter(([k]) => k in usual || entry.stuck!.includes(k))) : b);
   const answerOf = (action: string) => result.tries.find((t) => t.action === action && t.result === "allowed" && t.answer)?.answer;
-  const send = (method: string, path: string, options: { who?: string | undefined; body?: string | undefined; form?: boolean; headers?: Record<string, string>; status?: boolean; save?: string }): string => {
-    const parts = ["curl -s", ...(options.status ? [`-w ${quote("\\n%{http_code}\\n")}`] : []), ...(method === "GET" ? [] : method === "HEAD" ? ["-I"] : [`-X ${method}`]), `"$APP${path}"`];
+  const send = (method: string, path: Array<string | Filled>, options: { who?: string | undefined; body?: string | undefined; form?: boolean; headers?: Record<string, string>; status?: boolean; save?: string }): string => {
+    const parts = ["curl -s", ...(options.status ? [`-w ${quote("\\n%{http_code}\\n")}`] : []), ...(method === "GET" ? [] : method === "HEAD" ? ["-I"] : [`-X ${word(method)}`]), word({ name: "APP" }, ...path)];
     if (options.save) parts.push(`-c ${options.save}`);
     if (options.who) parts.push(auth.type === "cookie" ? `-b ${jar(options.who)}` : `-H "$${shellName(options.who)}"`);
     for (const [k, v] of Object.entries(options.headers ?? {})) parts.push(`-H ${quote(`${k}: ${v}`)}`);
@@ -203,9 +225,15 @@ export function apiSteps({ config: text, result, entry, found, install }: StepsI
     return parts.join(" ");
   };
   const jar = (who: string) => `${who.replace(/\W+/g, "-")}.txt`;
-  const inPath = (path: string) => {
+  // The way it was sent, except what an address can't have in it as it is.
+  const literal = (text: string) => readable(text).replace(/[\s"<>\\^`{}|[\]]/g, (c) => encodeURIComponent(c));
+  const inPath = (path: string): Array<string | Filled> => {
     const [p, q] = path.split("?");
-    return p!.split("/").map((s) => (ids.has(decodeURIComponent(s)) ? `$${ids.get(decodeURIComponent(s))}` : readable(s).replace(/ /g, "%20").replace(/[$"\\`]/g, "\\$&"))).join("/") + (q === undefined ? "" : `?${readable(decodeURIComponent(q.replace(/\+/g, " "))).replace(/ /g, "%20").replace(/[$"\\`]/g, "\\$&")}`);
+    const parts = p!.split("/").flatMap((s, i): Array<string | Filled> => {
+      const name = ids.get(decodeURIComponent(s));
+      return [...(i ? ["/"] : []), name ? { name } : literal(s)];
+    });
+    return join([...parts, ...(q === undefined ? [] : [`?${literal(decodeURIComponent(q.replace(/\+/g, " ")))}`])]);
   };
   const fill = (body: unknown, who: string): unknown => {
     const role = known.get(who)!.role;
@@ -214,19 +242,19 @@ export function apiSteps({ config: text, result, entry, found, install }: StepsI
     const walk = (v: unknown): unknown => (typeof v === "string" ? v.replace(/\{(\w+)\}/g, (all, k: string) => values[k] ?? all) : Array.isArray(v) ? v.map(walk) : v && typeof v === "object" ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, walk(x)])) : v);
     return walk(body);
   };
-  const setUp: string[] = [`APP=${url}`];
+  const setUp: string[] = [`APP=${word(url)}`];
   for (const who of [...people].sort()) {
     const role = known.get(who)!.role;
     const signup = splitAction(accounts.signup);
     const body = quote(JSON.stringify(fill({ ...accounts.signup_body, ...(accounts.role_bodies?.[role] ?? {}) }, who)));
-    const up = send(signup.method, signup.path, { body });
+    const up = send(signup.method, [literal(signup.path)], { body });
     setUp.push(accountIds.has(who) ? `${shellName(who)}_ID=$(${up} | ${pick(idPath(answerOf(accounts.signup), accounts.user_id_field ?? "id", ["user", "account", "profile"]))})` : `${up} > /dev/null`);
     const login = splitAction(auth.login);
     const filled = fill(auth.body, who) as Record<string, unknown>;
     const form = auth.encoding === "form";
     const inBody = form ? Object.entries(filled).map(([k, v]) => `--data-urlencode ${quote(`${k}=${String(v)}`)}`).join(" ") : quote(JSON.stringify(filled));
-    const signIn = send(login.method, login.path, { body: inBody, form, ...(auth.type === "cookie" ? { save: jar(who) } : {}) });
-    setUp.push(auth.type === "cookie" ? `${signIn} > /dev/null` : `${shellName(who)}="${auth.header}: ${auth.scheme ? `${auth.scheme} ` : ""}$(${signIn} | ${pick(auth.token_field.split("."))})"`);
+    const signIn = send(login.method, [literal(login.path)], { body: inBody, form, ...(auth.type === "cookie" ? { save: jar(who) } : {}) });
+    setUp.push(auth.type === "cookie" ? `${signIn} > /dev/null` : `${shellName(who)}=${word(`${auth.header}: ${auth.scheme ? `${auth.scheme} ` : ""}`, { run: `${signIn} | ${pick(auth.token_field.split("."))}` })}`);
   }
   lines.push(people.size ? { say: `Sign up ${[...people].sort().map(label).join(" and ")}, and sign in as ${people.size > 1 ? "each" : "them"}.`, code: setUp.join("\n") } : { say: "Say where the app is.", code: setUp.join("\n") });
   for (const r of made) {
@@ -282,7 +310,7 @@ export function ruleSteps({ entry, found }: Pick<StepsInput, "entry" | "found">,
   const does = { get: "read", list: "list", create: "add", update: "change", delete: "delete" }[entry.op ?? "get"];
   lines.push({
     say: `As ${sent.as ? sent.as.uid : "someone signed out"}, ${does} ${entry.op === "list" ? `documents in ${found.request.path.slice(1)}` : found.request.path.slice(1)}.`,
-    code: [`curl -s -w ${quote("\\n%{http_code}\\n")}`, ...(sent.method === "GET" ? [] : [`-X ${sent.method}`]), `"$DB${path}"`, ...(sent.as ? ['-H "Authorization: Bearer $USER_TOKEN"'] : []), ...(sent.body === undefined ? [] : [`-H 'Content-Type: application/json' -d ${quote(ours(sent.body))}`])].join(" "),
+    code: [`curl -s -w ${quote("\\n%{http_code}\\n")}`, ...(sent.method === "GET" ? [] : [`-X ${word(sent.method)}`]), word({ name: "DB" }, path), ...(sent.as ? ['-H "Authorization: Bearer $USER_TOKEN"'] : []), ...(sent.body === undefined ? [] : [`-H 'Content-Type: application/json' -d ${quote(ours(sent.body))}`])].join(" "),
   });
   return { lines, whole: true };
 }
