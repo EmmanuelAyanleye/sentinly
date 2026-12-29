@@ -49,6 +49,37 @@ describe("an app that sends its page for any address it doesn't know", () => {
   }, 60_000);
 });
 
+/** Alerts nobody can read back, so the answer is all there is to go by. HOLE: a delete takes any id. */
+const ALERTS = (answer: string, needsUser: boolean) => `
+const alerts = new Map();
+const html = (res, text) => { res.writeHead(200, { "Content-Type": "text/html; charset=utf-8" }); res.end(text); };
+app.post("/alerts", (req, res) => {
+  if (${needsUser} && !req.user) return res.json(401, {});
+  if (!req.body.word) return res.json(400, { error: "word is needed" });
+  const id = alerts.size + 1;
+  alerts.set(id, req.body.word);
+  res.json(201, { id, word: req.body.word });
+});
+app.delete("/alerts/:id", (req, res) => {
+  if (${needsUser} && !req.user) return res.json(401, {});
+  alerts.delete(Number(req.params.id));
+  html(res, ${JSON.stringify(answer)});
+});
+`;
+
+describe("a delete that answers every id with the same few words", () => {
+  it.each([
+    ["in plain words", "Deleted", true],
+    ["as HTML", "<p>Alert deleted</p>", true],
+    ["with nobody signed in", "Deleted", false],
+  ])("is still a hole, %s", async (_, answer, needsUser) => {
+    const o = await runAuto({ cwd: smallApp(TASKS().replace("server.listen", `${ALERTS(answer, needsUser)}server.listen`)), env: {}, yes: true });
+    const tries = o.map!.written.lock.entries.filter((e) => e.action === "DELETE /alerts/{id}" && e.pass === "main" && e.target.startsWith("other"));
+    expect(tries.find((e) => e.role !== "anonymous")).toMatchObject({ colour: "red", result: "allowed", status: 200 });
+    expect(tries.find((e) => e.role === "anonymous")).toMatchObject(needsUser ? { colour: "green", result: "denied" } : { colour: "red", result: "allowed" });
+  }, 60_000);
+});
+
 const NOTES = `
 const notes = [];
 const own = (req) => notes.filter((n) => n.owner === req.user.id);
