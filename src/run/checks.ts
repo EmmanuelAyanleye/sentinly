@@ -1,5 +1,6 @@
 // The answer checks that need a request of their own, then the repeat that
 // tells a real hole from a flaky one (build spec, "How a run works").
+import { randomBytes, randomUUID } from "node:crypto";
 import type { FoundAction } from "../actions/collect.js";
 import { readField } from "../auth/template.js";
 import { FullRun } from "./passes.js";
@@ -23,6 +24,24 @@ function replaceId(path: string, id: string | number, by: string): string {
   if (at === -1) return path;
   segs[at] = by;
   return segs.join("/") + query;
+}
+
+/** What was put in for the last {placeholder} of an action's path. */
+function lastIdIn(action: string, path: string): string | undefined {
+  const template = splitQuery(action)[0].split("/");
+  const segs = splitQuery(path)[0].split("/");
+  const at = template.map((s) => /^\{[^}]+\}$/.test(s)).lastIndexOf(true);
+  return at === -1 || segs.length !== template.length ? undefined : decodeURIComponent(segs[at]!);
+}
+
+/** An id no record has, written the way this one is: an app may refuse one of another kind before it looks. */
+export function madeUpId(id: string | number): string {
+  const text = String(id);
+  if (/^\d+$/.test(text)) return "999999999";
+  if (/^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(text)) return randomUUID();
+  const letters = /^[0-9a-f]+$/i.test(text) ? "abcdef" : "abcdefghijklmnopqrstuvwxyz";
+  const random = randomBytes(text.length);
+  return [...text].map((c, i) => (/\d/.test(c) ? String(random[i]! % 10) : /[a-z]/.test(c) ? letters[random[i]! % letters.length]! : /[A-Z]/.test(c) ? letters[random[i]! % letters.length]!.toUpperCase() : c)).join("");
 }
 
 export class CheckedRun extends FullRun {
@@ -67,11 +86,43 @@ export class CheckedRun extends FullRun {
       if (!action || action.kind !== "record" || !t.targetOwner) continue;
       const rec = this.mainRecord(action.resource!, t.targetOwner);
       if (!rec) continue;
-      const madeUp = /^\d+$/.test(String(rec.id)) ? "999999999" : "sentinly-made-up-id";
-      const path = replaceId(t.request.path, rec.id, madeUp);
+      const path = replaceId(t.request.path, rec.id, madeUpId(rec.id));
       if (path === t.request.path) continue;
       const answer = await this.send(this.sessions.get(t.caller), "GET", path);
       if (answer && answer.status !== t.status) this.addNote(t, "exists_differs");
+    }
+  }
+
+  /**
+   * A read that answered yes to somebody else, with nothing in it: like an empty list, because the app only
+   * looked among the caller's own. When a record that doesn't exist gets the very same answer, nobody got
+   * through. And when its owner gets that answer too, there was nothing in it yet for anyone to see.
+   */
+  async nothingShownCheck(): Promise<void> {
+    const byKey = this.byKey();
+    const reads = this.tries.filter((t) => (t.pass === "main" || t.pass.startsWith("variant:")) && t.request.method === "GET" && t.result === "allowed" && !t.leaks.length && /^(other|mixed)/.test(t.target));
+    for (const t of reads) {
+      const action = byKey.get(t.action);
+      if (!action || !t.targetOwner) continue;
+      const id = action.kind === "record" ? this.mainRecord(action.resource!, t.targetOwner)?.id : action.kind === "unmatched" ? lastIdIn(action.path, t.request.path) : undefined;
+      if (id === undefined) continue;
+      const madeUp = madeUpId(id);
+      const path = replaceId(t.request.path, id, madeUp);
+      if (path === t.request.path) continue;
+      const caller = this.sessions.get(t.caller);
+      const ask = async (who: typeof caller, at: string) => {
+        const a = await this.send(who, "GET", at);
+        // An answer may name the id it was asked for.
+        return a && `${a.status} ${a.text.replaceAll(madeUp, String(id))}`;
+      };
+      // One that's refused by now got through once: that's for the repeat to tell.
+      const [real, nobodys] = [await ask(caller, t.request.path), await ask(caller, path)];
+      if (!real?.startsWith(`${t.status} `) || real !== nobodys) continue;
+      const owners = await ask(this.sessions.get(t.targetOwner!), t.request.path);
+      if (owners === nobodys) {
+        t.result = "unclear";
+        t.noEffect = true;
+      } else if (owners?.startsWith("2")) t.result = "denied";
     }
   }
 

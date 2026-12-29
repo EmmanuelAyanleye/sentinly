@@ -8,6 +8,7 @@ import type { Schema } from "../actions/types.js";
 import type { ApiProject } from "./project.js";
 import { readApp } from "./routes.js";
 import { copyEnv, type CopyFiles } from "./copy.js";
+import { followed, validatorSchema } from "./follow.js";
 
 export interface RouteBody {
   /** From a schema: exact. From the handler: names only, so values are guesses. */
@@ -76,7 +77,7 @@ export function valuesInCode(field: string, handler: string, code: string): stri
     // Not typeof hours !== "number": that's its type (see typeInCode).
     [...handler.matchAll(new RegExp(String.raw`(?<!typeof\s+(?:[\w$]+\s*\??\.\s*)*)\b${f}\s*[!=]==?\s*["']([^"']{1,40})["']`, "g"))].map((m) => m[1]!),
   ];
-  return lists.find((l) => l.length) ?? [];
+  return [...new Set(lists.find((l) => l.length))];
 }
 
 /** The type the code checks a field for: typeof hours !== "number", Number.isInteger(body.seats), Array.isArray(tags). */
@@ -172,18 +173,27 @@ export function routeBodies(files: CopyFiles, project: ApiProject): Map<string, 
   const names = Object.keys(schemas);
   const out = new Map<string, RouteBody>();
   const code = [...project.sources.values()].join("\n");
-  for (const [route, handler] of handlersOf(project.sources)) {
+  const fileOf = new Map(readApp(project.sources).routes.map((r) => [`${r.method} ${r.path}`, r.file]));
+  for (const [route, own] of handlersOf(project.sources)) {
     if (/^(GET|DELETE) /.test(route)) continue;
+    const handler = [own, ...followed(own, fileOf.get(route) ?? "", project.sources)].join("\n");
     // The schema named with req.body on the same line first, then any the handler names.
     const lines = handler.split("\n");
     const used = (text: string) => names.find((n) => new RegExp(String.raw`(?<![\w$.])${n.replace(/\$/g, "\\$")}(?![\w$])`).test(text));
-    const named = used(lines.filter((l) => /\bbody\b/.test(l)).join("\n")) ?? used(handler);
+    const named = used(lines.filter((l) => /\bbody\b/.test(l)).join("\n")) ?? used(own) ?? used(handler);
     if (named) {
       out.set(route, { from: "schema", schema: schemas[named]! });
       continue;
     }
-    const fields = fieldsFromHandler(handler, code);
-    if (fields.length) out.set(route, { from: "handler", schema: { type: "object", properties: Object.fromEntries(fields.map((f) => [f, { ...((t) => (t ? { type: t } : {}))(typeInCode(f, handler, code)), ...((v) => (v.length ? { enum: v } : {}))(valuesInCode(f, handler, code)) }])), required: fields } as Schema });
+    const rules = validatorSchema(handler);
+    const fields = [...new Set([...Object.keys(rules?.properties ?? {}), ...fieldsFromHandler(handler, code)])];
+    if (!fields.length) continue;
+    const about = (f: string): Schema => {
+      const type = typeInCode(f, handler, code);
+      const values = valuesInCode(f, handler, code);
+      return rules?.properties?.[f] ?? { ...(type ? { type } : {}), ...(values.length ? { enum: values } : {}) };
+    };
+    out.set(route, { from: "handler", schema: { type: "object", properties: Object.fromEntries(fields.map((f) => [f, about(f)])), required: rules ? [...(rules.required ?? []), ...fields.filter((f) => !rules.properties![f])] : fields } });
   }
   return out;
 }

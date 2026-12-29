@@ -6,7 +6,7 @@ import { createHash } from "node:crypto";
 import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const repo = join(dirname(fileURLToPath(import.meta.url)), "..");
@@ -35,6 +35,8 @@ const must = async (command, cwd) => {
   const r = await run(command, cwd);
   if (r.code !== 0) throw new Error(`${command} failed:\n${r.out.slice(-1500)}`);
 };
+/** Each install has a cache of its own: on Windows, several at once in the same one trip over each other's files. */
+const install = (dir) => must(`npm install --no-audit --no-fund --loglevel=error --cache "${join(work, "cache", basename(dir))}"`, dir);
 const write = (dir, files) => {
   for (const [name, text] of Object.entries(files)) {
     mkdirSync(dirname(join(dir, name)), { recursive: true });
@@ -128,7 +130,7 @@ async function prismaApp(name, version, setup) {
     ),
     ...(seven ? { "prisma.config.ts": 'import { defineConfig } from "prisma/config";\nexport default defineConfig({ schema: "prisma/schema.prisma", datasource: { url: process.env.DATABASE_URL ?? "file:./prisma/dev.db" } });\n' } : {}),
   });
-  await must("npm install --no-audit --no-fund --loglevel=error", dir);
+  await install(dir);
   await must(setup === "migrate" ? "npx --no-install prisma migrate dev --name init" : `npx --no-install prisma db push${files ? " --schema=prisma/schema" : ""}`, dir);
   if (seven) await must("npx --no-install prisma generate", dir);
   const file = join(dir, "prisma", files ? "schema/dev.db" : "dev.db");
@@ -158,7 +160,7 @@ async function workspace() {
     "apps/api/package.json": { name: "api", version: "1.0.0", scripts: { dev: "node src/server.js" }, dependencies: { express: "4.21.2", "@ws/db": "*" } },
     "apps/api/src/server.js": SERVER('const { db } = require("@ws/db");'),
   });
-  await must("npm install --no-audit --no-fund --loglevel=error", dir);
+  await install(dir);
   await must("npx --no-install prisma db push --schema=packages/db/prisma/schema.prisma", dir);
   const before = hashes(dir);
   const first = await run(`node ${JSON.stringify(cli)} --yes --no-open`, dir);
@@ -175,7 +177,7 @@ async function nodemon() {
   const server = 'require("node:http").createServer((req, res) => res.end("up")).listen(3000);\n';
   const packages = { nodemon: "3", tsx: "4", typescript: "5" };
   write(dir, { "package.json": { name: "nodemon-app", version: "1.0.0", devDependencies: packages }, "src/main.js": server, "src/plain": server, "dist/index.js": server, "tsconfig.json": { compilerOptions: { outDir: "dist", allowJs: true, types: [] }, include: ["src/*.js"] } });
-  await must("npm install --no-audit --no-fund --loglevel=error", dir);
+  await install(dir);
   const { makeCopy, startCopy } = await import("../dist/copy/copy.js");
   for (const dev of ['nodemon --watch src --ext js --exec "node src/main.js"', "nodemon --watch src --exec tsx src/main.js", "nodemon src/plain", "tsc -w & nodemon dist"]) {
     write(dir, { "package.json": { name: "nodemon-app", version: "1.0.0", scripts: { dev }, devDependencies: packages } });
@@ -240,7 +242,7 @@ http.createServer((req, res) => res.end(JSON.stringify(said))).listen(process.en
   const db = new DatabaseSync(real);
   db.exec("CREATE TABLE t (x); INSERT INTO t VALUES ('precious')");
   db.close();
-  await must("npm install --no-audit --no-fund --loglevel=error", dir);
+  await install(dir);
   const { makeCopy, startCopy } = await import("../dist/copy/copy.js");
   const before = hashes(work, {}, "theirs");
   const files = makeCopy(dir);

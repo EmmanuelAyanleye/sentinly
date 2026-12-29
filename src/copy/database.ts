@@ -1,5 +1,6 @@
 // The throwaway copy's own SQLite files: which column holds a user's role, and setting it.
 // Only ever given files the copy made (see startCopy), never one of the developer's.
+import { usernameOf } from "../auth/test-email.js";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { readRoles } from "../commands/init.js";
@@ -63,10 +64,10 @@ export function userTableOf(databases: string[], email: string): UserTable | und
       for (const t of db.prepare("SELECT name, sql FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all()) {
         const table = String(t.name);
         const columns = db.prepare(`PRAGMA table_info(${quoted(table)})`).all().map((c) => String(c.name));
-        const emailColumn = columns.find((c) => /^(e_?mail|email_address|username|login)$/i.test(c));
-        if (!emailColumn) continue;
         const roleColumn = columns.find((c) => /^(role|user_?role|account_?type|user_?type)$/i.test(c));
-        const row = db.prepare(`SELECT ${roleColumn ? quoted(roleColumn) : "1"} AS x FROM ${quoted(table)} WHERE ${quoted(emailColumn)} = ? COLLATE NOCASE LIMIT 1`).all(email)[0];
+        const rowBy = (c: string) => db.prepare(`SELECT ${roleColumn ? quoted(roleColumn) : "1"} AS x FROM ${quoted(table)} WHERE ${quoted(c)} COLLATE NOCASE IN (?, ?) LIMIT 1`).all(email, usernameOf(email))[0];
+        const emailColumn = columns.filter((c) => /^(e_?mail|email_address|username|user_name|login)$/i.test(c)).find(rowBy);
+        const row = emailColumn && rowBy(emailColumn);
         if (!row) continue;
         const listed = roleColumn ? new RegExp(String.raw`\b${roleColumn}\b["\x60\]]?\s+IN\s*\(([^)]+)\)`, "i").exec(String(t.sql))?.[1] : undefined;
         return { table, emailColumn, ...(roleColumn ? { roleColumn } : {}), ...(roleColumn && typeof row.x === "string" ? { role: row.x } : {}), roles: listed ? [...listed.matchAll(/'([^']+)'/g)].map((m) => m[1]!) : [] };
@@ -90,7 +91,7 @@ export async function setRole(databases: string[], column: string, email: string
     if (!db) continue;
     try {
       const has = db.prepare("SELECT 1 AS x FROM sqlite_master WHERE type = 'table' AND name = ?").all(table).length;
-      if (has && Number(db.prepare(`UPDATE ${quoted(table)} SET ${quoted(roleColumn)} = ? WHERE ${quoted(users.emailColumn)} = ? COLLATE NOCASE`).run(role, email).changes) > 0) return;
+      if (has && Number(db.prepare(`UPDATE ${quoted(table)} SET ${quoted(roleColumn)} = ? WHERE ${quoted(users.emailColumn)} COLLATE NOCASE IN (?, ?)`).run(role, email, usernameOf(email)).changes) > 0) return;
     } finally {
       db.close();
     }

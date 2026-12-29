@@ -71,7 +71,7 @@ export interface Try {
   exposed?: string[];
   /** For a write that changed nothing: what was read before and after. */
   checked?: Checked;
-  /** The same write changed nothing for the record's owner either, so there was nothing to see. */
+  /** The same write changed nothing for the record's owner either, or the same read showed them nothing, so there was nothing to see. */
   noEffect?: boolean;
   /** After a write: what reading the record back as its owner showed. */
   readBack?: ReadBack;

@@ -1,4 +1,5 @@
 // Sign in as one account and return the headers every later request should carry.
+import { usernameOf } from "./test-email.js";
 import type { AuthConfig } from "../config/schema.js";
 import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
 import { rememberHeaders, rememberSecret, snippet } from "../secrets.js";
@@ -64,7 +65,7 @@ async function signInHeaders(
 
   if (!creds.email || !creds.password) throw new SignInError("This account has no email and password");
   const { method, path } = splitAction(auth.login);
-  const body = fillValue(auth.body, { email: creds.email, password: creds.password });
+  const body = fillValue(auth.body, { email: creds.email, username: usernameOf(creds.email), password: creds.password });
   // Behind a CSRF guard the login is a write too: it needs a token of its own first.
   const before = auth.csrf ? await fetchCsrf(http, appUrl, auth.csrf) : undefined;
   const res = await http.request(method, joinUrl(appUrl, path), {

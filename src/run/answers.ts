@@ -58,9 +58,32 @@ export function matchesDeniedRule(rules: DeniedRule[], answer: HttpResponse): bo
 }
 
 /** The build spec's classes, then: a login redirect or page, or a denied_when match, is a refusal. */
+/** A page's status and text, without the parts made anew for every answer. A HEAD has no text, only its length. */
+export const pageOf = (answer: HttpResponse): string => `${answer.status} ${answer.headers.get("content-length") ?? ""} ${answer.text.replace(/(nonce|csrf[\w-]*|value|content)=("[^"]*"|'[^']*')/gi, "$1")}`;
+
 export function classifyAnswer(answer: HttpResponse, rules: DeniedRule[]): ResultClass {
   if (isLoginAnswer(answer) || matchesDeniedRule(rules, answer)) return "denied";
   return classify(answer.status);
+}
+
+/** The note on a try that got a page, when the app didn't say whether any address gets that one. */
+export const ANY_PAGE = "any_page";
+/** Why a try that got a page counts as refused: any address gets that one. */
+export const SAME_PAGE = "answered with the page any address gets";
+
+/**
+ * The address of a request with the last word of its route made up: /notes/7/pin to /notes/7/no-such-page, and
+ * /notes/7 to /no-such-page/7. Undefined when the route has no word of its own, or the address isn't laid out like it.
+ */
+export function madeUpAddress(route: string, sent: string): string | undefined {
+  const words = route.split("?")[0]!.split("/").filter(Boolean);
+  const [bare, ...query] = sent.split("?") as [string, ...string[]];
+  const segs = bare.split("/");
+  const filled = segs.flatMap((s, i) => (s ? [i] : []));
+  const last = words.map((w) => !w.includes("{")).lastIndexOf(true);
+  if (last === -1 || filled.length !== words.length) return undefined;
+  segs[filled[last]!] = "sentinly-no-such-page";
+  return [segs.join("/"), ...query].join("?");
 }
 
 /** How long a 429 asks to wait, in milliseconds. */

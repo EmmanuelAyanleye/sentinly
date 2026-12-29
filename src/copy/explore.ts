@@ -6,7 +6,7 @@ import type { Schema } from "../actions/types.js";
 import { csrfHeaders, fetchCsrf, setCookies, type CsrfConfig } from "../auth/csrf.js";
 import { signIn } from "../auth/signin.js";
 import { fillPath, fillValue, readField, readId, splitAction } from "../auth/template.js";
-import { TEST_EMAIL_DOMAIN } from "../auth/test-email.js";
+import { TEST_EMAIL_DOMAIN, usernameOf } from "../auth/test-email.js";
 import { guessResources, isHealth, nameApart, readRoles, thingOf, type Route } from "../commands/init.js";
 import type { Decision } from "../config/assumptions.js";
 import type { AuthConfig, Config } from "../config/schema.js";
@@ -89,6 +89,24 @@ function tokenFieldOf(json: unknown): string | undefined {
   return all.sort((a, b) => Number(/access/i.test(b)) - Number(/access/i.test(a)))[0];
 }
 
+/** Sentinly makes its own test users, so an app has to have a way to sign up and in. Known from its code, before it's started. */
+export function needsSignIn(d: ApiProject["detected"]): asserts d is ApiProject["detected"] & Required<Pick<ApiProject["detected"], "login" | "signup">> {
+  // Named rather than guessed: signing in is needed for everything else.
+  const unread = (what: string, re: RegExp) => {
+    const r = [(x: HiddenRoute) => x.rest, (x: HiddenRoute) => x.action].map((part) => d.hidden?.find((x) => x.method === "POST" && re.test(part(x)))).find(Boolean);
+    if (!r) return;
+    throw new ExploreError(
+      r.why === "unread"
+        ? `the ${what} route, ${r.action}, is behind a mount path Sentinly can't read (${r.where}). Write that path out in the code, like app.use("/api/auth", …)`
+        : `Sentinly couldn't find where your app mounts the router of the ${what} route, ${r.action} (${r.where})`,
+    );
+  };
+  if (!d.login) unread("sign-in", /log-?in|sign-?in|session|auth\/token/i);
+  if (!d.signup) unread("sign-up", /sign-?up|register/i);
+  if (!d.login) throw new ExploreError("no sign-in route was found in the code (like POST /login)");
+  if (!d.signup) throw new ExploreError("no sign-up route was found in the code (like POST /signup), so there's no way to make test users");
+}
+
 export async function explore(copy: Copy, project: ApiProject, bodies: Map<string, RouteBody>, log: (line: string) => void): Promise<Found> {
   const http = new HttpClient();
   const d = project.detected;
@@ -110,20 +128,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   const ready = reads.find((r) => isHealth(r, Boolean(d.fullPaths)))?.path;
   if (d.under && most > 0) log(`Your routes are mounted at ${d.under.text} (${d.under.where}), which Sentinly can't read. It found them under ${prefix || "/"} by trying`);
 
-  // Named rather than guessed: signing in is needed for everything else.
-  const unread = (what: string, re: RegExp) => {
-    const r = [(x: HiddenRoute) => x.rest, (x: HiddenRoute) => x.action].map((part) => d.hidden?.find((x) => x.method === "POST" && re.test(part(x)))).find(Boolean);
-    if (!r) return;
-    throw new ExploreError(
-      r.why === "unread"
-        ? `the ${what} route, ${r.action}, is behind a mount path Sentinly can't read (${r.where}). Write that path out in the code, like app.use("/api/auth", …)`
-        : `Sentinly couldn't find where your app mounts the router of the ${what} route, ${r.action} (${r.where})`,
-    );
-  };
-  if (!d.login) unread("sign-in", /log-?in|sign-?in|session|auth\/token/i);
-  if (!d.signup) unread("sign-up", /sign-?up|register/i);
-  if (!d.login) throw new ExploreError("no sign-in route was found in the code (like POST /login)");
-  if (!d.signup) throw new ExploreError("no sign-up route was found in the code (like POST /signup), so there's no way to make test users");
+  needsSignIn(d);
 
   // 2. A CSRF guard: which field or cookie really holds the token.
   let csrf: CsrfConfig | undefined;
@@ -145,7 +150,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
     // Random, with a capital, digits and a sign, for apps that want them.
     const random = ["Sentinly", randomBytes(8).toString("hex"), "1a"].join("-");
     rememberSecret(random);
-    return { email, password: random };
+    return { email, username: usernameOf(email), password: random };
   };
   const credentials = (schema: Schema): Record<string, unknown> => {
     const names = Object.keys(schema.properties ?? {});
@@ -161,10 +166,25 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   const roleInBody = Object.entries(signupInfo.schema.properties ?? {}).find(([f]) => /^(role|account_?type|user_?type|type)$/i.test(f));
   const rolesInBody = (roleInBody?.[1].enum ?? []).filter((r): r is string => typeof r === "string");
   let first = account();
-  const signedUp = await workOut(signupInfo.schema, credentials(signupInfo.schema), signupInfo.from === "handler", async (body) => {
-    first = account();
-    return answerOf(await http.request("POST", joinUrl(base, d.signup!.path), { headers: await guard(), body: fillValue(body, first) }));
-  });
+  const loginRoute = key(d.login);
+  const loginSchema = bodies.get(loginRoute)?.schema ?? ({ type: "object", properties: { email: { type: "string" }, password: { type: "string" } } } as Schema);
+  const loginBody = credentials(loginSchema);
+  const signUp = (also: Record<string, unknown> = {}) =>
+    workOut(signupInfo.schema, { ...credentials(signupInfo.schema), ...also }, signupInfo.from === "handler", async (body) => {
+      first = account();
+      return answerOf(await http.request("POST", joinUrl(base, d.signup!.path), { headers: await guard(), body: fillValue(body, first) }));
+    });
+  // Signing in is by one name. An app that calls it a username may want a short one, and take an email beside it.
+  const name = Object.keys(loginBody).find((f) => loginBody[f] === "{email}")!;
+  const signsUpWith = credentials(signupInfo.schema);
+  const beside = name in (signupInfo.schema.properties ?? {}) && !(name in signsUpWith);
+  let signedUp = await signUp(beside ? { [name]: "{username}" } : {});
+  if (beside) loginBody[name] = "{username}";
+  if (!signedUp.ok && signedUp.status < 500 && (beside || (signsUpWith[name] === "{email}" && !/mail/i.test(name)))) {
+    const other = beside ? "{email}" : "{username}";
+    const again = await signUp({ [name]: other });
+    if (again.ok) [signedUp, loginBody[name]] = [again, other];
+  }
   // Said by SQLite, by Prisma and by most query builders, in the answer or only in the app's own output.
   if (!signedUp.ok && signedUp.status >= 500 && /no such table|table\b.{0,80}\bdoes(n't| not) exist|\bP2021\b/i.test(`${signedUp.text}\n${copy.output()}`)) {
     throw new ExploreError(`your app's database has no tables in the copy, so nobody can sign up. The copy starts with an empty database, and ${project.prepare ? `${project.prepare} didn't make them all` : "Sentinly didn't find what makes them"}. Put the command that does in ${project.folder === "." ? "" : `${project.folder}/`}package.json, as a script called db:migrate, and run ${ME} again`);
@@ -177,9 +197,6 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   log(`Signed a test user up with ${signupRoute}`);
 
   // 4. Sign in as it.
-  const loginRoute = key(d.login);
-  const loginSchema = bodies.get(loginRoute)?.schema ?? ({ type: "object", properties: { email: { type: "string" }, password: { type: "string" } } } as Schema);
-  const loginBody = credentials(loginSchema);
   const res = await http.request("POST", joinUrl(base, d.login.path), { headers: await guard(), body: fillValue(loginBody, first) });
   if (res.status < 200 || res.status > 399) throw new ExploreError(`signing in with ${loginRoute} answered ${res.status} ${snippet(res.text)}`.trim());
   const tokenField = tokenFieldOf(res.json);
@@ -212,6 +229,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
     roles = users.roles.length > 1 ? users.roles : d.roles;
     roleColumn = `${users.table}.${users.roleColumn}`;
   } else roles = [named ?? "user"];
+  roles = [...new Set(roles)];
   if (roles.some((r) => !/^[a-z][a-z0-9_-]*$/.test(r))) {
     // Stored with capitals: sentinly.yml spells roles in lowercase, so they couldn't be written back as they are.
     roles = [named ?? "user"];

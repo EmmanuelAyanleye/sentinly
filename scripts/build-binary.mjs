@@ -29,9 +29,9 @@ await build({
   logLevel: "warning",
 });
 
-// 2. Node's single-executable blob from it.
+// 2. Node's single-executable blob from it, with the file sentinly contribute puts into its containers.
 const config = join(work, "sea-config.json");
-writeFileSync(config, JSON.stringify({ main: join(work, "sentinly.cjs"), output: join(work, "sea.blob"), disableExperimentalSEAWarning: true }));
+writeFileSync(config, JSON.stringify({ main: join(work, "sentinly.cjs"), output: join(work, "sea.blob"), disableExperimentalSEAWarning: true, assets: { "inside.cjs": join(root, "dist", "contribute", "inside.cjs") } }));
 execFileSync(process.execPath, ["--experimental-sea-config", config], { stdio: "inherit" });
 
 // 3. A copy of this Node with the blob inside.

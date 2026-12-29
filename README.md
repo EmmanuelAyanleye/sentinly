@@ -28,7 +28,7 @@ That's all, for a Node.js API whose database is a file, like SQLite. It's tested
 Sentinly can promise that only for code it can watch, which is what runs in Node.js. So:
 
 - **It won't start** a script that runs Bun, Deno, Docker, a shell script or any other program, one that sets `NODE_OPTIONS`, one that installs packages, or one that leads out of the copy by a full path. It also won't load a database package it can't check, or start a Prisma app when it isn't sure where the database is. It says why, and you can set those up in steps (below).
-- **If your app can't start without its `.env`**, the copy gets one made from yours. It keeps the names, and only values that are clearly harmless, like `true`, a port or `http://localhost:3000`. Every other value is replaced with a random one, and addresses of databases, caches and queues are left out.
+- **If your app can't start without its `.env`**, the copy gets one made from yours. It keeps the names, and only values that are clearly harmless, like `true`, a port or `http://localhost:3000`. Every other value is replaced with a random one, and addresses of databases, caches and queues are left out. Without a `.env`, it's made from `.env.example`, and a secret left empty there gets a random value.
 - **It tells you at the end** when your app's own code started another program or loaded native code Sentinly doesn't know. It can't say what those did. Every command your code gives a shell is read first, through pipes, `;`, `&&` and nested shells. One that would change a file outside the copy fails, like `echo x > /your/file` or `cp a /your/file`. A git command that does more than read, like `git commit`, runs and is named.
 - **Reading isn't blocked.** If your app reads a file by its full path, the copy reads that same file.
 
@@ -74,6 +74,27 @@ npx sentinly map       # try everything, write sentinly/sentinly.lock and open t
 ```
 
 A website without a server or Firestore rules of its own has nothing for Sentinly to test.
+
+## Contribute to other projects
+
+Sentinly can look for access holes in an open-source project you'd like to help. Clone it, then in that folder:
+
+```bash
+npx sentinly contribute
+```
+
+That runs somebody else's code, so it's kept away from yours:
+
+- It says what it's about to do and asks, the first time for every new repo.
+- Everything runs inside [Docker](https://docs.docker.com/get-started/get-docker/): the app, its packages and Sentinly's own tests. Only files Git tracks go in. Your home folder, your keys, your settings and any `.env` stay out.
+- It's online only while the packages install, and then only to public addresses. While it's being tested it has no network at all.
+- Without Docker it explains the risk and stops, unless you say yes to that by itself. `--yes` isn't enough. It never installs the project's packages on your computer.
+
+Everything is tried twice, on two fresh copies. What doesn't happen both times is dropped, and the summary says so. It ends with a short list of the holes, and exits with 1 when there are any, 0 when there are none and 2 when it couldn't test the project. What it couldn't try, what nobody got through (the owner included) and what it can't judge is listed as unsure, and then it doesn't say "No holes found". The details go in `~/.sentinly/contribute/`, not in the clone.
+
+**Nothing is sent to anyone.** Sentinly also can't know what a project shares on purpose, like posts anyone may read. Read the project's docs before you report something, and follow its security policy.
+
+It works for the same projects as `npx sentinly`: Node.js APIs with a sign-up and a database in a file, and Firestore rules. For anything else it says why it can't. `--start` and `--folder` help when it can't tell how the app starts, and `--verbose` shows every step.
 
 ## After the first run
 

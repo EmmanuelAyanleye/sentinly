@@ -1,5 +1,5 @@
 // One finding per action and cause, however many tries showed it.
-import { NO_EFFECT, type LockEntry } from "../lock/entries.js";
+import { NO_EFFECT, showedNothing, type LockEntry } from "../lock/entries.js";
 import { oneFix } from "../firebase/instead.js";
 import { hint } from "./hints.js";
 
@@ -37,4 +37,16 @@ export function together(list: LockEntry[]): LockEntry {
 /** Writes nobody could judge, since a fresh record had nothing for them to change: one entry per action. */
 export function withoutEffect(entries: LockEntry[]): LockEntry[] {
   return [...new Map(entries.filter((e) => e.why === NO_EFFECT).map((e) => [e.action, e])).values()];
+}
+
+/** Reads that were empty for the record's owner too, so nobody can say who's kept out of them: one entry per action. */
+export function withNothingShown(entries: LockEntry[]): LockEntry[] {
+  return [...new Map(entries.filter(showedNothing).map((e) => [e.action, e])).values()];
+}
+
+/** Said about them after a run. */
+export function sayNothingShown(entries: LockEntry[]): string[] {
+  const list = withNothingShown(entries).map((e) => e.action);
+  if (!list.length) return [];
+  return [`${list.slice(0, 5).join(", ")}${list.length > 5 ? ` and ${list.length - 5} more` : ""} had nothing in ${list.length === 1 ? "it" : "them"} on a new record, not even for its owner, so who else can read ${list.length === 1 ? "it" : "them"} wasn't checked.`];
 }

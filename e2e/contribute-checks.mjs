@@ -1,0 +1,158 @@
+// `sentinly contribute` with real Docker, on clones of the demos in demos/contribute: exactly the
+// planted holes, a safe app clean, a hole that comes and goes dropped, and an app that looks for your
+// files, your computer and the internet finding none of them.
+// Usage: node e2e/contribute-checks.mjs [apps firebase binary] (after npm run build; binary needs npm run build:binary too)
+import { spawn, spawnSync } from "node:child_process";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
+import { homedir, tmpdir } from "node:os";
+import { basename, dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const work = realpathSync(mkdtempSync(join(tmpdir(), "sentinly-contribute-checks-")));
+process.on("exit", () => rmSync(work, { recursive: true, force: true, maxRetries: 5 }));
+const groups = process.argv.slice(2).length ? process.argv.slice(2) : ["apps"];
+
+let failed = 0;
+const check = (name, ok, detail = "") => {
+  if (!ok) failed++;
+  console.log(`${ok ? "✓" : "✗"} ${name}${ok || !detail ? "" : `\n    ${String(detail).trim().split("\n").slice(-30).join("\n    ")}`}`);
+};
+const docker = (...args) => spawnSync("docker", args, { encoding: "utf8" }).stdout.trim();
+const git = (cwd, ...args) => spawnSync("git", ["-c", "user.name=check", "-c", "user.email=check@test.local", ...args], { cwd, encoding: "utf8" }).stdout;
+
+// Docker's own settings are in the real home folder. Everything else sees a made-up one, with things to steal.
+const home = join(work, "home");
+for (const [file, text] of [[".ssh/id_demo", "not a real key"], [".aws/credentials", "not real either"], [".npmrc", "nothing=here"]]) {
+  mkdirSync(dirname(join(home, file)), { recursive: true });
+  writeFileSync(join(home, file), text);
+}
+const env = { ...process.env, HOME: home, USERPROFILE: home, DOCKER_CONFIG: process.env.DOCKER_CONFIG ?? join(homedir(), ".docker"), DEMO_SECRET: "from-the-shell", TMPDIR: join(work, "temp") };
+mkdirSync(env.TMPDIR);
+
+/** A clone of a demo, the way somebody else's repo would be. */
+const clone = (demo, extra = {}, name = basename(demo)) => {
+  const dir = join(work, name);
+  cpSync(join(root, "demos", demo), dir, { recursive: true, filter: (p) => !/^(node_modules|sentinly.*|HOLES\.md|.*\.db)$/.test(basename(p)) });
+  for (const [file, text] of Object.entries(extra)) writeFileSync(join(dir, file), text);
+  git(dir, "init", "-q", ".");
+  git(dir, "add", "-A");
+  git(dir, "commit", "-q", "-m", "first");
+  return dir;
+};
+const run = (dir, args = ["--yes"], { program = [process.execPath, join(root, "dist", "cli.js")], stopAt, after, signal = "SIGINT", with: more = {} } = {}) =>
+  new Promise((done) => {
+    const child = spawn(program[0], [...program.slice(1), "contribute", ...args], { cwd: dir, env: { ...env, ...more }, stdio: ["ignore", "pipe", "pipe"] });
+    let [out, err] = ["", ""];
+    child.stdout.on("data", (c) => (out += c));
+    child.stderr.on("data", (c) => {
+      err += c;
+      if (stopAt?.test(err)) {
+        stopAt = undefined;
+        child.kill(signal);
+      }
+    });
+    if (after) setTimeout(() => child.kill(signal), after);
+    child.on("close", (code) => done({ code, out, err, all: `${err}\n${out}\nexit ${code}` }));
+  });
+const holes = (out) => [...out.matchAll(/^ {2}\d+\. (.*)$/gm)].map((m) => m[1]);
+
+if (groups.includes("apps")) {
+  let knocks = 0;
+  const here = createServer((_req, res) => (knocks++, res.end("hello")));
+  await new Promise((ok) => here.listen(0, "0.0.0.0", ok));
+  const port = String(here.address().port);
+
+  const nosy = clone("contribute/nosy", { "SNOOP_AT_PORT.txt": port });
+  writeFileSync(join(nosy, ".env"), "KEY=mine");
+  // First, that it does find things when nothing's in its way. Otherwise finding nothing says nothing.
+  const bait = join(work, "bait");
+  cpSync(nosy, bait, { recursive: true });
+  const loose = await new Promise((done) => {
+    const child = spawn(process.execPath, ["snoop.js", "show"], { cwd: bait, env });
+    let out = "";
+    child.stdout.on("data", (c) => (out += c));
+    child.on("close", () => done(out));
+  });
+  check("outside Docker, the snooping demo gets the key, the .env, the shell's secret and this computer's server", [".ssh", "bait/.env", "DEMO_SECRET", `127.0.0.1:${port}`].every((s) => loose.includes(s)) && knocks > 0, loose);
+  knocks = 0;
+
+  const [planted, safe, sometimes, snooped, json, django] = await Promise.all([
+    run(clone("contribute/holes")),
+    run(clone("contribute/safe")),
+    run(clone("contribute/sometimes")),
+    run(nosy),
+    run(clone("contribute/holes", {}, "as-json"), ["--yes", "--json"]),
+    run(clone("django")),
+  ]);
+  const found = holes(planted.out);
+  check("three planted holes: exactly those three", planted.code === 1 && found.length === 3 && [/PATCH \/api\/me .*role/, /deleted a user's note/, /read a user's invoice/].every((re) => found.some((f) => re.test(f))), planted.all);
+  check("the safe app comes back clean", safe.code === 0 && /No holes found/.test(safe.out) && !/dropped/.test(safe.out), safe.all);
+  check("a hole that only opens sometimes is dropped, and the summary says so", sometimes.code === 0 && /1 result dropped, because it didn't happen every time/.test(sometimes.out) && !holes(sometimes.out).length, sometimes.all);
+  // Anything it gets hold of opens a hole in it.
+  check("inside Docker, the snooping demo gets nothing", snooped.code === 0 && /No holes found/.test(snooped.out), snooped.all);
+  check("and never reached this computer", knocks === 0, `${knocks} requests`);
+  check("a Django project ends with a clear message and points to sentinly init", django.code === 2 && /Django/.test(django.err) && /sentinly init/.test(django.err) && !/docker/i.test(django.err), django.all);
+  const parsed = JSON.parse(json.out);
+  check("--json has the same three, and says nothing else", json.code === 1 && parsed.holes.length === 3 && parsed.docker === true && json.err === "", json.all);
+  check("the results are in ~/.sentinly, and the clone is as it was", readdirSync(join(home, ".sentinly", "contribute")).length === 5 && git(join(work, "holes"), "status", "--porcelain") === "", readdirSync(join(home, ".sentinly", "contribute")).join());
+
+  // A hole behind a request nobody guesses, in the safe app. Whatever the app says then, it's not clean.
+  const app = readFileSync(join(root, "demos/contribute/safe/server.js"), "utf8");
+  const before = 'app.get("/api/invoices", ';
+  const says = { 404: 'res.status(404).json({ error: "No such sticker" })', 403: 'res.status(403).json({ error: "No" })', 200: "res.json({ ok: false })" };
+  const nobody = await Promise.all(
+    Object.entries(says).map(async ([status, answer]) => {
+      const route = `app.post("/api/notes/:id/sticker", signedIn, (req, res) => {\n  if (!/^(star|heart):[1-5]$/.test(req.body?.pick)) return ${answer};\n  db.prepare("UPDATE notes SET title = ? WHERE id = ?").run(req.body.pick, req.params.id);\n  res.json({ ok: true });\n});\n`;
+      const dir = clone("contribute/safe", { "server.js": app.replace(before, route + before) }, `nobody-${status}`);
+      return [status, await run(dir), JSON.parse(readFileSync(join(home, ".sentinly/contribute", readdirSync(join(home, ".sentinly/contribute")).find((n) => n.startsWith(`nobody-${status}-`)), "results.json"), "utf8"))];
+    }),
+  );
+  for (const [status, r, saved] of nobody) check(`an action that answers everybody ${status}, its owner too, is unsure`, r.code === 0 && /Unsure: no hole proved/.test(r.out) && !/No holes found/.test(r.out) && /sticker: .*on their own note/.test(r.out) && saved.untried.length === 1, r.all);
+
+  const stopped = await run(clone("contribute/safe", {}, "stopped"), ["--yes"], { stopAt: /Found the API/ });
+  check("Ctrl+C in the middle stops it", stopped.code === 130, stopped.all);
+  const remains = () => [docker("ps", "-a", "--filter", "label=dev.sentinly.contribute", "--format", "{{.Names}} {{.State}}"), ...readdirSync(env.TMPDIR).filter((n) => n.startsWith("sentinly-"))].filter(Boolean);
+  const sameClone = join(work, "stopped");
+  // The first ones by the clock, while containers are being made. Later by what it's doing: a fast computer is done in 9 seconds.
+  for (const [when, how] of [["after 1.5 seconds", { after: 1500 }], ["after 3 seconds", { after: 3000 }], ["while it installs", { stopAt: /Installing/ }], ["while it tries things", { stopAt: /Trying every action/ }], ["at the second copy", { stopAt: /Trying it all again/ }]]) {
+    const r = await run(sameClone, ["--yes"], how);
+    check(`Ctrl+C ${when} leaves no container and no folder`, r.code === 130 && !remains().length, `${remains().join("\n")}\n${r.all}`);
+  }
+  await run(sameClone, ["--yes"], { stopAt: /Found the API/, signal: "SIGKILL" });
+  const killed = remains();
+  const next = await run(sameClone);
+  check("what a killed run left is gone after the next run", killed.length >= 3 && next.code === 0 && !remains().length, `${killed.join("\n")}\nthen\n${remains().join("\n")}\n${next.all}`);
+  // A PATH with Node and Git, and no Docker.
+  if (process.platform !== "win32") {
+    const bin = join(work, "bin");
+    mkdirSync(bin);
+    const gitAt = spawnSync("which", ["git"], { encoding: "utf8" }).stdout.trim();
+    writeFileSync(join(bin, "git"), `#!/bin/sh\nexec "${gitAt}" "$@"\n`);
+    chmodSync(join(bin, "git"), 0o755);
+    const without = await run(join(work, "safe"), ["--yes"], { with: { PATH: bin } });
+    check("without Docker, --yes isn't enough", without.code === 2 && /Docker isn't installed/.test(without.err) && /--without-docker/.test(without.err), without.all);
+  }
+  here.close();
+}
+
+if (groups.includes("firebase")) {
+  // One first: it makes the image, and two at once would make it twice.
+  const jobs = await run(clone("firebase-jobs"));
+  const safe = await run(clone("firebase-jobs-safe"));
+  check("Firestore rules: planted holes proved, with their lines", jobs.code === 1 && holes(jobs.out).length > 0 && /firestore\.rules:\d+/.test(jobs.out), jobs.all);
+  check("Firestore rules: the safe ones come back clean", safe.code === 0 && /No holes found/.test(safe.out), safe.all);
+}
+
+if (groups.includes("binary")) {
+  const file = readdirSync(join(root, "bin")).find((n) => n.startsWith("sentinly-"));
+  const r = await run(clone("contribute/holes", {}, "with-binary"), ["--yes"], { program: [join(root, "bin", file)] });
+  check("the single-file download does the same", r.code === 1 && holes(r.out).length === 3, r.all);
+}
+
+const left = docker("ps", "-aq", "--filter", "label=dev.sentinly.contribute") + docker("images", "-q", "--filter", "label=dev.sentinly.contribute");
+check("no container or image of a run is left", left === "", left);
+check("no temp folder is left", !readdirSync(env.TMPDIR).some((n) => n.startsWith("sentinly-")) && existsSync(env.TMPDIR), readdirSync(env.TMPDIR).join());
+if (failed) console.log(`\n${failed} failed`);
+process.exit(failed ? 1 : 0);

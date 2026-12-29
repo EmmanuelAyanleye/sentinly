@@ -6,6 +6,7 @@ import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
+import { whatFailed } from "../said.js";
 import { redact } from "../secrets.js";
 import { copyRootOf, realpath } from "./folder.js";
 import { guardSource } from "./guard.js";
@@ -128,7 +129,7 @@ function linkPackages(from: string, to: string, places: Places): void {
   mkdirSync(to, { recursive: true });
   const [root, copyRoot] = places[0]!;
   for (const name of readdirSync(from)) {
-    if (name === ".cache" || name === ".vite") continue;
+    if (name === ".cache" || name === ".vite" || name === ".vite-temp") continue;
     const path = join(from, name);
     const target = join(to, name);
     if (name.startsWith("@") && lstatSync(path).isDirectory()) {
@@ -578,7 +579,7 @@ export async function startCopy(files: CopyFiles, start: StartSettings, options:
   if (start.prepare || tables) {
     const made = tables ? await runToEnd(tables.command, tables.cwd, env, control, 60_000) : await runToEnd(start.prepare!, cwd, env, control, 60_000);
     if (!made.ok) {
-      const tail = redact(made.output.trim().split("\n").slice(-6).join("\n"));
+      const tail = redact(whatFailed(made.output));
       throw new CopyError(`${tables ? tables.says : start.prepare}, which makes the database's tables, didn't work${tail ? `:\n${tail}` : ""}`);
     }
     // Nothing it listened on for a moment counts as the app.
@@ -617,7 +618,7 @@ export async function startCopy(files: CopyFiles, start: StartSettings, options:
     if (bad || exited !== undefined || Date.now() > until) {
       await stop();
       if (bad) throw new UnguardedError(bad);
-      const tail = redact(output.trim().split("\n").filter((l) => !/^> |^$/.test(l)).slice(-8).join("\n"));
+      const tail = redact(whatFailed(output));
       throw new CopyError(`${start.command} ${exited !== undefined ? "stopped before the app was up" : "didn't bring the app up in time"}${tail ? `:\n${tail}` : ""}`);
     }
     await new Promise((r) => setTimeout(r, 100));

@@ -61,6 +61,8 @@ function standIn(value: string): string {
 
 export interface StandIn {
   text: string;
+  /** The same, for an app that reads its settings from the environment without loading the file. */
+  values: Record<string, string>;
   /** Names left out because they say where something else is. */
   left: string[];
 }
@@ -68,8 +70,10 @@ export interface StandIn {
 /** NAME=value, as dotenv reads it: a quoted value can go over several lines, like a private key's. */
 const SETTING = /^[ \t]*(?:export[ \t]+)?([A-Za-z_][\w.-]*)[ \t]*(?:=|:[ \t])[ \t]*("(?:\\[\s\S]|[^"\\])*"|'[^']*'|`[^`]*`|[^\r\n]*)/gm;
 
-export function filterSettings(text: string): StandIn {
+/** @param example Whether the text is an example to fill in: a secret left empty in one needs a value. */
+export function filterSettings(text: string, example = false): StandIn {
   const out: string[] = [];
+  const values: Record<string, string> = {};
   const left: string[] = [];
   for (const m of text.matchAll(SETTING)) {
     const name = m[1]!;
@@ -77,10 +81,13 @@ export function filterSettings(text: string): StandIn {
     const value = (quote ? quote[2]! : m[2]!.replace(/(^|\s)#.*$/, "")).trim();
     // A line of a private key written without quotes, which is no setting.
     if (/^=?$/.test(value) && /^(?=.*[a-z])(?=.*[A-Z])[A-Za-z0-9]{20,}$/.test(name)) continue;
-    const say = (v: string) => out.push(`${name}=${/[\s#"'$`]/.test(v) ? JSON.stringify(v) : v}`);
+    const say = (v: string) => {
+      values[name] = v;
+      out.push(`${name}=${/[\s#"'$`]/.test(v) ? JSON.stringify(v) : v}`);
+    };
     const store = STORES.test(name);
     const file = /^(file:|sqlite:(?:\/\/)?)?([^\r\n]*\.(?:db|sqlite3?|db3))(\?[\w=&-]*)?$/i.exec(value);
-    if (value === "") say("");
+    if (value === "") say(example && !store && /(SECRET|JWT|SALT|PEPPER|SESSION_KEY|ENCRYPTION_KEY)/i.test(name) && !ABOUT.test(name) ? randomBytes(32).toString("hex") : "");
     // A database file: by name only, so it's a new one in the copy.
     else if (file && !/^[a-z][a-z0-9+.-]*:\/\//i.test(file[2]!)) say(`${file[1] ?? ""}${/^[a-z]+:\/\//i.test(file[1] ?? "") ? "" : "./"}${basename(file[2]!.replace(/\\/g, "/"))}${file[3] ?? ""}`);
     // Where something is: an address, host:port, a host's name, a port, a full path.
@@ -94,10 +101,13 @@ export function filterSettings(text: string): StandIn {
     else if (/[^\s<>@:]+@[^\s<>@:]+\.\w+/.test(value) && !SECRET.test(name)) say("sentinly@example.com");
     else say(standIn(value));
   }
-  return { text: `${out.join("\n")}\n`, left };
+  return { text: `${out.join("\n")}\n`, values, left };
 }
 
 const NAMES = [".env", ".env.local", ".env.development", ".env.development.local"];
+
+/** What to start the app with. A name left empty says nothing, so the app's own default counts. */
+export const settingsFor = (made: StandIn[]): Record<string, string> => Object.fromEntries(made.flatMap((s) => Object.entries(s.values)).filter(([name, v]) => v !== "" && !/^(NODE_|npm_|PATH$|HOME$|LD_|DYLD_)/i.test(name)));
 
 /** Write the stand-ins where the app looks for them, in the copy. False when the project has none. */
 export function writeSettings(projectDir: string, copyDir: string, folders: string[]): StandIn[] {
@@ -117,7 +127,7 @@ export function writeSettings(projectDir: string, copyDir: string, folders: stri
     // No .env yet: the example says which settings there are.
     const example = [".env.example", ".env.sample", ".env.template"].map((n) => join(projectDir, folder, n)).find((p) => existsSync(p));
     if (!any && example) {
-      const s = filterSettings(readFileSync(example, "utf8"));
+      const s = filterSettings(readFileSync(example, "utf8"), true);
       writeFileSync(join(copyDir, folder, ".env"), s.text, { mode: 0o600 });
       made.push(s);
     }

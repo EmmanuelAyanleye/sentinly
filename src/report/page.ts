@@ -3,11 +3,11 @@
 import { isUnplaced } from "../actions/types.js";
 import type { ProjectName } from "./project.js";
 import type { Assumption } from "../config/assumptions.js";
-import { NO_EFFECT, type LockEntry } from "../lock/entries.js";
+import { NO_EFFECT, showedNothing, type LockEntry } from "../lock/entries.js";
 import type { Lock } from "../lock/file.js";
 import type { RunResult } from "../run/engine.js";
 import type { Try } from "../run/results.js";
-import { groupFindings, together, withoutEffect } from "./findings.js";
+import { groupFindings, together, withNothingShown, withoutEffect } from "./findings.js";
 import { checkedText, hint, ruleAt, ruleSentence, sentence } from "./hints.js";
 import { ME } from "../version.js";
 
@@ -180,7 +180,7 @@ export function renderReport({ run, lock, project, command = ME, review, framewo
       .sort((a, b) => RANK[a.colour] - RANK[b.colour]);
     const seen = worst(list);
     // Refused spellings around it don't make up for an action nobody could judge.
-    const c = seen === "green" && list.some((e) => e.why === NO_EFFECT) ? "grey" : seen;
+    const c = seen === "green" && list.some((e) => e.why === NO_EFFECT || showedNothing(e)) ? "grey" : seen;
     if (!c) return `<td class="cell none"><span title="nothing tried"></span></td>`;
     const label = `${action}, ${roleName(role)}, ${side === "own" ? "their own records" : "others' records"}: ${c}`;
     return `<td class="cell ${c}"><button data-ids="${esc(list.map((e) => e.id).join(" "))}" aria-label="${esc(label)}" title="${esc(label)}">${c === "red" ? "!" : c === "yellow" ? "?" : ""}</button></td>`;
@@ -197,6 +197,7 @@ export function renderReport({ run, lock, project, command = ME, review, framewo
     ...(run.blocked ?? []).map((s) => `<li>Anything that needs <code>${esc(s)}</code>: it's outside Sentinly's copy of the app, so the copy was kept from it</li>`),
     ...(run.unwatched ?? []).map((s) => `<li>What <code>${esc(s)}</code> does: your app ran it, and Sentinly only watches Node.js code</li>`),
     ...(run.partly ?? []).map((s) => `<li><code>${esc(s.action)}</code>, only in part: ${esc(s.reason)}</li>`),
+    ...withNothingShown(entries).map((e) => `<li><code>${esc(e.action)}</code>: a new record had nothing in it to see, not even for its owner, so who else can read it wasn't checked. Try it by hand on a record that has some.</li>`),
     ...withoutEffect(entries).map((e) => `<li><code>${esc(e.action)}</code>: no effect to check. ${esc(checkedText(e))} ${esc(hint(e, framework))}</li>`),
     ...[...new Map(run.tries.filter((t) => t.result === "skipped").map((t) => [`${t.action}|${t.reason}`, t])).values()].map(
       (t) => `<li><code>${esc(t.action)}</code> as ${esc(roleName(t.role))}: ${esc(t.reason ?? "skipped")}</li>`,

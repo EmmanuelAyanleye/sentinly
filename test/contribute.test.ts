@@ -1,0 +1,181 @@
+// `sentinly contribute` itself: who has to say yes, what it says it can't test, and what it leaves
+// behind. e2e/contribute-checks.mjs runs it with real Docker.
+import { readdirSync, readFileSync, statSync } from "node:fs";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { forContribute, formatContribute, runContribute, type ContributeOptions } from "../src/commands/contribute.js";
+import type { Tested } from "../src/contribute/test.js";
+import { untriedIn } from "../src/contribute/unsure.js";
+import type { LockEntry } from "../src/lock/entries.js";
+import { SAME_PAGE } from "../src/run/answers.js";
+import { clone, entry, git } from "./clone.js";
+import { tempDir } from "./helpers.js";
+import { smallApp, TASKS } from "./small-app.js";
+
+const EXPRESS = { "package.json": JSON.stringify({ scripts: { start: "node server.js" }, dependencies: { express: "5" } }), "server.js": 'app.get("/notes/:id", (req, res) => res.json({}));\napp.post("/login", login);\napp.post("/signup", signup);\n' };
+
+
+const tested = (entries: LockEntry[]): Tested => ({
+  config: "version: 1\n",
+  lock: { entries } as Tested["lock"],
+  result: { roles: ["anonymous", "user"], actions: [{}], tries: [{ result: "allowed" }], skipped: [], leftovers: [] } as unknown as Tested["result"],
+  assumptions: [],
+  firebase: false,
+});
+
+describe("sentinly contribute", () => {
+  const setUp = (entries: LockEntry[] = [], files: Record<string, string> = EXPRESS) => {
+    const cwd = clone(tempDir(files), "https://github.com/some-one/notes");
+    const home = tempDir();
+    const said: string[] = [];
+    let runs = 0;
+    const go = (over: Partial<ContributeOptions> = {}) =>
+      runContribute({ cwd, home, log: (l) => said.push(l), docker: async () => undefined, runs: (_repo, use) => use(async () => (runs++, tested(entries))), ...over });
+    return { cwd, home, said, go, ran: () => runs };
+  };
+  const answers = (...list: string[]) => {
+    const asked: string[] = [];
+    return { asked, ask: async (q: string) => (asked.push(q), list.shift() ?? "") };
+  };
+
+  it("warns and asks before a new repo, once, and runs nothing on a no", async () => {
+    const t = setUp();
+    const no = answers("n");
+    await expect(t.go({ ask: no.ask })).rejects.toThrow("Nothing was run.");
+    expect(t.said.join("\n")).toMatch(/runs code from some-one\/notes/);
+    expect(t.ran()).toBe(0);
+    const yes = answers("y");
+    await t.go({ ask: yes.ask });
+    expect(yes.asked).toEqual(["Run some-one/notes? (y/n) "]);
+    expect(t.ran()).toBe(2);
+    const again = answers();
+    await t.go({ ask: again.ask });
+    expect(again.asked).toEqual([]);
+  });
+
+  it("puts messages made for your own project in terms of somebody else's", () => {
+    expect(forContribute('Your app stopped. Nothing of yours was changed. Say how: sentinly --start "x". For now: npx sentinly init')).toBe('The app stopped. Say how: npx sentinly contribute --start "x". For now: npx sentinly init');
+    expect(forContribute("Starting a copy of it. Your own app and data aren't used")).toBe("Starting a copy of it.");
+    expect(forContribute("/opt/sentinly --x, sentinly.yml")).toBe("/opt/sentinly --x, sentinly.yml");
+  });
+
+  it("needs --yes when there's nobody to ask", async () => {
+    const t = setUp();
+    await expect(t.go()).rejects.toThrow(/contribute --yes/);
+    expect(t.ran()).toBe(0);
+    expect(await t.go({ yes: true })).toMatchObject({ exit: 0, docker: true });
+  });
+
+  it("without Docker, explains the risk and takes nothing less than a clear yes", async () => {
+    const t = setUp();
+    const docker = async () => "Docker isn't installed.";
+    await expect(t.go({ docker, yes: true })).rejects.toThrow(/Nothing was run.*--without-docker/s);
+    for (const answer of ["y", "", "no"]) await expect(t.go({ docker, ...answers(answer) })).rejects.toThrow("Nothing was run.");
+    expect(t.said.join("\n")).toMatch(/could read your files and keys/);
+    expect(t.ran()).toBe(0);
+    expect(await t.go({ docker, ...answers("yes") })).toMatchObject({ docker: false });
+    // Not remembered: the next time asks again.
+    await expect(t.go({ docker, ...answers("") })).rejects.toThrow("Nothing was run.");
+    expect(await t.go({ docker, withoutDocker: true })).toMatchObject({ docker: false });
+  });
+
+  it("won't install a repo's packages on this computer", async () => {
+    const t = setUp();
+    await expect(t.go({ withoutDocker: true, runs: undefined })).rejects.toThrow(/won't install them on your computer/);
+  });
+
+  it("says clearly what it can't test, before anything runs or is asked", async () => {
+    const django = setUp([], { "manage.py": "import django", "requirements.txt": "django==5.2\n", "shop/urls.py": "from django.urls import path\n" });
+    const { asked, ask } = answers();
+    await expect(django.go({ ask })).rejects.toThrow(/can't test some-one\/notes.*None of its code was run.*Django.*sentinly init/s);
+    const postgres = setUp([], { ...EXPRESS, "package.json": JSON.stringify({ scripts: { start: "node server.js" }, dependencies: { express: "5", pg: "8" } }) });
+    await expect(postgres.go({ ask })).rejects.toThrow(/Postgres/);
+    const pages = setUp([], { "index.html": "<p>hi</p>" });
+    await expect(pages.go({ ask })).rejects.toThrow(/web pages/);
+    expect(asked).toEqual([]);
+    expect([django.ran(), postgres.ran(), pages.ran()]).toEqual([0, 0, 0]);
+  });
+
+  it("exits 1 with a hole, and saves everything outside the clone, for this account only", async () => {
+    const t = setUp([entry({})]);
+    const o = await t.go({ yes: true });
+    expect(o).toMatchObject({ exit: 1, repo: "some-one/notes", holes: [{ n: 1 }] });
+    const text = formatContribute(o);
+    expect(text).toMatch(/1 hole proved\n {2}1\. /);
+    expect(text).toContain("Nothing was sent to anyone");
+    expect(git(t.cwd, "status", "--porcelain")).toBe("");
+    expect(readdirSync(o.folder).sort()).toEqual(["agreed.json", "results.json", "runs", "sentinly.yml"]);
+    expect(JSON.parse(readFileSync(join(o.folder, "results.json"), "utf8"))).toMatchObject({ version: 1, repo: "some-one/notes", holes: [{ n: 1, action: "GET /notes/{id}" }] });
+    if (process.platform !== "win32") {
+      expect(statSync(o.folder).mode & 0o077).toBe(0);
+      expect(statSync(join(o.folder, "results.json")).mode & 0o077).toBe(0);
+    }
+  });
+
+  it("never calls it clean when something couldn't be tried", async () => {
+    const t = setUp();
+    const run = (over: object) => t.go({ yes: true, runs: (_repo, use) => use(async () => ({ ...tested([]), result: { ...tested([]).result, ...over } }) as Tested) });
+    const clean = await run({ skipped: [{ action: "POST /login", reason: "Sentinly's own sign-in action" }, { action: "POST /logout", reason: "would sign the test account out" }] });
+    expect(clean.untried).toEqual([]);
+    expect(formatContribute(clean)).toContain("No holes found");
+    const o = await run({ skipped: [{ action: "POST /notes/{id}/sticker", reason: "Sentinly couldn't work out what it expects. Give it a body under actions.bodies to have it tried" }] });
+    expect(o).toMatchObject({ exit: 0, untried: [{ action: "POST /notes/{id}/sticker", why: "Sentinly couldn't work out what it expects" }] });
+    const text = formatContribute(o);
+    expect(text).not.toContain("No holes found");
+    expect(text).toMatch(/Unsure: no hole proved for sure\n\n1 action Sentinly is unsure about, because nobody it signed in as got through\. There may be a hole in it\n {2}- POST \/notes\/\{id\}\/sticker: Sentinly couldn't work out what it expects\n/);
+  });
+
+  it("nor when nobody got through an action, its owner included", async () => {
+    const sticker = "POST /api/notes/{id}/sticker";
+    const t = (over: object) => ({ action: sticker, role: "user", target: "own", pass: "main", status: 400, result: "rejected", ...over });
+    const untried = (...tries: object[]) => untriedIn({ skipped: [], tries } as unknown as Parameters<typeof untriedIn>[0]);
+    const both = (over: object) => [t(over), t({ ...over, target: "other" }), t({ role: "anonymous", target: "none", status: 401, result: "denied" })];
+    const why = (over: object) => untried(...both(over)).map((u) => u.why);
+    expect(why({})).toEqual(["the app answered 400 to everybody, also on their own note, so Sentinly may not know what it expects"]);
+    expect(why({ status: 404, result: "denied" })).toEqual(["everybody was refused (404), also on their own note"]);
+    expect(why({ status: 403, result: "denied" })).toEqual(["everybody was refused (403), also on their own note"]);
+    expect(why({ status: 200, result: "unclear", readBack: "unchanged", noEffect: true })).toEqual(["the app answered 200 to everybody and nothing changed, not even on their own note"]);
+    expect(untried(...both({ status: 200, result: "unclear" }), t({ pass: "extra_fields", status: 200, result: "allowed" }))).toHaveLength(1);
+    expect(why({ status: 429, result: "skipped", reason: "still rate limited (429) after waiting and trying again" })).toEqual(["still rate limited (429) after waiting and trying again"]);
+    expect(why({ status: undefined, result: "error", reason: "no answer within 10 seconds" })).toEqual(["no answer within 10 seconds"]);
+    expect(untried(t({ action: "GET /admin/stats", target: "none", status: 403, result: "denied" }))).toEqual([{ action: "GET /admin/stats", why: "everybody was refused (403)" }]);
+    // Said in the terminal and in --json.
+    const run = setUp();
+    const o = await run.go({ yes: true, runs: (_repo, use) => use(async () => ({ ...tested([]), result: { ...tested([]).result, tries: both({ status: 404, result: "denied" }) } }) as unknown as Tested) });
+    expect(JSON.parse(readFileSync(join(o.folder, "results.json"), "utf8"))).toMatchObject({ untried: [{ action: sticker, why: "everybody was refused (404), also on their own note" }] });
+    const text = formatContribute(o);
+    expect(text).toMatch(/Unsure: no hole proved for sure\n\n1 action .*\n {2}- POST \/api\/notes\/\{id\}\/sticker: everybody was refused \(404\), also on their own note\n/);
+    expect(text).not.toContain("No holes found");
+  });
+
+  it("and says nothing about an action somebody got through, or one with nothing in it", () => {
+    const t = (over: object) => ({ action: "PATCH /notes/{id}", role: "user", target: "own", pass: "main", status: 404, result: "denied", ...over });
+    const untried = (...tries: object[]) => untriedIn({ skipped: [], tries } as unknown as Parameters<typeof untriedIn>[0]);
+    expect(untried(t({}), t({ role: "admin", status: 200, result: "allowed" }))).toEqual([]);
+    expect(untried(t({ target: "other", ownerStatus: 200 }))).toEqual([]);
+    expect(untried(t({ target: "other", ownerStatus: 404 }))).toHaveLength(1);
+    // Nobody signed in was tried.
+    expect(untried(t({ role: "anonymous", target: "none" }))).toEqual([]);
+    // What rules refuse can be read in them.
+    expect(untried(t({ op: "update" }))).toEqual([]);
+    const page = { action: "GET /welcome", target: "none", status: 200, reason: SAME_PAGE };
+    expect(untried(t(page))).toEqual([]);
+    expect(untried(t({ ...page, action: "GET /notes/{id}/print", target: "own" }))).toHaveLength(1);
+    expect(untried(t({ action: "GET /", target: "none", status: 302, result: "other" }))).toEqual([]);
+  });
+
+  it("nor when only the code that reads a record can say if it's a hole", async () => {
+    const t = setUp();
+    const half = entry({ action: "create /questions", op: "create", target: "own", pass: "half", colour: "yellow", stuck: ["jobId"], why: "unsure: the rule accepts it without jobId, and backend code that reads it may fail", rule: { file: "firestore.rules", line: 9, allow: "allow create: if true", fix: "Name the fields that have to be there." } } as Partial<LockEntry>);
+    const text = formatContribute(await t.go({ yes: true, runs: (_repo, use) => use(async () => ({ ...tested([half]), firebase: true })) }));
+    expect(text).toMatch(/Unsure: no hole proved for sure\n\n1 result Sentinly is unsure about: /);
+    expect(text).not.toMatch(/No holes found|smaller thing/);
+  });
+
+  it("without Docker, tests the real app twice on fresh copies and leaves the clone alone", async () => {
+    const cwd = clone(smallApp(TASKS()));
+    const o = await runContribute({ cwd, home: tempDir(), withoutDocker: true });
+    expect(o.holes.map((h) => h.action)).toEqual(["DELETE /tasks/{id}"]);
+    expect(git(cwd, "status", "--porcelain")).toBe("");
+  }, 120_000);
+});

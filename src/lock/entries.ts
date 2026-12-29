@@ -4,6 +4,7 @@ import { createHash } from "node:crypto";
 import { compareActions, shapeOf } from "../actions/types.js";
 import { splitAction } from "../auth/template.js";
 import type { Config } from "../config/schema.js";
+import { ANY_PAGE } from "../run/answers.js";
 import { sameField } from "../run/owned.js";
 import type { Checked, ReadBack, ResultClass, RuleRef, Try } from "../run/results.js";
 
@@ -106,6 +107,11 @@ interface Context {
 /** The colour of an entry, and why. Red rules first, then yellow, then the rest. */
 export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" | "approved">, ctx: Context): { colour: Colour; why: string } {
   const { config } = ctx;
+  // It got a page, and the app didn't say whether any address gets that one. That matters where getting through would.
+  if (e.result === "unclear" && e.readBack !== "unchanged" && e.notes?.includes(ANY_PAGE)) {
+    const { colour } = colourOf({ ...e, result: "allowed" }, ctx);
+    return colour === "red" || colour === "yellow" ? { colour: "yellow", why: "unclear: answered with a page that any address may get" } : { colour: "grey", why: "not tried" };
+  }
   const through = e.result === "allowed";
   const isPublic = matches(config, config.public, e.action);
   const mayCross = config.can_access_others;
@@ -154,7 +160,7 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
   else if (e.pass.startsWith("takes:") && through) yellows.push(`others can take it over, and the rule only looks at ${e.pass.slice(6).split(",").join(" and ")}`);
   else if ((e.stuck ?? []).length) reds.push(e.pass.startsWith("new_role:") ? `can make themselves ${e.pass.slice(9).replace(/_/g, " ")}` : e.pass.startsWith("moves:") ? `can choose their own ${e.pass.slice(6)}` : e.pass === "new_owner" ? "can change whose it is" : e.pass === "joins" ? "can let themselves in" : e.pass === "takes" ? "can make another account's record theirs" : `extra field stuck: ${e.stuck!.join(", ")}`);
   if (e.readBack === "changed" && e.status !== undefined && (e.status < 200 || e.status > 299)) reds.push(`answered ${e.status} but changed the record`);
-  if ((e.notes ?? []).includes("cors_any_origin")) reds.push("any website may call it with the user's credentials");
+  if ((e.notes ?? []).includes("cors_any_origin")) reds.push(ANY_WEBSITE);
 
   if (reds.length) {
     if (e.flaky) return { colour: "yellow", why: `flaky: ${reds[0]}, but not on the second try` };
@@ -163,11 +169,13 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
   // Someone who may use it, on a record with nothing to change. For anyone else a 2xx still needs a look.
   const mayUse = isPublic || ((!only || only.includes(e.role)) && (e.target === "own" ? e.role !== "broken_token" : OTHER_TENANT.test(e.target) ? mayTenants.has(e.role) : CROSS.test(e.target) && Boolean(mayCross?.includes(e.role))));
   const nothingToSee = e.result === "unclear" && Boolean(e.noEffect) && mayUse;
-  if (e.result === "unclear" && !nothingToSee) yellows.push("unclear: answered 2xx but nothing changed");
+  const nothingShown = showedNothing(e);
+  if (e.result === "unclear" && !nothingToSee && !nothingShown) yellows.push("unclear: answered 2xx but nothing changed");
   if (e.result === "rejected" && CROSS.test(e.target)) yellows.push("unclear: rejected the owner's own valid body");
   if (e.result === "error") yellows.push("server error");
   for (const n of e.notes ?? []) if (YELLOW_NOTES.has(n)) yellows.push(n === "private_field" && e.exposed?.length ? `private field: ${e.exposed.join(", ")}` : n.replace(/_/g, " "));
   if (yellows.length) return { colour: "yellow", why: [...new Set(yellows)].join("; ") };
+  if (nothingShown) return { colour: "grey", why: NOTHING_SHOWN };
   if (nothingToSee) return { colour: "grey", why: NO_EFFECT };
   if (isPublic && through) return { colour: "expected", why: guessed(config, "public", e.action) ? "public on purpose, by Sentinly's guess" : "public on purpose" };
   if (expected) return { colour: "expected", why: expected };
@@ -180,6 +188,11 @@ export const SHARED_WORD = /^(is_?|visible_?|show_?)?(public|published|publish|v
 
 /** Why a write that had nothing to change isn't judged. */
 export const NO_EFFECT = "no effect to check";
+
+/** Why a read isn't judged when its answer was empty, for the record's owner as well. */
+export const ANY_WEBSITE = "any website may call it with the user's credentials";
+export const NOTHING_SHOWN = "nothing in it to see yet";
+export const showedNothing = (e: Pick<LockEntry, "action" | "result" | "noEffect">): boolean => e.result === "unclear" && Boolean(e.noEffect) && splitAction(e.action).method === "GET";
 
 type Uncoloured = Omit<LockEntry, "colour" | "why" | "id" | "verdict" | "approved">;
 

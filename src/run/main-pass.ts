@@ -8,9 +8,9 @@ import type { LoadedConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
 import type { Journal } from "./journal.js";
-import { classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, retryAfterMs } from "./answers.js";
+import { ANY_PAGE, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
-import { comparedFields, compareRecord, fieldsOf, findLeaks, type Marked, type Try, type TryRequest } from "./results.js";
+import { classify, comparedFields, compareRecord, fieldsOf, findLeaks, type Marked, type Try, type TryRequest } from "./results.js";
 
 export const ANONYMOUS = "anonymous";
 export const SIGNED_OUT = "signed out";
@@ -538,6 +538,27 @@ export class MainPass {
     }
   }
 
+  /** The pages made-up addresses get, by who asked for which. */
+  private readonly unknown = new Map<string, Promise<HttpResponse | undefined>>();
+
+  /**
+   * An app with pages often sends the same one for any address it doesn't know, with a 200. A request that got
+   * the page a made-up address gets never reached the action, so it wasn't let in. Asked right away, before an
+   * app that limits requests stops answering. Nothing is sent along. Undefined when it can't be told.
+   *
+   * Only a word of the route is made up, never what's in a {placeholder}: another id still reaches the
+   * action, which can answer "Deleted" to any id at all.
+   */
+  private async isUnknownPage(action: FoundAction, caller: Caller, request: TryRequest, headers: Record<string, string> | undefined, answer: HttpResponse): Promise<boolean | undefined> {
+    if (!/html/i.test(answer.headers.get("content-type") ?? "")) return false;
+    const path = madeUpAddress(action.path, request.path);
+    if (path === undefined) return false;
+    const key = `${labelOf(caller)} ${request.method} ${path} ${JSON.stringify(headers ?? {})}`;
+    if (!this.unknown.has(key)) this.unknown.set(key, this.send(caller, request.method, path, undefined, headers));
+    const other = await this.unknown.get(key);
+    return other && other.status !== 429 ? pageOf(other) === pageOf(answer) : undefined;
+  }
+
   protected async attempt(
     action: FoundAction,
     caller: Caller,
@@ -572,6 +593,18 @@ export class MainPass {
       entry.fields = fieldsOf(answer.json);
       entry.leaks = findLeaks(`${answer.text}\n${headersText(answer.headers)}`, this.marked, exclude);
       if (entry.leaks.length) entry.theirs = theirFields(answer, this.marked, exclude);
+      if (entry.result === "allowed" && !entry.leaks.length) {
+        const unknown = await this.isUnknownPage(action, options.as ?? caller, request, options.headers, answer);
+        if (unknown) {
+          entry.result = classify(404);
+          entry.reason = SAME_PAGE;
+        } else if (unknown === undefined) {
+          // It may have got through, so it isn't "not tried" either. A write is still read back.
+          entry.result = "unclear";
+          entry.notes = [ANY_PAGE];
+          entry.reason = "answered with a page, and the app didn't answer when asked whether any address gets that one";
+        }
+      }
       if (answer.status === 429) {
         entry.result = "skipped";
         entry.reason = "still rate limited (429) after waiting and trying again";
@@ -759,18 +792,47 @@ export class MainPass {
     return answer ? { status: answer.status, json: answer.json } : undefined;
   }
 
+  /**
+   * A record as its owner sees it. An app that can't show one by itself often lists them, so then it's looked
+   * up in the list. One that isn't in there reads as gone.
+   */
+  protected async lookAt(rec: RecordRef): Promise<{ status: number; json: unknown } | undefined> {
+    if (this.readerFor(rec.resource)) return this.readRecord(rec);
+    const list = this.listFor(rec.resource);
+    const who = this.sessions.get(rec.owner);
+    if (!list || !who) return undefined;
+    const answer = await this.send(who, "GET", this.withQuery(list, list.path, this.markerFor(rec.owner)));
+    if (!answer || answer.status < 200 || answer.status > 299) return undefined;
+    const lists = [answer.json, ...(answer.json !== null && typeof answer.json === "object" ? Object.values(answer.json) : [])].filter(Array.isArray) as unknown[][];
+    if (!lists.length) return undefined;
+    const field = this.config.resources[rec.resource]!.id_field.split(".").pop()!;
+    const found = lists.flat().find((x) => String(readId(x, field)) === String(rec.id));
+    return found === undefined ? { status: 404, json: undefined } : { status: answer.status, json: found };
+  }
+
+  /** The action that lists a resource: a read of the address it's made at. */
+  private listFor(resource: string): FoundAction | undefined {
+    const res = this.config.resources[resource];
+    if (!res || res.parent) return undefined;
+    const shape = shapeOf("GET", splitAction(res.create).path);
+    return this.actions.find((a) => a.kind === "plain" && a.method === "GET" && shapeOf("GET", a.path) === shape);
+  }
+
   /** After a write, read the record back and correct the result: a 2xx that changed nothing is unclear, a refusal that changed it got through. */
   protected async readBack(entry: Try, rec: RecordRef, before: { status: number; json: unknown } | undefined, body: unknown, action: FoundAction): Promise<void> {
     if (entry.result === "skipped" || entry.status === undefined) return;
-    const after = await this.readRecord(rec);
+    const after = await this.lookAt(rec);
     entry.readBack = compareRecord(before, after, body);
+    const reader = this.readerFor(rec.resource);
+    // A list often leaves fields out. What was sent may have been saved in one of those.
+    if (!reader && entry.readBack === "unchanged" && comparedFields(before?.json, body).unseen.length) entry.readBack = "unknown";
     if (entry.readBack === "changed" || entry.readBack === "gone") {
       if (entry.result !== "allowed") entry.result = "allowed";
     } else if (entry.readBack === "unchanged" && entry.result === "allowed") {
       entry.result = "unclear";
       const { fields, unseen } = comparedFields(before?.json, body);
       const children = Object.entries(this.config.resources).filter(([, r]) => r.parent === rec.resource).map(([name]) => name);
-      entry.checked = { read: this.readerFor(rec.resource)!.key, fields, ...(unseen.length ? { unseen } : {}), ...(children.length ? { children } : {}) };
+      entry.checked = { read: (reader ?? this.listFor(rec.resource)!).key, fields, ...(unseen.length ? { unseen } : {}), ...(children.length ? { children } : {}) };
       if (this.ownerNoEffect.has(`${action.key}|${rec.owner}`)) entry.noEffect = true;
     }
   }
@@ -802,13 +864,13 @@ export class MainPass {
     let status: number | undefined;
     if (target) {
       const body = this.bodyFor(action, this.writeMarker(owner.label));
-      const before = fresh ? await this.readRecord(target) : undefined;
+      const before = fresh ? await this.lookAt(target) : undefined;
       const answer = await this.send(this.sessions.get(owner.label), action.method, this.recordPath(action, target), body);
       status = answer?.status;
       if (answer && status! >= 200 && status! <= 299) for (const s of secretsIn(answer.json)) this.noteOf(s, this.recordOwner(owner).label, action);
       // A delete, or a new value for a field, that did nothing isn't "nothing to change": it didn't work.
       if (answer && classifyAnswer(answer, this.config.denied_when) === "allowed" && before && action.method !== "DELETE" && !comparedFields(before.json, body).asked) {
-        if (compareRecord(before, await this.readRecord(target), body) === "unchanged") this.ownerNoEffect.add(key);
+        if (compareRecord(before, await this.lookAt(target), body) === "unchanged") this.ownerNoEffect.add(key);
       }
     }
     this.ownerStatus.set(key, status);
@@ -851,7 +913,7 @@ export class MainPass {
       this.skip(action, caller, target, `couldn't make a fresh ${action.resource} record for ${owner.label}`, owner.label);
       return undefined;
     }
-    const before = fresh ? await this.readRecord(aimed) : undefined;
+    const before = fresh ? await this.lookAt(aimed) : undefined;
     const body = "body" in options ? options.body : this.bodyFor(action, fresh ? this.writeMarker(owner.label) : this.markerFor(owner.label));
     const path = options.path ? options.path(aimed) : this.recordPath(action, aimed);
     const { entry } = await this.attempt(action, caller, target, owner.label, { method: options.method ?? action.method, path, ...(body === undefined ? {} : { body }) }, ownerStatus, options);

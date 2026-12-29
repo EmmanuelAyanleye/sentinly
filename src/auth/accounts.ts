@@ -14,7 +14,7 @@ import { HelperError } from "../helpers/python.js";
 import { csrfHeaders, CsrfError, fetchCsrf } from "./csrf.js";
 import { signIn, SignInError, type Credentials } from "./signin.js";
 import { fillPath, fillValue, readField, readId, splitAction } from "./template.js";
-import { testEmail } from "./test-email.js";
+import { testEmail, usernameOf } from "./test-email.js";
 import { setRole } from "../copy/database.js";
 
 export interface TestAccount extends Credentials {
@@ -160,7 +160,7 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
     for (const { index, tenant } of slots(config)) {
       const email = testEmail(role, index, runId);
       const orgId = orgIds[tenant];
-      const vars = { email, password: signupPassword(loaded.dir, runId, email), role, tenant, ...(orgId === undefined ? {} : { org_id: orgId }) };
+      const vars = { email, username: usernameOf(email), password: signupPassword(loaded.dir, runId, email), role, tenant, ...(orgId === undefined ? {} : { org_id: orgId }) };
       const who = label(role, index, tenant);
 
       const signup = splitAction(acc.signup);
