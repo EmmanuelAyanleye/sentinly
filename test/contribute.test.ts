@@ -191,7 +191,7 @@ describe("sentinly contribute", () => {
 
   it("nor when only the code that reads a record can say if it's a hole", async () => {
     const t = setUp();
-    const half = entry({ action: "create /questions", op: "create", target: "own", pass: "half", colour: "yellow", stuck: ["jobId"], why: "unsure: the rule accepts it without jobId, and backend code that reads it may fail", rule: { file: "firestore.rules", line: 9 } } as Partial<LockEntry>);
+    const half = entry({ action: "create /questions", op: "create", target: "own", pass: "half", colour: "yellow", stuck: ["jobId"], why: "unsure: the rule accepts it without jobId, and backend code that reads it may fail", rule: { file: "firestore.rules", line: 9, allow: "allow create: if true", fix: "Name the fields that have to be there." } } as Partial<LockEntry>);
     const text = formatContribute(await t.go({ yes: true, runs: (_repo, use) => use(async () => ({ ...tested([half]), firebase: true })) }));
     expect(text).toMatch(/Unsure: no hole proved for sure\n\n1 result Sentinly is unsure about: /);
     expect(text).not.toMatch(/No holes found|smaller thing/);
