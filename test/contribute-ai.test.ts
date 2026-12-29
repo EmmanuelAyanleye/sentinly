@@ -201,7 +201,7 @@ describe("AI in reading a project's functions", () => {
     expect(fake!.draft.proof).toContain("wrote `faqs/1`, which anybody can read");
     expect(fake!.draft.credit).toContain("An AI (small) suggested trying this");
     expect(stop!.draft.proof).toContain("failed: `TypeError: no text`");
-    expect(stop!.draft.fix).toContain("have `publish` go on with the next one");
+    expect(stop!.draft.fix).toContain("have `publish` (`functions/index.js` line 1) go on with the next one");
     expect(stop!.draft.steps.lines.at(-2)!.code).toContain('(cd functions && FIRESTORE_EMULATOR_HOST=localhost:8080');
   });
 

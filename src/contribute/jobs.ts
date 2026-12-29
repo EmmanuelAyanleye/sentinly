@@ -3,6 +3,7 @@
 import { parse } from "yaml";
 import type { Idea } from "../ai/ideas.js";
 import type { Case, JobIdea, Shown } from "../firebase/backend.js";
+import { codeIn } from "../firebase/code.js";
 import { functionFolders } from "../firebase/project.js";
 import { entryId, entryKey, type LockEntry } from "../lock/entries.js";
 import type { RuleRef, Try } from "../run/results.js";
@@ -54,11 +55,20 @@ export const withJobs = (t: Tested, more: Array<{ entry: LockEntry; try: Try }>)
   result: { ...t.result, tries: [...t.result.tries, ...more.map((m) => m.try)] },
 });
 
+/** Where a function is written, when that's in one place. */
+export function writtenAt(files: Map<string, string>, folder: string, run: string): { file: string; line: number } | undefined {
+  const name = run.split(/[-.]/).at(-1)!.replace(/\$/g, "\\$");
+  const makes = new RegExp(`(?:exports\\.|\\b(?:const|let|var)\\s+|^\\s*)${name}\\s*[=:](?!=)|\\bfunction\\s+${name}\\s*\\(`);
+  const found = [...files].filter(([file]) => folder === "." || file.startsWith(`${folder}/`)).flatMap(([file, text]) => text.split("\n").flatMap((l, i) => (makes.test(l) ? [{ file, line: i + 1 }] : [])));
+  return found.length === 1 ? found[0] : undefined;
+}
+
 /** Every idea about a function, twice. Whatever goes wrong with that leaves the results as they were. */
 export async function tryJobs(ideas: Idea[], first: Tested, second: Tested, files: string, backend: Backend | undefined, log: (l: string) => void): Promise<Further & { jobs: SavedJob[] }> {
   const tried: Tried[] = [];
   const told = (i: Idea, what: string, result: Tried["result"]) => tried.push({ why: i.why, ...(i.place ? { place: i.place } : {}), what, result });
   const folders = functionFolders(files);
+  const code = codeIn(files);
   const rules = (parse(first.config) as { firebase?: { rules?: string } } | null)?.firebase?.rules ?? "firestore.rules";
   const todo = new Map<string, Array<{ from: Idea; idea: JobIdea; at: NonNullable<ReturnType<typeof ruleFor>> }>>();
   for (const from of ideas) {
@@ -95,6 +105,8 @@ export async function tryJobs(ideas: Idea[], first: Tested, second: Tested, file
         told(from, why.why, "untested");
         continue;
       }
+      const written = writtenAt(code, folder, idea.run);
+      for (const c of [a, b]) if (c.result === "shown" && written) c.shown.at = written;
       const [x, y] = [asResult(idea, a, at)!, asResult(idea, b, at)!];
       const key = entryKey(x.entry);
       if (a.result === "shown" && b.result === "shown") {

@@ -44,6 +44,8 @@ export interface Shown {
   run: string;
   /** The folder the functions are in. */
   folder?: string;
+  /** Where the function is written. */
+  at?: { file: string; line: number };
   tries: JobIdea["tries"];
   /** What was in the database before, past the rules. */
   needs: Doc[];

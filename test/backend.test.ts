@@ -7,6 +7,7 @@ import { CantRunError, jobsIn, paramsIn, plainOf, saysWho, tryIdea, type Case, t
 import { fieldsToWire, type Answer, type Asker, type Wire } from "../src/firebase/emulator.js";
 import { functionFolders } from "../src/firebase/project.js";
 import type { Data } from "../src/firebase/solve.js";
+import { writtenAt } from "../src/contribute/jobs.js";
 import { tempDir } from "./helpers.js";
 
 type Docs = Map<string, Record<string, Wire>>;
@@ -132,6 +133,13 @@ describe("the small parts", () => {
     expect(functionFolders(dir)).toEqual(["api"]);
     writeFileSync(join(dir, "firebase.json"), "{}");
     expect(functionFolders(dir)).toEqual(["functions"]);
+  });
+  it("finds where a function is written, when that's one place", () => {
+    const code = new Map([["functions/index.js", "const a = 1;\nexports.publish = onSchedule(x);\npublish();"], ["src/app.js", "const publish = () => {};"]]);
+    expect(writtenAt(code, "functions", "publish")).toEqual({ file: "functions/index.js", line: 2 });
+    expect(writtenAt(code, ".", "publish")).toBeUndefined();
+    expect(writtenAt(code, "functions", "nothere")).toBeUndefined();
+    expect(writtenAt(new Map([["functions/mail.ts", "export const send = onDocumentCreated(y);"]]), "functions", "mail-send")).toEqual({ file: "functions/mail.ts", line: 1 });
   });
   it("takes an idea about a function only when it can be tried", () => {
     const files = new Map([["functions/index.js", "a\nb\nc"]]);

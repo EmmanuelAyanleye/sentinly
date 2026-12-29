@@ -140,7 +140,9 @@ function theFix(input: DraftInput): string {
   const { finding: f, place } = input;
   const rule = f.rule;
   const [kind, fn] = [f.entries[0]!.pass.split(":")[0]!, f.entries[0]!.pass.slice(f.entries[0]!.pass.indexOf(":") + 1)];
-  const inCode = kind === "fakes" ? `\n\nAnd in \`${fn}\`, write the fields it needs one by one, and not all that's in the record.` : kind === "stops" || kind === "breaks" ? `\n\nAnd have \`${fn}\` go on with the next one when it can't use a record, so one of them can't hold up the rest.` : "";
+  const at = input.found?.shown?.at;
+  const inFile = at ? ` (\`${at.file}\` line ${at.line})` : "";
+  const inCode = kind === "fakes" ? `\n\nAnd in \`${fn}\`${inFile}, write the fields it needs one by one, and not all that's in the record.` : kind === "stops" || kind === "breaks" ? `\n\nAnd have \`${fn}\`${inFile} go on with the next one when it can't use a record, so one of them can't hold up the rest.` : "";
   if (rule) return `In \`${rule.file}\` line ${rule.line}, which now says \`${rule.allow}\`:${rule.fix.includes("\n") || /^allow\b/.test(rule.fix) ? `\n\n\`\`\`\n${rule.fix}\n\`\`\`` : ` ${rule.fix}`}${inCode}`;
   // What's for somebody's own sentinly.yml is no use to a maintainer.
   const hint = f.hint.split(/(?<=\.)\s+/).filter((s) => !/sentinly/i.test(s)).join(" ") || "Check who's asking before answering.";
