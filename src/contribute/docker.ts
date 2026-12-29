@@ -110,18 +110,26 @@ function docker(args: string[], options: DockerOptions = {}): Promise<Ran> {
   });
 }
 
-/** Remove the containers whose mark this says yes to, with their volumes. */
-async function removeContainers(which: (mark: string) => boolean): Promise<void> {
+/** How long to wait for Docker to remove something. After that it's left to the next run. */
+const PATIENCE = 60_000;
+
+/** The containers whose mark this says yes to. */
+async function containersOf(which: (mark: string) => boolean): Promise<string[]> {
   const list = await docker(["ps", "-a", "--filter", `label=${LABEL}`, "--format", `{{.ID}} {{.Label "${LABEL}"}}`], { last: true, minutes: 1 });
-  if (list.code !== 0) return;
-  const ids = list.output.split("\n").map((l) => l.trim().split(" ")).filter(([id, mark]) => id && mark && which(mark)).map(([id]) => id!);
-  if (ids.length) await docker(["rm", "-f", "-v", ...ids], { last: true, minutes: 2 });
+  if (list.code !== 0) return [];
+  return list.output.split("\n").map((l) => l.trim().split(" ")).filter(([id, mark]) => id && mark && which(mark)).map(([id]) => id!);
+}
+
+/** Remove them, with their volumes. A busy Docker says it's done while it's still removing one, so they're looked for until they're gone. */
+async function removeContainers(which: (mark: string) => boolean): Promise<void> {
+  const until = Date.now() + PATIENCE;
+  for (let left = await containersOf(which); left.length && Date.now() < until; left = await containersOf(which)) {
+    await docker(["rm", "-f", "-v", ...left], { last: true, minutes: 2 });
+    await new Promise((ok) => setTimeout(ok, 200));
+  }
 }
 
 const SIGNALS = [["SIGINT", 2], ["SIGTERM", 15], ["SIGHUP", 1]] as const;
-/** How long a stop waits for Docker. After that it does what it can and ends. */
-const PATIENCE = 60_000;
-
 /** On Ctrl+C: let the last docker command return, and only then remove this run's containers. Before that there may be one more to come. */
 function stopInOrder(mark: string, log: (l: string) => void): () => void {
   let since = 0;
