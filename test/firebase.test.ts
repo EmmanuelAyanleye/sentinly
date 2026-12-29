@@ -464,6 +464,20 @@ process.on("SIGINT", () => process.exit(0));
     expect(c.started()).toHaveLength(2);
   });
 
+  // The CLI looks at the port first. When it's taken right after that, only the emulator's own log says so.
+  it.skipIf(process.platform === "win32")("tries again when the emulator itself found its port taken", async () => {
+    const c = cli(`if (fs.readFileSync(log, "utf8").trim().split("\\n").length === 1) { fs.writeFileSync("firestore-debug.log", "SEVERE: Exiting due to unexpected exception.\\njava.net.BindException: Address already in use\\n"); console.error("⚠  firestore: Fatal error occurred: \\n   Firestore Emulator has exited with code: 1, \\n   stopping all running emulators"); process.exit(1); }`);
+    const emulator = await real.startEmulator("rules", c.tools, () => {}, { ...process.env, HOME: c.dir });
+    await emulator.stop();
+    expect(c.started()).toHaveLength(2);
+  });
+
+  it.skipIf(process.platform === "win32")("passes on what the emulator wrote in its own log", async () => {
+    const c = cli(`fs.writeFileSync("firestore-debug.log", "INFO: hello\\nSEVERE: Exiting due to unexpected exception.\\njava.lang.OutOfMemoryError: Java heap space\\n"); console.error("Fatal error occurred: \\n   Firestore Emulator has exited with code: 1"); process.exit(1);`);
+    await expect(real.startEmulator("rules", c.tools, () => {}, { ...process.env, HOME: c.dir })).rejects.toThrow("Firebase's emulator didn't start. It said: java.lang.OutOfMemoryError: Java heap space");
+    expect(c.started()).toHaveLength(1);
+  });
+
   it.skipIf(process.platform === "win32")("passes on why it didn't start", async () => {
     const c = cli(`console.error("Error: something odd failed"); process.exit(1);`);
     await expect(real.startEmulator("rules", c.tools, () => {}, { ...process.env, HOME: c.dir })).rejects.toThrow("Firebase's emulator didn't start. It said: something odd failed");

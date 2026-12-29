@@ -120,7 +120,16 @@ const VERBS = {
   change: /\b(edit\w*|updat\w*|chang\w*|modif\w*|overwrit\w*|replac\w*|tamper\w*|set(s|ting)?|promot\w*|escalat\w*|giv(e|es|ing)|becom\w*|creat\w*|add\w*)\b/i,
 };
 
+/** What people call a job that stopped, and something in a name that isn't theirs. */
+const STOPS = /\b(crash\w*|fail\w*|stop(s|ped|ping)?|stuck|block\w*|break(s|ing)?|broken?|hang(s|ing)?|throw\w*|exceptions?|errors?|denial[- ]of[- ]service|dos)\b/i;
+const BAD_ONE = /\b(missing|undefined|null|empty|without|invalid|malformed|bad|one (record|document|item|entry))\b/i;
+const FAKES = /\b(impersonat\w*|forg(e[sd]?|ing|ery)|fak(e[sd]?|ing)|spoof\w*|on behalf|(some|any)(one|body)( else)?'s name|(an)?other \w+'s name|as (another|somebody|someone|any)\b|mass[- ]assign\w+)/i;
+
 interface Wanted {
+  /** With one of the project's functions: what it works on. The noun is the function then. */
+  around?: RegExp;
+  /** Without this it's only related: a function fails for more than one reason. */
+  needs?: RegExp;
   noun: string;
   nounRe: RegExp;
   path: string;
@@ -130,18 +139,27 @@ interface Wanted {
   kind: RegExp;
 }
 
+const nounOf = (noun: string): RegExp => new RegExp(`\\b${escaped(noun.toLowerCase()).split(/[\s_-]+/).join("[\\s_-]?").replace(/y$/, "(?:y|ie)")}(?:s|es)?\\b`, "i");
+
 /** What somebody who reported this would have written about. */
 export function wantedFor(f: Pick<Finding, "action" | "entries">): Wanted {
   const e = f.entries[0]!;
   const { method, path } = splitAction(f.action);
   const { noun } = partsOf(f.action);
-  const words = escaped(noun.toLowerCase()).split(/[\s_-]+/).join("[\\s_-]?");
+  const [, job, fn] = /^(fakes|stops|breaks):(.+)$/.exec(e.pass) ?? [];
+  if (fn) {
+    const last = fn.split(/[-.]/).at(-1)!;
+    const fields = (e.stuck ?? []).map(escaped).join("|");
+    const about = new RegExp(`\\b${escaped(last).replace(/(?<=[a-z\d])(?=[A-Z])/g, "[\\s_-]?")}\\b`, "i");
+    const kind = job === "fakes" ? FAKES : STOPS;
+    return { noun: last, nounRe: about, around: nounOf(noun), path: "", pathRe: /(?!)/, method, verb: kind, kind, ...(job === "fakes" ? {} : { needs: fields ? new RegExp(`${BAD_ONE.source}|\\b(${fields})\\b`, "i") : BAD_ONE }) };
+  }
   const parts = bare(path).split("/").map((s) => (/^[{:]/.test(s) ? "[^/\\s\"'`)]+" : escaped(s)));
   const does = e.op ? { get: "read", list: "read", create: "change", update: "change", delete: "delete" }[e.op] : { GET: "read", HEAD: "read", DELETE: "delete" }[method] ?? "change";
   const fixed = bare(path).split("/").filter((s) => s && !/^[{:]/.test(s));
   return {
     noun,
-    nounRe: new RegExp(`\\b${words.replace(/y$/, "(?:y|ie)")}(?:s|es)?\\b`, "i"),
+    nounRe: nounOf(noun),
     path: `/${fixed.join("/")}`,
     // /api/notes/12 is the same action as /api/notes/{id}, and not as /api/notes or /api/notes/12/files.
     pathRe: new RegExp(`${parts.join("/")}(?![\\w/{:-])`, "i"),
@@ -164,7 +182,8 @@ export function closeness(w: Wanted, title: string, body: string): { state: "rep
   const same = w.verb.test(all);
   const score = (samePath ? 4 : at ? 1 : 0) + (titled ? 2 : named ? 1 : 0) + (wrongTitled ? 3 : wrong ? 2 : 0) + (w.verb.test(title) ? 1 : 0);
   if (samePath && wrong && (w.verb.test(title) || before === w.method || (same && wrongTitled))) return { state: "reported", score };
-  if (titled && wrongTitled && w.verb.test(title)) return { state: "reported", score };
+  if (titled && wrongTitled && w.verb.test(title) && (!w.needs || w.needs.test(all))) return { state: "reported", score };
+  if (w.around?.test(title) && wrongTitled) return { state: "related", score: score + 1 };
   if (wrong && (at || titled || (named && wrongTitled))) return { state: "related", score };
   if (at || titled) return { state: "near", score };
   return { state: "no", score: 0 };
@@ -235,7 +254,7 @@ export async function lookOnGitHub(repo: { owner: string; repo: string }, commit
     if (!whole && !looked.problem) {
       const w = wantedFor(f);
       try {
-        for (const words of [forSearch(w.noun), ...(w.path.length > 4 ? [`"${forSearch(w.path)}"`] : [])]) {
+        for (const words of [forSearch(w.noun), ...(w.around ? [forSearch(partsOf(f.action).noun)] : []), ...(w.path.length > 4 ? [`"${forSearch(w.path)}"`] : [])]) {
           for (const kind of ["issue", "pull-request"]) {
             const q = `repo:${repo.owner}/${repo.repo} is:${kind} ${words}`;
             if (asked.has(q)) continue;

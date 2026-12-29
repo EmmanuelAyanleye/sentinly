@@ -7,6 +7,8 @@ import { basename, dirname, join, posix, relative, resolve, sep } from "node:pat
 
 /** Something the developer has to know or do. The message is the whole story. */
 export class ContributeError extends Error {}
+/** It couldn't be started. With another command or folder it may be. */
+export class NotStartedError extends ContributeError {}
 /** The packages didn't install. Another version of Node may do better. */
 export class InstallError extends ContributeError {}
 

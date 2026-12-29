@@ -11,4 +11,4 @@ cd demos/firebase-jobs
 npx sentinly
 ```
 
-Sentinly tests the rules. It doesn't run the function.
+Sentinly tests the rules. It doesn't run the function, except with `npx sentinly contribute`, Docker and an AI key: then it can show what J2 and J3 do to other people.

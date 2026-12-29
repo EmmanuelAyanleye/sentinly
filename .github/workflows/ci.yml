@@ -183,6 +183,10 @@ jobs:
       - run: node e2e/contribute-checks.mjs drafts
       # Fixes for what's found: real ones pass, and ones that only look like it don't.
       - run: node e2e/contribute-checks.mjs fixes
+      # What an AI key adds, with somebody answering in the AI's place.
+      - run: node e2e/contribute-checks.mjs ai
+      # And a project's own Firebase functions, run in Docker on a bad record. Its drafts need the emulator here too.
+      - run: node e2e/contribute-checks.mjs functions
 
   # sentinly contribute, with real Docker: what's planted is found, and an app that snoops gets nothing.
   contribute:

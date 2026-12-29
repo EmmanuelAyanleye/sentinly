@@ -51,3 +51,13 @@ export function whereTo(input: { github?: { owner: string; repo: string }; harml
   const say = "The project has no private way to report this. Open this link to ask for one: the issue says nothing about what you found. Send the draft once they answer.";
   return { kind: "ask", say, url: rules.issues.blank ? `${at}/issues/new?${query(ASK)}` : `${at}/issues/new/choose`, text: ASK.body };
 }
+
+/** The same place, for a draft in other words: an issue that was filled in gets the new ones. */
+export function rewritten(where: Where, text: string): Where {
+  if (where.kind !== "issue" || !where.url) return where;
+  const url = new URL(where.url);
+  if (!url.searchParams.has("body")) return where;
+  url.searchParams.delete("body");
+  const full = `${url.href}&${query({ body: text })}`;
+  return full.length <= MOST ? { ...where, url: full } : { ...where, say: "Open this link and paste the draft in: it's too long for the link.", url: url.href };
+}

@@ -2,25 +2,29 @@
 // and Docker, or this computer when that's what they chose. What's tested, and how often, is up to `use`.
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { AutoError, canRun } from "../commands/auto.js";
+import { shareable } from "../ai/share.js";
+import type { BackendInput, Case } from "../firebase/backend.js";
+import { AutoError, canRun, CantStartError } from "../commands/auto.js";
 import { plain } from "../said.js";
 import { ME } from "../version.js";
 import { installedIn, testOnComputer } from "./computer.js";
 import { dockerProblem, inDocker } from "./docker.js";
 import type { GitHubOptions } from "./github.js";
 import { removeOldFolders, tempFolder } from "./leftovers.js";
-import { ContributeError, copyTracked, InstallError, mayUse22, needsPackages, nodeFor, repoAt, stepsFor, type Repo } from "./source.js";
+import { ContributeError, copyTracked, InstallError, mayUse22, needsPackages, nodeFor, NotStartedError, printOf, repoAt, stepsFor, type Repo } from "./source.js";
 import { folderFor, hasAgreed, rememberAgreed } from "./store.js";
 import type { Hooks, Tested, TestInput } from "./test.js";
 
 /** One test of the repo, on a fresh copy. */
 export type Test = (input: TestInput, hooks: Hooks) => Promise<Tested>;
+/** The project's own Firebase functions, run on some records: twice, each time on a fresh copy. */
+export type Backend = (input: BackendInput) => Promise<Case[][]>;
 
 export interface ContributeOptions {
   cwd?: string;
   /** Where .sentinly goes. The home folder, unless a test says otherwise. */
   home?: string;
-  /** Don't ask before running a new repo inside Docker. Says nothing about running it without. */
+  /** Don't ask before running a new repo inside Docker. Says nothing about running it without, or about an AI. */
   yes?: boolean;
   /** Run it on this computer itself: the clear yes, for somebody who can't be asked. */
   withoutDocker?: boolean;
@@ -29,11 +33,16 @@ export interface ContributeOptions {
   log?: (line: string) => void;
   detail?: (line: string) => void;
   ask?: (question: string) => Promise<string>;
+  /** Asked before files go to an AI, whatever `yes` says. Without somebody to ask, nothing goes. */
+  askAi?: (question: string) => Promise<string>;
   /** How GitHub is asked. For tests, somebody who answers in its place. */
   github?: GitHubOptions;
   /** For tests: what Docker is like here, and one test of the repo. */
   docker?: () => Promise<string | undefined>;
   runs?: <T>(repo: Repo, use: (test: Test) => Promise<T>) => Promise<T>;
+  backend?: Backend;
+  /** Where the AI's key and address are, when there are any. The shell's, unless a test says otherwise. */
+  env?: NodeJS.ProcessEnv;
 }
 
 /** The repo, ready to be tested. */
@@ -49,6 +58,20 @@ export interface Ready {
   input: TestInput;
   hooks: Hooks;
   test: Test;
+  /** Only with Docker, and Firestore rules. */
+  backend?: Backend;
+}
+
+/** The repo as it is now, read from a copy of what Git tracks: its print, and what an AI may see of it. */
+export function lookAt(root: string): { print: string; open: Map<string, string> } {
+  const { dir: temp, remove } = tempFolder("repo");
+  try {
+    const files = join(temp, "repo");
+    copyTracked(root, files);
+    return { print: printOf(files), open: shareable(root, files) };
+  } finally {
+    remove();
+  }
 }
 
 /** A message made for `npx sentinly` in your own project, for somebody using contribute on another's. */
@@ -65,7 +88,7 @@ function whatIsIt(files: string, repo: Repo, options: ContributeOptions): { fold
   try {
     return canRun(files, { ...(options.folder ? { folder: options.folder } : {}), ...(options.start ? { start: options.start } : {}) });
   } catch (err) {
-    if (err instanceof AutoError) throw new ContributeError(`Sentinly can't test ${plain(repo.name)}. None of its code was run.\n${forContribute(err.message)}`);
+    if (err instanceof AutoError) throw new (err instanceof CantStartError ? NotStartedError : ContributeError)(`Sentinly can't test ${plain(repo.name)}. None of its code was run.\n${forContribute(err.message)}`);
     throw err;
   }
 }
@@ -115,15 +138,22 @@ export async function withTests<T>(options: ContributeOptions, use: (ready: Read
     const useDocker = await agree(repo, results, options, log);
 
     const input: TestInput = { ...(options.start ? { start: options.start } : {}), ...(options.folder ? { folder: options.folder } : {}), ...(options.ask ? {} : { yes: true }) };
-    const hooks: Hooks = { log: (l) => log(forContribute(l)), detail: (l) => detail(plain(l)), ...(options.ask ? { ask: (q: string) => options.ask!(forContribute(q)) } : {}) };
+    const hooks: Hooks = { log: (l) => log(forContribute(l)), detail: (l) => detail(plain(l)), ...(options.ask ? { ask: (q: string) => options.ask!(q.replace(/\S[\s\S]*\S/, (all) => forContribute(all))) } : {}) };
+    const inBackend: Backend = (i) =>
+      // A Docker run of its own: only now is it known that the packages of the functions are needed.
+      inDocker({ files, node: 24, firebase: true, steps: stepsFor(files, i.folder) }, log, detail, async (runs) => {
+        const quiet = { log: detail, detail };
+        return [await runs.backend(i, quiet), await runs.backend(i, quiet)];
+      });
+    const backend = what.firebase ? (options.backend ?? (useDocker && !options.runs ? inBackend : undefined)) : undefined;
     const ready = (test: Test, buildFailed?: string): Ready => ({
-      repo, results, files, what, docker: useDocker, input, hooks,
+      repo, results, files, what, docker: useDocker, input, hooks, ...(backend ? { backend } : {}),
       test: async (i, h) => {
         try {
           return await test(i, h);
         } catch (err) {
           if (!(err instanceof ContributeError || err instanceof AutoError)) throw err;
-          throw new ContributeError(`Sentinly couldn't test ${plain(repo.name)}.\n${forContribute(err.message)}${buildFailed ? `\nIts build failed before that:\n${buildFailed}` : ""}`);
+          throw new (err instanceof NotStartedError || err instanceof CantStartError ? NotStartedError : ContributeError)(`Sentinly couldn't test ${plain(repo.name)}.\n${forContribute(err.message)}${buildFailed ? `\nIts build failed before that:\n${buildFailed}` : ""}`);
         }
       },
     });

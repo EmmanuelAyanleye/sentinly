@@ -9,9 +9,10 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { stopWithUs } from "../copy/copy.js";
+import type { BackendInput, Case } from "../firebase/backend.js";
 import type { Said } from "./inside.js";
 import { isLeft, LABEL, markOf, removeNow, tempFolder } from "./leftovers.js";
-import { ContributeError, InstallError, type Step } from "./source.js";
+import { ContributeError, InstallError, NotStartedError, type Step } from "./source.js";
 import { tail, whatFailed } from "../said.js";
 import { clean } from "./text.js";
 import type { Hooks, Tested, TestInput } from "./test.js";
@@ -237,6 +238,8 @@ export interface DockerJob {
 export interface DockerRuns {
   /** Test the repo on a fresh copy. The packages were installed once; everything else starts over. */
   test: (input: TestInput, hooks: Hooks) => Promise<Tested>;
+  /** Run the project's own Firebase functions on some records, on a fresh copy too. */
+  backend: (input: BackendInput, hooks: Hooks) => Promise<Case[]>;
   /** What a build step said when it failed. The app may start without it. */
   buildFailed?: string;
 }
@@ -306,19 +309,21 @@ export async function inDocker<T>(job: DockerJob, log: (l: string) => void, deta
     await must("stop what the installs left running", ["pause", work]);
 
     let runs = 0;
+    const fresh = async <R>(talk: (name: string) => Promise<R>): Promise<R> => {
+      const name = await box(`test${++runs}`, image, ["--network", "none", "-u", "node", "-w", HOME, "--volumes-from", `${work}:ro`]);
+      await must("start a container", ["start", name]);
+      try {
+        await turnOn(name);
+        await must("copy the installed repo", ["exec", name, "cp", "-a", `${KEPT}/home/.`, HOME]);
+        return await talk(name);
+      } finally {
+        await remove(name);
+      }
+    };
     return await use({
       ...(buildFailed ? { buildFailed } : {}),
-      test: async (input, hooks) => {
-        const name = await box(`test${++runs}`, image, ["--network", "none", "-u", "node", "-w", HOME, "--volumes-from", `${work}:ro`]);
-        await must("start a container", ["start", name]);
-        try {
-          await turnOn(name);
-          await must("copy the installed repo", ["exec", name, "cp", "-a", `${KEPT}/home/.`, HOME]);
-          return await converse(name, input, hooks);
-        } finally {
-          await remove(name);
-        }
-      },
+      test: (input, hooks) => fresh((name) => converse(name, "test", input, hooks, testedIn)),
+      backend: (input, hooks) => fresh((name) => converse(name, "backend", input, hooks, (said) => casesIn(said, input.ideas.length))),
     });
   } finally {
     await removeContainers((m) => m === mark);
@@ -348,11 +353,11 @@ async function runStep(container: string, step: Step, detail: (l: string) => voi
   return first;
 }
 
-/** Run the test inside, and pass on what it says and asks. Whatever comes out was near the repo's code, so it's only read as data. */
-function converse(container: string, input: TestInput, hooks: Hooks): Promise<Tested> {
+/** Run something inside, and pass on what it says and asks. Whatever comes out was near the repo's code, so it's only read as data. */
+function converse<R>(container: string, what: "test" | "backend", input: TestInput | BackendInput, hooks: Hooks, read: (said: Said) => R | undefined): Promise<R> {
   const mark = randomBytes(12).toString("hex");
   return new Promise((ok, bad) => {
-    const child = start(["exec", "-i", "-w", REPO, container, NODE, INSIDE, "test"], "pipe");
+    const child = start(["exec", "-i", "-w", REPO, container, NODE, INSIDE, what], "pipe");
     const [stdin, stdout, stderr] = [child.stdin!, child.stdout!, child.stderr!];
     let errors = "";
     let settled = false;
@@ -382,16 +387,29 @@ function converse(container: string, input: TestInput, hooks: Hooks): Promise<Te
         void answer.then((a) => stdin.write(`${JSON.stringify({ answer: a })}\n`));
       } else if (said.type === "failed") {
         const message = clean(String(said.message));
-        end(() => bad(said.known ? new ContributeError(message) : new Error(message)));
-      } else if (said.type === "done") {
-        const { config, ...rest } = said.tested as Tested;
-        const tested = { ...clean(rest), config: String(config) };
-        end(() => (looksRight(tested) ? ok(tested) : bad(new ContributeError("What came out of the container isn't a result Sentinly can read."))));
+        end(() => bad(said.start === true ? new NotStartedError(message) : said.known ? new ContributeError(message) : new Error(message)));
+      } else if (said.type === "done" || said.type === "ran") {
+        const result = read(said);
+        end(() => (result ? ok(result) : bad(new ContributeError("What came out of the container isn't a result Sentinly can read."))));
       }
     });
     child.on("error", (err) => end(() => bad(err)));
     child.on("close", (code) => end(() => bad(new ContributeError(code === 137 ? "The test ran out of memory: Docker gave it 4 GB." : `The test stopped by itself.\n${tail(errors)}`))));
   });
+}
+
+function testedIn(said: Said): Tested | undefined {
+  if (said.type !== "done") return undefined;
+  const { config, ...rest } = said.tested as Tested;
+  const tested = { ...clean(rest), config: String(config) };
+  return looksRight(tested) ? tested : undefined;
+}
+
+function casesIn(said: Said, count: number): Case[] | undefined {
+  const cases = said.type === "ran" ? clean(said.cases as Case[]) : undefined;
+  const doc = (d: unknown) => typeof (d as { path?: unknown } | undefined)?.path === "string";
+  const right = (c: Case) => (c?.result === "shown" ? typeof c.shown?.run === "string" && doc(c.shown.bad) && Array.isArray(c.shown.needs) && c.shown.needs.every(doc) : (c?.result === "nothing" || c?.result === "untested") && typeof c.why === "string");
+  return Array.isArray(cases) && cases.length === count && cases.every(right) ? cases : undefined;
 }
 
 const looksRight = (t: Tested): boolean => {

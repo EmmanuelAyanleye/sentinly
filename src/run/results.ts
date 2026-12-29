@@ -1,4 +1,5 @@
 // What one try is, and how its answer is read: result class, field names, leaked markers.
+import type { Shown } from "../firebase/backend.js";
 import { namesIn, type TheirField } from "./owned.js";
 
 export type ResultClass = "allowed" | "rejected" | "denied" | "error" | "other" | "skipped" | "unclear";
@@ -105,6 +106,9 @@ export interface Try {
   answer?: string;
   /** With the answer, for security rules: what was in the database, and the request as it was sent. */
   sent?: Sent;
+  /** With a function of the project's: what came of it in a few words, and everything that showed it. */
+  did?: string;
+  shown?: Shown;
   /** With the answer, for extra fields: the ones that reading it back shows at all, whatever is in them. */
   shows?: string[];
 }

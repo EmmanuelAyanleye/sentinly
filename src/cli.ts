@@ -7,7 +7,7 @@ import { formatApprove, runApprove } from "./commands/approve.js";
 import { askInTerminal, formatAuto, runAuto } from "./commands/auto.js";
 import { alreadyThere, nothingToSetUp } from "./commands/init.js";
 import { askInit, formatInit, InitCancelled, roleNameOf, runInit, type Answers } from "./commands/init-cli.js";
-import { formatContribute, formatShow, runContribute, runShow } from "./commands/contribute.js";
+import { formatContribute, formatShow, rewordDraft, runContribute, runShow } from "./commands/contribute.js";
 import { formatPr, formatVerify, runPr, runVerify } from "./commands/contribute-fix.js";
 import { formatCheck, runCheck } from "./commands/check.js";
 import { sentence } from "./report/hints.js";
@@ -241,15 +241,17 @@ program
 const contribute = program
   .command("contribute")
   .description("Look for access holes in somebody else's project: run it in a clone. Its code runs inside Docker, everything is tried twice, and nothing is sent to anyone")
-  .option("--yes", "don't ask before running a repo for the first time inside Docker. It isn't a yes to running it without Docker")
+  .option("--yes", "don't ask before running a repo for the first time inside Docker. It isn't a yes to running it without Docker, or to sending files to an AI")
   .option("--without-docker", "run the repo's code on this computer itself, where it could reach your files. Only for code you trust")
   .option("--start <command>", 'how the app starts, when Sentinly can\'t tell, like "node server.js"')
   .option("--folder <path>", "the folder to start it in")
+  .option("--no-ai", "leave the AI out of it this time, though SENTINLY_AI_KEY is set")
   .option("--verbose", "say everything it's doing")
   .option("--json", "print JSON for a script or an AI coding tool")
-  .action(async (opts: { yes?: boolean; withoutDocker?: boolean; start?: string; folder?: string; verbose?: boolean; json?: boolean }) => {
+  .action(async (opts: { yes?: boolean; withoutDocker?: boolean; start?: string; folder?: string; ai: boolean; verbose?: boolean; json?: boolean }) => {
     const say = (line: string) => console.error(redact(line));
     const outcome = await runContribute({
+      ...(opts.ai ? {} : { env: {} }),
       yes: opts.yes,
       withoutDocker: opts.withoutDocker,
       ...(opts.start ? { start: opts.start } : {}),
@@ -257,6 +259,8 @@ const contribute = program
       ...(opts.json ? {} : { log: say }),
       ...(opts.verbose && !opts.json ? { detail: say } : {}),
       ...(!opts.json && !opts.yes && process.stdin.isTTY && process.stderr.isTTY ? { ask: askInTerminal } : {}),
+      // Asked with --yes too: that was a yes to something else.
+      ...(!opts.json && process.stdin.isTTY && process.stderr.isTTY ? { askAi: askInTerminal } : {}),
     });
     console.log(redact(opts.json ? JSON.stringify(outcome, null, 2) : formatContribute(outcome)));
     process.exitCode = outcome.exit;
@@ -264,10 +268,18 @@ const contribute = program
 contribute
   .command("show <number>")
   .description("One finding from the last contribute run here: the proof, commands that show it happen, a draft of the report, and where to send it. Exit code 0, or 2 when there's no such finding")
+  .option("--no-ai", "leave the AI out of it this time, though SENTINLY_AI_KEY is set")
   .option("--json", "print JSON for a script or an AI coding tool")
-  .action((n: string, _opts: unknown, command: Command) => {
+  .action(async (n: string, own: { ai: boolean }, command: Command) => {
+    const opts = command.optsWithGlobals<{ yes?: boolean; json?: boolean }>();
+    if (own.ai && contribute.opts<{ ai: boolean }>().ai) {
+      await rewordDraft(n, {
+        ...(opts.json ? {} : { log: (line: string) => console.error(redact(line)) }),
+        ...(!opts.json && process.stdin.isTTY && process.stderr.isTTY ? { askAi: askInTerminal } : {}),
+      });
+    }
     const outcome = runShow(n);
-    console.log(command.optsWithGlobals<{ json?: boolean }>().json ? JSON.stringify(outcome, null, 2) : formatShow(outcome));
+    console.log(redact(opts.json ? JSON.stringify(outcome, null, 2) : formatShow(outcome)));
   });
 
 contribute

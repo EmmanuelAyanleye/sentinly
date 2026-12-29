@@ -4,6 +4,7 @@
 import { parse } from "yaml";
 import { readId, splitAction } from "../auth/template.js";
 import type { Config } from "../config/schema.js";
+import { STEPS_ROOT, type Doc, type Shown } from "../firebase/backend.js";
 import type { LockEntry } from "../lock/entries.js";
 import { article, partsOf } from "../report/hints.js";
 import type { RunResult } from "../run/engine.js";
@@ -288,8 +289,41 @@ export function apiSteps({ config: text, result, entry, found, install }: StepsI
 
 const part = (o: unknown) => JSON.stringify(o);
 
+/** A sign-in only the emulator takes, in a shell variable. */
+const tokenLine = (name: string, claims: object): string =>
+  `${name}=$(node -p ${quote(`const part = (o) => Buffer.from(JSON.stringify(o)).toString("base64url"), now = Math.floor(Date.now() / 1000); part({ alg: "none", type: "JWT" }) + "." + part({ iat: now, exp: now + 3600, auth_time: now, ...${readable(part(claims))} }) + "."`)})`;
+
+/** What one of the project's functions does with a record, on the emulator, with nothing but the functions and Firebase's own tools. */
+export function jobSteps(s: Shown, rules: string, install: string[]): Steps {
+  const post = (writes: object[], as: string) => `curl -s -w ${quote("\\n%{http_code}\\n")} -X POST "$DB:commit" -H ${as} -H 'Content-Type: application/json' -d ${quote(JSON.stringify({ writes }))}`;
+  const idOf = (path: string) => path.split("/").at(-1)!;
+  const placeOf = (path: string) => path.split("/").slice(0, -1).join("/");
+  const lines: StepLine[] = [{ say: `Install the functions' packages, and start Firestore's emulator with ${rules}. Here it's at localhost:8080.`, code: [...install, "npx firebase-tools emulators:start --only firestore --project demo-test"].join("\n"), start: true }];
+  lines.push({ say: s.needs.length ? `Put ${s.needs.map((d) => d.path).join(" and ")} in the database, past the rules.` : "Say where the database is.", code: [`DB=${quote(`http://localhost:8080/v1/${STEPS_ROOT}`)}`, ...(s.needs.length ? [post(s.needs.map((d) => d.write!), "'Authorization: Bearer owner'")] : [])].join("\n") });
+  const add = (d: Doc, name: string, what: string) => {
+    const uid = idOf(d.path);
+    const claims = { email: `${uid.slice(2)}@example.com`, email_verified: true, sub: uid, user_id: uid, aud: "demo-test", iss: "https://securetoken.google.com/demo-test", firebase: { sign_in_provider: "password", identities: {} } };
+    lines.push({ say: `Signed in as ${uid}, add ${what} to ${placeOf(d.path)}. The rules take it.`, code: [tokenLine(name, claims), post([d.write!], `"Authorization: Bearer $${name}"`)].join("\n") });
+  };
+  add(s.bad, "USER1", "the bad record");
+  if (s.good) add(s.good, "USER2", "an ordinary one");
+  const get = `[${s.run.split(/[-.]/).map((n) => JSON.stringify(n)).join(", ")}].reduce((o, k) => o[k], { ...m.default, ...m })`;
+  const doc = `await require("firebase-admin/firestore").getFirestore().doc(${JSON.stringify(s.bad.path)}).get()`;
+  const data = s.on?.kind === "written" ? `{ before: { exists: false, data() {} }, after: ${doc} }` : doc;
+  const args = !s.on ? "{}, {}" : s.on.old ? `${data}, { params: ${JSON.stringify(s.on.params)} }` : `{ data: ${data}, params: ${JSON.stringify(s.on.params)} }`;
+  const folder = /^[\w./-]+$/.test(s.folder ?? ".") ? (s.folder ?? ".") : quote(s.folder!);
+  lines.push({
+    say: `Run ${s.run} the way Firebase would${s.on ? " for that record" : " when it's due"}, against the emulator.${s.error ? " It fails." : ""}`,
+    code: `(cd ${folder} && FIRESTORE_EMULATOR_HOST=localhost:8080 GCLOUD_PROJECT=demo-test node -e ${quote(`import(require.resolve(process.cwd())).then(async (m) => { await ${get}.run(${args}); process.exit(0); })`)})${s.error ? ' || echo "It failed"' : ""}`,
+  });
+  const at = placeOf(s.wrote?.path ?? s.good!.path);
+  lines.push({ say: s.wrote ? `Look at what it wrote in ${at}.` : `Look in ${at}: nothing was done with the ordinary one either.`, code: `curl -s ${word({ name: "DB" }, `/${at}`)} -H 'Authorization: Bearer owner'` });
+  return { lines, whole: true };
+}
+
 /** A finding in Firestore's rules, on Firebase's own local emulator. */
-export function ruleSteps({ entry, found }: Pick<StepsInput, "entry" | "found">, rules: string): Steps {
+export function ruleSteps({ entry, found, install = [] }: Pick<StepsInput, "entry" | "found"> & { install?: string[] }, rules: string): Steps {
+  if (found?.shown) return jobSteps(found.shown, rules, install);
   const start: StepLine = { say: `Start Firestore's emulator with ${rules}. Here it's at localhost:8080.`, code: "npx firebase-tools emulators:start --only firestore --project demo-test", start: true };
   const sent = found?.sent;
   const who = entry.role === "anonymous" ? "someone signed out" : `a signed-in ${entry.role.replace(/_/g, " ")}`;
@@ -303,7 +337,7 @@ export function ruleSteps({ entry, found }: Pick<StepsInput, "entry" | "found">,
     const claims = { ...sent.as.claims, sub: sent.as.uid, user_id: sent.as.uid, aud: "demo-test", iss: "https://securetoken.google.com/demo-test", firebase: { sign_in_provider: "password", identities: {}, ...(sent.as.claims.firebase as object | undefined) } };
     lines.push({
       say: `Make a sign-in for ${sent.as.uid}, ${who}. Only the emulator takes one like this.`,
-      code: `USER_TOKEN=$(node -p ${quote(`const part = (o) => Buffer.from(JSON.stringify(o)).toString("base64url"), now = Math.floor(Date.now() / 1000); part({ alg: "none", type: "JWT" }) + "." + part({ iat: now, exp: now + 3600, auth_time: now, ...${readable(part(claims))} }) + "."`)})`,
+      code: tokenLine("USER_TOKEN", claims),
     });
   }
   const path = sent.path.replace(/^\/v1\/projects\/[^/]+\/databases\/\(default\)\/documents/, "");

@@ -1,18 +1,18 @@
 // `sentinly contribute verify <n>` and `pr <n>`: after the developer changed the code, is that hole
 // closed, and what to say about it. Neither one changes the repo or sends anything.
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { findingOf, placesIn } from "../contribute/report.js";
 import { pullText, pullTitle } from "../contribute/pull.js";
-import { withTests, type ContributeOptions } from "../contribute/run.js";
-import { changedSince, ContributeError, copyTracked, printOf, repoAt, untracked } from "../contribute/source.js";
+import { lookAt, withTests, type ContributeOptions } from "../contribute/run.js";
+import { changedSince, ContributeError, printOf, repoAt, untracked } from "../contribute/source.js";
 import { folderFor, readResults, readSaved, saveBeside } from "../contribute/store.js";
 import type { Tested } from "../contribute/test.js";
 import { clean } from "../contribute/text.js";
 import { holeIn, judge, rowsFor, sayOthers, sentOf, type After, type Judged, type Row } from "../contribute/verify.js";
-import { stopWithUs } from "../copy/copy.js";
-import type { LockEntry } from "../lock/entries.js";
+import { againOn, withJobs, type SavedJob } from "../contribute/jobs.js";
+import { entryKey, type LockEntry } from "../lock/entries.js";
 import { listed } from "../report/hints.js";
 import type { RunResult } from "../run/engine.js";
 import { plain } from "../said.js";
@@ -56,7 +56,9 @@ export async function runVerify(n: string, options: ContributeOptions = {}): Pro
     if (left.length) log(`${listed(left.slice(0, 3))}${left.length > 3 ? ` and ${left.length - 3} more` : ""} ${left.length > 1 ? "aren't" : "isn't"} in Git yet, so ${left.length > 1 ? "they aren't" : "it isn't"} part of what's tested. If your fix needs ${left.length > 1 ? "them" : "it"}, run git add first.`);
     if (print === last!.print) throw new ContributeError(`The code is the same as when finding ${report.n} was found, so there's no fix to check. Nothing was run.`);
   };
-  return withTests({ ...options, ...last!.how }, async ({ files, what, hooks, test }) => {
+  const job = (readSaved<SavedJob[]>(folder, "runs/jobs.json") ?? []).find((j) => found.entries.some((e) => entryKey(e) === j.key));
+  return withTests({ ...options, ...last!.how }, async ({ files, what, hooks, test, backend }) => {
+    if (job && !backend) throw new ContributeError(`Finding ${report.n} is about what one of the project's functions does, and those are only run with Docker. Nothing was run.`);
     const sent = sentOf(found, before);
     const now = what.firebase ? () => undefined : placesIn(files, what.folder);
     // Its route was in the code before, and isn't now.
@@ -65,13 +67,21 @@ export async function runVerify(n: string, options: ContributeOptions = {}): Pro
     const as = (t: Tested): After => ({ entries: t.lock.entries, tries: t.result.tries, ...(t.result.again ? { again: t.result.again } : {}) });
 
     log(`Trying finding ${report.n} again on the changed code, with everything else`);
-    const first = await test(input, { log: detail, detail, ...(hooks.ask ? { ask: hooks.ask } : {}) });
+    const rules = found.rule?.file ?? "firestore.rules";
+    const again = job ? await againOn(job, found.entries.find((e) => entryKey(e) === job.key)!, rules, backend!) : undefined;
+    if (again?.why) log(again.why);
+    /** What the function did this time, beside what the rules did. */
+    const beside = (t: Tested, run: number): Tested => {
+      const more = again?.runs[run];
+      return more ? withJobs(t, [more]) : t;
+    };
+    const first = beside(await test(input, { log: detail, detail, ...(hooks.ask ? { ask: hooks.ask } : {}) }), 0);
     let judged: Judged;
     let latest = first;
     if (holeIn(found, as(first), sent, gone) === "open") judged = { hole: "open", opened: [], broken: [], smaller: [] };
     else {
       log("Trying it all again on a fresh copy, to be sure");
-      latest = await test(input, { log: detail, detail });
+      latest = beside(await test(input, { log: detail, detail }), 1);
       judged = judge(found, entries, [as(first), as(latest)], proofOf(first, latest), sent, gone);
     }
     const passed = judged.hole === "closed" && !judged.opened.length && !judged.broken.length;
@@ -132,7 +142,7 @@ export function runPr(n: string, options: Pick<ContributeOptions, "cwd" | "home"
   const checked = readSaved<VerifyOutcome>(folder, savedAs(report.n));
   const verify = `${ME} contribute verify ${report.n}`;
   if (!checked) throw new ContributeError(`Your fix for finding ${report.n} hasn't been checked yet. Run this first: ${verify}`);
-  if (checked.print !== printNow(repo.root)) throw new ContributeError(`The code has changed since your fix was checked. Check it again: ${verify}`);
+  if (checked.print !== lookAt(repo.root).print) throw new ContributeError(`The code has changed since your fix was checked. Check it again: ${verify}`);
   if (!checked.passed) throw new ContributeError(`The last check of your fix didn't pass. Change it and run this again: ${verify}`);
 
   const files = changedSince(repo.root, last!.commit);
@@ -151,19 +161,6 @@ export function runPr(n: string, options: Pick<ContributeOptions, "cwd" | "home"
   const file = join(folder, "fixes", `${report.n}.md`);
   saveBeside(folder, `fixes/${report.n}.md`, `# ${title}\n\n${text}\n`);
   return { n: report.n, repo: plain(repo.name), title, text, first, file };
-}
-
-function printNow(root: string): string {
-  const temp = mkdtempSync(join(tmpdir(), "sentinly-repo-"));
-  const remove = () => rmSync(temp, { recursive: true, force: true });
-  const forget = stopWithUs(remove);
-  try {
-    copyTracked(root, join(temp, "repo"));
-    return printOf(join(temp, "repo"));
-  } finally {
-    forget();
-    remove();
-  }
 }
 
 export function formatPr(o: PrOutcome): string {

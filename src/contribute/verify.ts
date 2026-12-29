@@ -32,6 +32,8 @@ const say = (e: LockEntry): string => (e.op ? ruleSentence([e]) : sentence(e));
 /** Is this still what it was before the fix? */
 function still(now: LockEntry, was: LockEntry): boolean {
   if (was.colour !== "red") return now.colour === "red" || (now.colour === "yellow" && whys(now).some((w) => whys(was).includes(w)));
+  // Another field that sticks is another thing.
+  if (was.pass === "extra_fields" && was.stuck?.length && now.stuck?.length && !now.stuck.some((f) => was.stuck!.includes(f))) return false;
   // Not red any more because of something else about it, like answering differently each time.
   return now.colour === "red" || (now.colour === "yellow" && now.result === "allowed");
 }
@@ -141,6 +143,7 @@ const CHANGED: Partial<Record<NonNullable<Try["readBack"]>, string>> = { gone: "
 function sayTry(t: Try | undefined, stuck: string[] = []): string {
   if (!t) return "not tried";
   if (t.result === "skipped") return "not tried";
+  if (t.did) return t.did;
   const what = t.result === "allowed" ? "allowed" : ["denied", "rejected", "other"].includes(t.result) ? "refused" : t.result === "error" ? "failed" : "no clear answer";
   const fields = t.result === "allowed" && stuck.length ? `, and ${stuck.map((f) => `\`${f}\``).join(" and ")} ${stuck.every((f) => t.stuck?.includes(f)) ? "stuck" : t.shows && !stuck.every((f) => t.shows!.includes(f)) ? "can't be seen in the answers any more" : "didn't stick"}` : "";
   const after = !fields && t.readBack && CHANGED[t.readBack] ? `, and ${CHANGED[t.readBack]}` : "";
@@ -160,7 +163,7 @@ export function rowsFor(found: Finding, before: RunResult, after: RunResult, aga
   const the = pick(before, (t) => tryKey(t) === entryKey(e), e.result);
   const caller = !the || the.role === "anonymous" ? "Signed out" : `As ${the.caller}`;
   const whose = the?.targetOwner && the.targetOwner !== the.caller ? ` on ${e.op ? "a document" : `the ${noun}`} of ${the.targetOwner}` : "";
-  const extra = e.stuck?.length ? (["removes", "half"].includes(e.pass) ? ` without ${listOf(e.stuck)}` : ` with ${listOf(e.stuck)}${e.op ? "" : " added"}`) : e.pass === "extras" ? " with fields nobody named" : "";
+  const extra = e.stuck?.length ? (/^(removes$|half$|stops:)/.test(e.pass) ? ` without ${listOf(e.stuck)}` : ` with ${listOf(e.stuck)}${e.op ? "" : " added"}`) : e.pass === "extras" ? " with fields nobody named" : "";
   row(`${caller}, \`${e.action}\`${whose}${extra}`, (t) => tryKey(t) === entryKey(e), e.op ? [] : (e.stuck ?? []), e.result);
   // The very same request, where there was one.
   const at = sentOf(found, before).findIndex((s) => s.key === entryKey(e));

@@ -8,7 +8,7 @@ import { entryKey, tryKey } from "../lock/entries.js";
 import type { RunResult } from "../run/engine.js";
 import { ME, version } from "../version.js";
 import { plain } from "../said.js";
-import { draftBoxes, draftText, isHarmless, makeDraft, type Draft, type Place } from "./draft.js";
+import { draftBoxes, draftText, inWords, isHarmless, makeDraft, type Draft, type Place } from "./draft.js";
 import { isTaken, sayReport, type Looked, type Mark } from "./github.js";
 import type { Finding, Proof } from "./prove.js";
 import { promptFor } from "./pull.js";
@@ -16,7 +16,7 @@ import type { ProjectRules } from "./rules.js";
 import { ContributeError, type Repo, type Step } from "./source.js";
 import { apiSteps, ruleSteps } from "./steps.js";
 import { isUnsure } from "./unsure.js";
-import { whereTo, type Where } from "./where.js";
+import { rewritten, whereTo, type Where } from "./where.js";
 
 export interface Reportable {
   n: number;
@@ -64,6 +64,10 @@ export interface ReportInput {
   proof: Proof;
   config: string;
   result: RunResult;
+  /** Another run, and which entries are from that one: their requests are about its records. */
+  also?: { config: string; result: RunResult; keys: Set<string> };
+  /** What an AI had the idea for, and which one. */
+  ideas?: { by: string; keys: Set<string> };
   firebase: boolean;
   rules: ProjectRules;
   looked?: Looked;
@@ -72,22 +76,30 @@ export interface ReportInput {
 }
 
 export function reportOn(input: ReportInput): Reportable[] {
-  const { repo, proof, config, result, looked, rules } = input;
-  const roles = result.roles.filter((r) => r !== "anonymous");
+  const { repo, proof, looked, rules } = input;
+  const roles = input.result.roles.filter((r) => r !== "anonymous");
   const one = (f: Finding, level: Reportable["level"]): Reportable => {
     // The plainest way it was seen: no odd spelling, by an ordinary account.
     const e = [...f.entries].sort((a, b) => Number(a.pass !== "main") - Number(b.pass !== "main") || Number(a.role === "anonymous") - Number(b.role === "anonymous"))[0]!;
+    const { config, result } = input.also?.keys.has(entryKey(e)) ? input.also : input;
     const finding = { ...f, entries: [e, ...f.entries.filter((x) => x !== e)] };
     const same = result.tries.filter((t) => tryKey(t) === entryKey(e));
     const found = same.find((t) => t.result === e.result && t.answer !== undefined) ?? same.find((t) => t.result === e.result) ?? same[0];
     const place = f.rule ? { file: f.rule.file, line: f.rule.line } : input.placeOf(f.action);
-    const steps = input.firebase ? ruleSteps({ entry: e, found }, f.rule?.file ?? "its firestore.rules") : apiSteps({ config, result, entry: e, found, install: input.install });
-    const draft = makeDraft({ finding, found, steps, ...(place && !f.rule ? { place } : {}), commit: repo.commit, changed: repo.changed, version: version(), roles, sure: level });
+    const steps = input.firebase ? ruleSteps({ entry: e, found, install: input.install }, f.rule?.file ?? "its firestore.rules") : apiSteps({ config, result, entry: e, found, install: input.install });
+    const draft = makeDraft({ finding, found, steps, ...(place && !f.rule ? { place } : {}), commit: repo.commit, changed: repo.changed, version: version(), roles, sure: level, ...(input.ideas?.keys.has(entryKey(e)) ? { idea: input.ideas.by } : {}) });
     const text = draftText(draft);
     const where = whereTo({ ...(repo.github ? { github: repo.github } : {}), harmless: level === "small" && isHarmless(f.entries), rules, ...(looked ? { looked } : {}), draft: { title: draft.title, text } });
     return { n: f.n, level, sentence: f.sentence, action: f.action, ...(isUnsure(f) ? { unsure: true } : {}), ...(place ? { place } : {}), mark: looked?.marks.get(f.n) ?? { state: "unchecked", reports: [] }, where, draft, text, ...(where.kind === "form" ? { boxes: draftBoxes(draft) } : {}), ...(rules.noAi ? {} : { prompt: promptFor(f.n, draft) }) };
   };
   return [...proof.holes.map((f) => one(f, "hole")), ...proof.unsettled.map((f) => one(f, "judge")), ...proof.looks.map((f) => one(f, "small"))];
+}
+
+/** The same finding with its draft in an AI's words. */
+export function reworded(r: Reportable, words: Pick<Draft, "wrong" | "matters" | "fix">, ai: string): Reportable {
+  const draft = inWords(r.draft, words, ai);
+  const text = draftText(draft);
+  return { ...r, draft, text, where: rewritten(r.where, text), ...(r.boxes ? { boxes: draftBoxes(draft) } : {}), ...(r.prompt ? { prompt: promptFor(r.n, draft) } : {}) };
 }
 
 /** A finding of the last run, by its number. */

@@ -49,7 +49,7 @@ export function pullTitle(draft: Draft): string {
 }
 /** "change and delete another user's note" → "changing and deleting another user's note". */
 const gerund = (what: string): string => what.replace(/^(\w+)( and (?:change|delete|read|add|edit|list)\b)?/, (_, verb: string, more?: string) => `${ing(verb)}${more ? ` and ${ing(more.slice(5))}` : ""}`);
-const ing = (verb: string): string => `${/^(get|set|put|let)$/.test(verb) ? verb + verb.at(-1)! : verb.replace(/e$/, "")}ing`;
+const ing = (verb: string): string => `${/^(get|set|put|let|stop)$/.test(verb) ? verb + verb.at(-1)! : verb.replace(/e$/, "")}ing`;
 
 export function pullText(p: PullInput): string {
   const report = p.mark.reports.find((r) => r.open && !r.pull);
@@ -65,6 +65,6 @@ export function pullText(p: PullInput): string {
     `Sentinly tried ${p.tried.actions} actions as test users before and after the fix, twice each time, ${p.firebase ? "in a fresh copy of Firebase's local emulator" : "on a fresh copy of the app"}. The hole is closed. ${sayOthers(p.removed)}.`,
     "To see it on the version before the fix:",
     stepsToText(p.draft.steps).trimEnd(),
-    `Found and checked with Sentinly ${p.version}. Before is commit ${p.commit.slice(0, 12)}.`,
+    `Found and checked with Sentinly ${p.version}. Before is commit ${p.commit.slice(0, 12)}.${p.draft.idea ? ` An AI (${p.draft.idea}) suggested trying it.` : ""}${p.draft.ai ? ` An AI (${p.draft.ai}) helped word the first paragraph.` : ""}`,
   ].join("\n\n");
 }

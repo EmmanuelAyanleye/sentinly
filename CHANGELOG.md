@@ -6,12 +6,15 @@
 - `npx sentinly contribute show 1` turns a finding into a report you can send: the proof, commands that show it happen, a suggested fix, and where it goes. Holes always go somewhere private.
 - `npx sentinly contribute verify 1` tries a finding again after you changed the code, with everything else, and says whether your fix closed it, opened something new or broke something. `contribute pr 1` then writes the pull request's text.
 - `contribute` shows what the project asks of contributors, and looks on GitHub for the same hole reported before.
+- `contribute` can use an AI, with your own key in `SENTINLY_AI_KEY`: Gemini, or any address that takes OpenAI-style requests, like Ollama on your computer. It helps with the setup, suggests what else to try and words the draft. Only a test that ran can call something a hole, and everything works without a key. You see what would be sent, and to whom, and nothing goes without your yes to that. `--yes` doesn't count for it. Passwords and keys that Sentinly recognizes in the code are taken out first. It stays off for a project that doesn't clearly allow AI help.
+- With a key and Docker, `contribute` also runs a Firebase project's own Cloud Functions on a bad record, to see what that does to other people.
 - An answer with nothing in it, like an empty list, isn't called a hole any more when a made-up ID gets the same one. If the record's owner gets it too, the report says that read wasn't checked.
 - An app that sends its page for every address it doesn't know isn't taken for one that let somebody in.
 - A change to a record your app only shows in a list is now looked up in that list. If nothing changed, it isn't red.
 - Sentinly follows a route to its controller in another file, and reads the rules `express-validator` is given, so it knows what to send more often.
 - More apps work by themselves: ones that sign in with a short username, ones that need a secret `.env.example` leaves empty, and ones that can use SQLite as well as Postgres or MySQL.
 - When your app answers "too many requests", the summary says how many tries that cost.
+- When Firebase's emulator loses its port to another program right as it starts, Sentinly tries again on another one. If it stops for some other reason, you see what the emulator itself said.
 - When an app doesn't start, you see the error itself and not the lines of code around it.
 
 ## 0.1.3 (2026-12-28)
