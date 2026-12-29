@@ -30,7 +30,7 @@ export interface ContributeOutcome extends Proof {
   /** Its Firestore rules were tested, not an API. */
   firebase: boolean;
   tried: { actions: number; roles: string[]; tries: number };
-  /** What couldn't be tried, and why. There may be a hole in it. */
+  /** What nobody got through, and why. There may be a hole in it. */
   untried: Untried[];
   /** What wasn't tested, in sentences. */
   limits: string[];
@@ -138,7 +138,7 @@ export function formatContribute(o: ContributeOutcome): string {
     for (const u of o.unsettled) lines.push(`  ${u.n}. ${u.sentence} ${u.kind === "role" ? `Fine if ${u.about} is staff.` : u.kind === "public" ? "Fine if that's meant to be public." : u.kind === "shared" ? "The app's own list shows it to everyone signed in. Fine if that's meant." : "Fine if that's meant for everyone signed in."}`);
   }
   if (o.untried.length) {
-    lines.push("", `${many(o.untried.length, "action")} Sentinly is unsure about, because ${o.untried.length === 1 ? "it" : "they"} couldn't be tried. There may be a hole in ${o.untried.length === 1 ? "it" : "them"}`);
+    lines.push("", `${many(o.untried.length, "action")} Sentinly is unsure about, because nobody it signed in as got through. There may be a hole in ${o.untried.length === 1 ? "it" : "them"}`);
     for (const u of o.untried.slice(0, 10)) lines.push(`  - ${u.action}: ${u.why}`);
     if (o.untried.length > 10) lines.push(`  - and ${o.untried.length - 10} more, in the results`);
   }

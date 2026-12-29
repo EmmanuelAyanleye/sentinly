@@ -1,10 +1,9 @@
 // Without Docker: the same test on the developer's own computer, for somebody who said yes to that.
 // Nothing is installed here. Packages that are already there are used.
-import { existsSync, mkdtempSync, readdirSync, rmSync, symlinkSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { existsSync, readdirSync, symlinkSync } from "node:fs";
 import { join, relative } from "node:path";
-import { stopWithUs } from "../copy/copy.js";
 import { realpath } from "../copy/folder.js";
+import { tempFolder } from "./leftovers.js";
 import { testHere, type Hooks, type Tested, type TestInput } from "./test.js";
 import { copyTracked } from "./source.js";
 
@@ -20,16 +19,13 @@ export function installedIn(root: string, dir = root, depth = 0, out: string[] =
 
 /** Test a fresh folder with the repo's tracked files. The repo's own folder isn't written to. */
 export async function testOnComputer(root: string, input: TestInput, hooks: Hooks): Promise<Tested> {
-  const temp = realpath(mkdtempSync(join(tmpdir(), "sentinly-contribute-")));
-  const remove = () => rmSync(temp, { recursive: true, force: true });
-  const forget = stopWithUs(remove);
+  const { dir: temp, remove } = tempFolder("contribute");
   try {
-    const dir = join(temp, "repo");
+    const dir = join(realpath(temp), "repo");
     copyTracked(root, dir);
     for (const at of installedIn(root)) if (existsSync(join(dir, at, "..")) && !existsSync(join(dir, at))) symlinkSync(join(root, at), join(dir, at), "junction");
     return await testHere(dir, input, hooks);
   } finally {
-    forget();
     remove();
   }
 }

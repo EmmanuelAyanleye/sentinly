@@ -1,15 +1,14 @@
 // Getting somebody else's repo ready to be tested: a copy of what Git tracks, a yes from the developer,
 // and Docker, or this computer when that's what they chose. What's tested, and how often, is up to `use`.
-import { mkdtempSync, rmSync } from "node:fs";
-import { homedir, tmpdir } from "node:os";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { AutoError, canRun } from "../commands/auto.js";
-import { stopWithUs } from "../copy/copy.js";
 import { plain } from "../said.js";
 import { ME } from "../version.js";
 import { installedIn, testOnComputer } from "./computer.js";
 import { dockerProblem, inDocker } from "./docker.js";
 import type { GitHubOptions } from "./github.js";
+import { removeOldFolders, tempFolder } from "./leftovers.js";
 import { ContributeError, copyTracked, InstallError, mayUse22, needsPackages, nodeFor, repoAt, stepsFor, type Repo } from "./source.js";
 import { folderFor, hasAgreed, rememberAgreed } from "./store.js";
 import type { Hooks, Tested, TestInput } from "./test.js";
@@ -106,9 +105,8 @@ export async function withTests<T>(options: ContributeOptions, use: (ready: Read
   const detail = options.detail ?? (() => {});
   const repo = repoAt(options.cwd ?? process.cwd());
   const results = folderFor(repo, options.home ?? homedir());
-  const temp = mkdtempSync(join(tmpdir(), "sentinly-repo-"));
-  const remove = () => rmSync(temp, { recursive: true, force: true });
-  const forget = stopWithUs(remove);
+  removeOldFolders();
+  const { dir: temp, remove } = tempFolder("repo");
   try {
     const files = join(temp, "repo");
     copyTracked(repo.root, files);
@@ -145,7 +143,6 @@ export async function withTests<T>(options: ContributeOptions, use: (ready: Read
       return await run(22);
     }
   } finally {
-    forget();
     remove();
   }
 }
