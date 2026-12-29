@@ -48,7 +48,8 @@ case "$1" in
   # Docker goes on making it when the command that asked for it is gone.
   create) echo "$3" >> making; (trap '' INT TERM HUP; sleep 1.5; echo "$3 \${5#*=}" > "there/$3") >/dev/null 2>&1 & wait ;;
   ps) cat there/* 2>/dev/null ;;
-  rm) shift 3; for n in "$@"; do rm -f "there/$n"; done ;;
+  # It answers before they're gone, like a busy one.
+  rm) shift 3; (trap '' INT TERM HUP; sleep 0.7; for n in "$@"; do rm -f "there/$n"; done) >/dev/null 2>&1 & ;;
   exec) case "$*" in *npm*) echo installing > installing; [ -n "$SLOW" ] && exec sleep 30 ;; esac ;;
 esac
 exit 0
@@ -73,6 +74,7 @@ exit 0
     // npx passes it on as well.
     process.kill(run.pid, signal);
     expect(await run.over).toBe(signal === "SIGINT" ? 130 : 143);
+    expect(t.containers()).toEqual([]);
     // One that was still being made would only be there by now.
     await new Promise((ok) => setTimeout(ok, 2000));
     expect([t.containers(), t.folders()]).toEqual([[], []]);
