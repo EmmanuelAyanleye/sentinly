@@ -309,6 +309,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
     await run.repeatPass();
     // Extra fields go last; each one that sticks on a record is repeated on the spot.
     await run.extraFieldsPass();
+    if (options.keepAnswers && !options.scope) await run.ownEditsCheck();
     // Supabase: row-level security, storage and edge functions, which only the helper can reach.
     if (supabase) {
       const asCaller = (c: Session | undefined): SupabaseCaller =>

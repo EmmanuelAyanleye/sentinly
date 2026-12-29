@@ -1,17 +1,17 @@
 // A repo somebody else wrote, tested inside Docker. Its containers get the files Git tracks and nothing
 // else of this computer: no folder of it is shared with them, no setting or key is passed on. They have
 // no network at all. While packages install, there's one way out, through the gateway (gateway.ts).
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { fileURLToPath } from "node:url";
 import { stopWithUs } from "../copy/copy.js";
 import type { BackendInput, Case } from "../firebase/backend.js";
 import type { Said } from "./inside.js";
+import { isLeft, LABEL, markOf, removeNow, tempFolder } from "./leftovers.js";
 import { ContributeError, InstallError, NotStartedError, type Step } from "./source.js";
 import { tail, whatFailed } from "../said.js";
 import { clean } from "./text.js";
@@ -20,14 +20,12 @@ import type { Hooks, Tested, TestInput } from "./test.js";
 // Set by the single-file build: see version.ts.
 declare const __SENTINLY_VERSION__: string | undefined;
 
-/** Anything of ours carries this, so what a killed run left behind can be found and removed. */
-const LABEL = "dev.sentinly.contribute";
 /** A container ends by itself after this many seconds, whatever happened to Sentinly. */
 const LIFE = 3 * 60 * 60;
 const MINUTES = { packages: 20, build: 15, test: 30 };
 
 /** What every container is held to. */
-const HELD = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "2048", "--memory", "4g", "--init", "--rm", "--label", LABEL];
+const HELD = ["--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--pids-limit", "2048", "--memory", "4g", "--init", "--rm"];
 /** Docker's own settings can hold a proxy with a password, which it hands to every container unless told otherwise. */
 const NO_PROXY_SETTINGS = ["HTTP_PROXY", "HTTPS_PROXY", "FTP_PROXY", "ALL_PROXY", "NO_PROXY"].flatMap((n) => ["-e", `${n}=`, "-e", `${n.toLowerCase()}=`]);
 
@@ -64,9 +62,35 @@ interface Ran {
   late: boolean;
 }
 
-function docker(args: string[], options: { stdin?: string; minutes?: number; onLine?: (line: string) => void } = {}): Promise<Ran> {
+/** The docker commands under way, and when each is over. */
+const running = new Map<ChildProcess, { finish: boolean; over: Promise<void> }>();
+/** Sentinly was told to stop: nothing new starts, and nothing that was under way goes on. */
+let stopping = false;
+
+/**
+ * Start a docker command. One that has to finish isn't ended by Ctrl+C, which goes to everything in the
+ * terminal: a container that Docker was still making would be there after its command is gone.
+ */
+function start(args: string[], stdin: "pipe" | "ignore", finish = false): ChildProcess {
+  const child = spawn("docker", args, { stdio: [stdin, "pipe", "pipe"], detached: finish && process.platform !== "win32" });
+  const over = new Promise<void>((ok) => child.on("error", () => ok()).on("close", () => ok())).then(() => void running.delete(child));
+  running.set(child, { finish, over });
+  return child;
+}
+
+interface DockerOptions {
+  stdin?: string;
+  minutes?: number;
+  /** It's waited for when Sentinly is stopped. */
+  finish?: boolean;
+  /** Part of the stopping itself. */
+  last?: boolean;
+}
+
+function docker(args: string[], options: DockerOptions = {}): Promise<Ran> {
   return new Promise((ok) => {
-    const child = spawn("docker", args, { stdio: [options.stdin === undefined ? "ignore" : "pipe", "pipe", "pipe"] });
+    if (stopping && !options.last) return;
+    const child = start(args, options.stdin === undefined ? "ignore" : "pipe", options.finish || options.last);
     let output = "";
     let late = false;
     const timer = options.minutes ? setTimeout(() => ((late = true), child.kill("SIGKILL")), options.minutes * 60_000) : undefined;
@@ -74,19 +98,56 @@ function docker(args: string[], options: { stdin?: string; minutes?: number; onL
       // Only the end of a long story is ever shown.
       output = (output + chunk.toString("utf8")).slice(-200_000);
     };
+    const end = (code: number | null) => {
+      clearTimeout(timer);
+      if (!stopping || options.last) ok({ code, output, late });
+    };
     child.stdout!.on("data", add);
     child.stderr!.on("data", add);
-    child.on("error", (err) => (add(Buffer.from(String(err.message))), ok({ code: null, output, late })));
-    child.on("close", (code) => {
-      clearTimeout(timer);
-      ok({ code, output, late });
-    });
+    child.on("error", (err) => (add(Buffer.from(String(err.message))), end(null)));
+    child.on("close", end);
     child.stdin?.on("error", () => {});
     child.stdin?.end(options.stdin);
   });
 }
 
-async function must(what: string, args: string[], options?: Parameters<typeof docker>[1]): Promise<string> {
+/** Remove the containers whose mark this says yes to, with their volumes. */
+async function removeContainers(which: (mark: string) => boolean): Promise<void> {
+  const list = await docker(["ps", "-a", "--filter", `label=${LABEL}`, "--format", `{{.ID}} {{.Label "${LABEL}"}}`], { last: true, minutes: 1 });
+  if (list.code !== 0) return;
+  const ids = list.output.split("\n").map((l) => l.trim().split(" ")).filter(([id, mark]) => id && mark && which(mark)).map(([id]) => id!);
+  if (ids.length) await docker(["rm", "-f", "-v", ...ids], { last: true, minutes: 2 });
+}
+
+const SIGNALS = [["SIGINT", 2], ["SIGTERM", 15], ["SIGHUP", 1]] as const;
+/** How long a stop waits for Docker. After that it does what it can and ends. */
+const PATIENCE = 60_000;
+
+/** On Ctrl+C: let the last docker command return, and only then remove this run's containers. Before that there may be one more to come. */
+function stopInOrder(mark: string, log: (l: string) => void): () => void {
+  let since = 0;
+  const handlers = SIGNALS.map(([signal, number]) => {
+    const handler = () => {
+      // npx passes on what the terminal already sent. Later than that it's somebody who won't wait.
+      if (since) return Date.now() - since > 1000 ? process.exit(128 + number) : undefined;
+      since = Date.now();
+      // With two runs under way, each hears it.
+      if (!stopping) log("Stopping, and removing its containers");
+      stopping = true;
+      const inOrder = async () => {
+        for (const [child, { finish }] of running) if (!finish) child.kill("SIGKILL");
+        await Promise.all([...running.values()].map((r) => r.over));
+        await removeContainers((m) => m === mark);
+      };
+      void Promise.race([inOrder(), new Promise((ok) => setTimeout(ok, PATIENCE))]).finally(() => process.exit(128 + number));
+    };
+    process.on(signal, handler);
+    return () => process.off(signal, handler);
+  });
+  return () => handlers.forEach((off) => off());
+}
+
+async function must(what: string, args: string[], options?: DockerOptions): Promise<string> {
   const r = await docker(args, options);
   if (r.code !== 0) throw new ContributeError(`Docker couldn't ${what}:\n${tail(r.output, 6)}`);
   return r.output.trim();
@@ -178,28 +239,24 @@ export interface DockerRuns {
 /** Put the repo in a container, install its packages, and give `use` a way to test it as often as it likes. All of it is gone afterwards. */
 export async function inDocker<T>(job: DockerJob, log: (l: string) => void, detail: (l: string) => void, use: (runs: DockerRuns) => Promise<T>): Promise<T> {
   const id = randomBytes(6).toString("hex");
-  const temp = mkdtempSync(join(tmpdir(), "sentinly-docker-"));
-  const containers = new Set<string>();
-  const removeAll = () => {
-    if (containers.size) spawnSync("docker", ["rm", "-f", "-v", ...containers], { stdio: "ignore" });
-    rmSync(temp, { recursive: true, force: true });
-  };
-  const forget = stopWithUs(removeAll);
+  const mark = markOf(id);
+  // For an end that nothing can wait for, like process.exit in the middle.
+  const forget = stopWithUs(() => removeNow(mark));
+  const stopListening = stopInOrder(mark, log);
+  const { dir: temp, remove: removeTemp } = tempFolder("docker");
   /** A container that does nothing by itself, with Sentinly's file in it. */
   const box = async (name: string, image: string, options: string[], command: string[] = ["sleep", String(LIFE)]): Promise<string> => {
     const full = `sentinly-${id}-${name}`;
-    containers.add(full);
     const [entry, ...args] = command;
-    await must("make a container", ["create", "--name", full, ...HELD, ...NO_PROXY_SETTINGS, ...options, "--entrypoint", entry!, image, ...args]);
+    await must("make a container", ["create", "--name", full, "--label", `${LABEL}=${mark}`, ...HELD, ...NO_PROXY_SETTINGS, ...options, "--entrypoint", entry!, image, ...args], { finish: true });
     await must("copy Sentinly into the container", ["cp", "-q", inside, `${full}:/opt/sentinly/`]);
     return full;
   };
-  const remove = async (name: string) => {
-    await docker(["rm", "-f", "-v", name]);
-    containers.delete(name);
-  };
+  const remove = (name: string) => docker(["rm", "-f", "-v", name], { finish: true });
   let inside = "";
   try {
+    // What a run that was killed left behind: its containers would stay for hours, or for good once paused.
+    await removeContainers((m) => isLeft(m));
     const image = await imageFor(job.node, job.firebase, log);
     // As a folder, so it can be copied to one that isn't there yet.
     const folder = join(temp, "sentinly");
@@ -261,8 +318,10 @@ export async function inDocker<T>(job: DockerJob, log: (l: string) => void, deta
       backend: (input, hooks) => fresh((name) => converse(name, "backend", input, hooks, (said) => casesIn(said, input.ideas.length))),
     });
   } finally {
+    await removeContainers((m) => m === mark);
     forget();
-    removeAll();
+    stopListening();
+    removeTemp();
   }
 }
 
@@ -290,21 +349,22 @@ async function runStep(container: string, step: Step, detail: (l: string) => voi
 function converse<R>(container: string, what: "test" | "backend", input: TestInput | BackendInput, hooks: Hooks, read: (said: Said) => R | undefined): Promise<R> {
   const mark = randomBytes(12).toString("hex");
   return new Promise((ok, bad) => {
-    const child = spawn("docker", ["exec", "-i", "-w", REPO, container, NODE, INSIDE, what], { stdio: ["pipe", "pipe", "pipe"] });
+    const child = start(["exec", "-i", "-w", REPO, container, NODE, INSIDE, what], "pipe");
+    const [stdin, stdout, stderr] = [child.stdin!, child.stdout!, child.stderr!];
     let errors = "";
     let settled = false;
     const timer = setTimeout(() => end(() => bad(new ContributeError(`Testing it wasn't done after ${MINUTES.test} minutes, so it was stopped.`))), MINUTES.test * 60_000);
     const end = (how: () => void) => {
-      if (settled) return;
+      if (settled || stopping) return;
       settled = true;
       clearTimeout(timer);
       child.kill("SIGKILL");
       how();
     };
-    child.stdin.on("error", () => {});
-    child.stdin.write(`${JSON.stringify({ mark, input })}\n`);
-    child.stderr.on("data", (c: Buffer) => (errors = (errors + c.toString("utf8")).slice(-20_000)));
-    createInterface({ input: child.stdout }).on("line", (line) => {
+    stdin.on("error", () => {});
+    stdin.write(`${JSON.stringify({ mark, input })}\n`);
+    stderr.on("data", (c: Buffer) => (errors = (errors + c.toString("utf8")).slice(-20_000)));
+    createInterface({ input: stdout }).on("line", (line) => {
       if (settled || !line.startsWith(mark)) return;
       let said: Said;
       try {
@@ -316,7 +376,7 @@ function converse<R>(container: string, what: "test" | "backend", input: TestInp
       else if (said.type === "detail") hooks.detail(clean(String(said.line)));
       else if (said.type === "ask") {
         const answer = hooks.ask ? hooks.ask(clean(String(said.question))) : Promise.resolve("");
-        void answer.then((a) => child.stdin.write(`${JSON.stringify({ answer: a })}\n`));
+        void answer.then((a) => stdin.write(`${JSON.stringify({ answer: a })}\n`));
       } else if (said.type === "failed") {
         const message = clean(String(said.message));
         end(() => bad(said.start === true ? new NotStartedError(message) : said.known ? new ContributeError(message) : new Error(message)));

@@ -96,7 +96,10 @@ export function judge(found: Finding, before: LockEntry[][], after: After[], pro
     if (own.has(key) || e.pass !== "main" || e.role === "anonymous" || !["own", "none"].includes(e.target)) continue;
     if (list.length < before.length || !list.every((x) => x.result === "allowed")) continue;
     const then = now.get(key) ?? [];
-    if (then.some((x) => ["allowed", "unclear", "skipped"].includes(x.result))) continue;
+    // Answering 200 isn't enough where it did something before: it says yes, and nothing happens.
+    const did = list.every((x) => x.readBack === "gone" || x.readBack === "changed");
+    const lost = (x: LockEntry) => !["allowed", "unclear", "skipped"].includes(x.result) || (did && doesNothing(x));
+    if (!then.every(lost)) continue;
     // Taking the route out closes the hole, and takes it away from everybody it was made for.
     if (gone(e.action)) broken.add(sayBroken(then[0] ?? { ...e, status: undefined }, true));
     else if (then.length >= after.length) broken.add(sayBroken(then[0]!));
@@ -105,12 +108,16 @@ export function judge(found: Finding, before: LockEntry[][], after: After[], pro
   return { ...(removed.length ? { removed } : {}), hole, opened: news([...proof.holes, ...proof.unsettled]), broken: [...broken], smaller: [...new Set(proof.looks.flatMap((f) => f.entries.filter(isNew)).map((e) => `${e.action}: ${e.why}`))] };
 }
 
+/** It said yes to the owner, and the record is as it was. */
+const doesNothing = (e: Pick<LockEntry, "result" | "readBack">): boolean => (e.result === "unclear" || e.result === "allowed") && e.readBack === "unchanged";
+
 const DO: Record<string, string> = { GET: "read", HEAD: "read", POST: "use", PUT: "replace", PATCH: "edit", DELETE: "delete" };
 function sayBroken(e: Omit<LockEntry, "status"> & { status?: number | undefined }, removed = false): string {
   const { method } = splitAction(e.action);
   const { noun, tail } = partsOf(e.action);
   const who = `${/^[aeiou]/i.test(e.role) && !/^(us|uni)/i.test(e.role) ? "An" : "A"} ${e.role.replace(/_/g, " ")}`;
   const what = e.op ? `${e.op === "get" ? "read" : e.op} their own document with ${e.action}` : e.target === "own" && !tail ? `${DO[method] ?? "use"} their own ${noun} with ${e.action}` : `use ${e.action}`;
+  if (!removed && doesNothing(e)) return `${who} could ${what} before, and now it answers${e.status ? ` ${e.status}` : ""} and nothing changes.`;
   return `${who} could ${what} before, and now can't${removed ? ": it isn't in the code any more" : e.status ? ` (${e.status})` : ""}.`;
 }
 

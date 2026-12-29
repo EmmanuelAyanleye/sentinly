@@ -451,7 +451,7 @@ export class FullRun extends MainPass {
   }
 
   /** The caller's own account as the app describes it, from a plain read like GET /api/me. */
-  private async readAccount(caller: Session): Promise<Record<string, unknown> | undefined> {
+  protected async readAccount(caller: Session): Promise<Record<string, unknown> | undefined> {
     const reads = this.actions.filter((a) => a.kind === "plain" && a.method === "GET" && !a.requiredQuery?.length && !a.path.includes("?"));
     for (const action of reads) {
       const answer = await this.send(caller, "GET", action.path);

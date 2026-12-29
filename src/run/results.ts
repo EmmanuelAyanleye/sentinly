@@ -114,7 +114,7 @@ export interface Sent {
 }
 
 /** { "booking": { … } } → the booking. */
-function unwrap(json: unknown): unknown {
+export function unwrap(json: unknown): unknown {
   const inner = isObject(json) ? Object.values(json) : [];
   return inner.length === 1 && isObject(inner[0]) ? inner[0] : json;
 }
@@ -132,7 +132,7 @@ export function comparedFields(before: unknown, body: unknown): { fields: string
   };
 }
 
-const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
+export const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
 /**
  * Compare a record read before and after a write. With an object body, only

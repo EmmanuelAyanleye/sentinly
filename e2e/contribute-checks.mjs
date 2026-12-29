@@ -47,7 +47,7 @@ const clone = (demo, extra = {}, name = basename(demo)) => {
   git(dir, "commit", "-q", "-m", "first");
   return dir;
 };
-const run = (dir, args = ["--yes"], { program = [process.execPath, join(root, "dist", "cli.js")], stopAt, with: more = {}, toAi } = {}) =>
+const run = (dir, args = ["--yes"], { program = [process.execPath, join(root, "dist", "cli.js")], stopAt, after, signal = "SIGINT", with: more = {}, toAi } = {}) =>
   new Promise((done) => {
     // Only somebody at a terminal can say yes to sending files to an AI.
     if (toAi) program = ["python3", join(root, "e2e", "terminal.py"), "Send th", toAi, ...program];
@@ -58,9 +58,10 @@ const run = (dir, args = ["--yes"], { program = [process.execPath, join(root, "d
       err += c;
       if (stopAt?.test(err)) {
         stopAt = undefined;
-        child.kill("SIGINT");
+        child.kill(signal);
       }
     });
+    if (after) setTimeout(() => child.kill(signal), after);
     child.on("close", (code) => {
       if (toAi) err = err.replace(/\x1b\[[0-?]*[ -/]*[@-~]|\r/g, "");
       done({ code, out, err, all: `${err}\n${out}\nexit ${code}` });
@@ -140,8 +141,31 @@ if (groups.includes("apps")) {
   check("--json has the same three, and says nothing else", json.code === 1 && parsed.holes.length === 3 && parsed.docker === true && json.err === "", json.all);
   check("the results are in ~/.sentinly, and the clone is as it was", readdirSync(join(home, ".sentinly", "contribute")).length === 5 && git(join(work, "holes"), "status", "--porcelain") === "", readdirSync(join(home, ".sentinly", "contribute")).join());
 
+  // A hole behind a request nobody guesses, in the safe app. Whatever the app says then, it's not clean.
+  const app = readFileSync(join(root, "demos/contribute/safe/server.js"), "utf8");
+  const before = 'app.get("/api/invoices", ';
+  const says = { 404: 'res.status(404).json({ error: "No such sticker" })', 403: 'res.status(403).json({ error: "No" })', 200: "res.json({ ok: false })" };
+  const nobody = await Promise.all(
+    Object.entries(says).map(async ([status, answer]) => {
+      const route = `app.post("/api/notes/:id/sticker", signedIn, (req, res) => {\n  if (!/^(star|heart):[1-5]$/.test(req.body?.pick)) return ${answer};\n  db.prepare("UPDATE notes SET title = ? WHERE id = ?").run(req.body.pick, req.params.id);\n  res.json({ ok: true });\n});\n`;
+      const dir = clone("contribute/safe", { "server.js": app.replace(before, route + before) }, `nobody-${status}`);
+      return [status, await run(dir), JSON.parse(readFileSync(join(home, ".sentinly/contribute", readdirSync(join(home, ".sentinly/contribute")).find((n) => n.startsWith(`nobody-${status}-`)), "results.json"), "utf8"))];
+    }),
+  );
+  for (const [status, r, saved] of nobody) check(`an action that answers everybody ${status}, its owner too, is unsure`, r.code === 0 && /Unsure: no hole proved/.test(r.out) && !/No holes found/.test(r.out) && /sticker: .*on their own note/.test(r.out) && saved.untried.length === 1, r.all);
+
   const stopped = await run(clone("contribute/safe", {}, "stopped"), ["--yes"], { stopAt: /Found the API/ });
   check("Ctrl+C in the middle stops it", stopped.code === 130, stopped.all);
+  const remains = () => [docker("ps", "-a", "--filter", "label=dev.sentinly.contribute", "--format", "{{.Names}} {{.State}}"), ...readdirSync(env.TMPDIR).filter((n) => n.startsWith("sentinly-"))].filter(Boolean);
+  const sameClone = join(work, "stopped");
+  for (const after of [1500, 3000, 5000, 9000]) {
+    const r = await run(sameClone, ["--yes"], { after });
+    check(`Ctrl+C after ${after / 1000} seconds leaves no container and no folder`, r.code === 130 && !remains().length, `${remains().join("\n")}\n${r.all}`);
+  }
+  await run(sameClone, ["--yes"], { stopAt: /Found the API/, signal: "SIGKILL" });
+  const killed = remains();
+  const next = await run(sameClone);
+  check("what a killed run left is gone after the next run", killed.length >= 3 && next.code === 0 && !remains().length, `${killed.join("\n")}\nthen\n${remains().join("\n")}\n${next.all}`);
   // A PATH with Node and Git, and no Docker.
   if (process.platform !== "win32") {
     const bin = join(work, "bin");
@@ -282,6 +306,11 @@ if (groups.includes("fixes")) {
   const route = readFileSync(join(dir, "server.js"), "utf8").match(/^app\.delete\("\/api\/notes\/:id"[\s\S]*?^\}\);\n/m)?.[0];
   const out = await fix(dir, "server.js", del, [[route, ""]]);
   check("and one that takes the whole route out, which never says everybody still gets to their own", out.code === 1 && /could delete their own note [^\n]*isn't in the code any more/.test(out.out) && !/everybody can still/.test(out.out) && out.pr.code === 2, out.all);
+  const idle = await fix(dir, "server.js", del, [[route, 'app.delete("/api/notes/:id", signedIn, (req, res) => res.status(204).end());\n']]);
+  check("and one that says yes to everybody and deletes nothing", idle.code === 1 && /could delete their own note [^\n]*answers 204 and nothing changes/.test(idle.out) && !/everybody can still/.test(idle.out) && idle.pr.code === 2, idle.all);
+  const patch = readFileSync(join(dir, "server.js"), "utf8").match(/^app\.patch\("\/api\/me"[\s\S]*?^\}\);\n/m)?.[0];
+  const unsaved = await fix(dir, "server.js", me, [[patch, 'app.patch("/api/me", signedIn, (req, res) => res.json(profile(req.user)));\n']]);
+  check("nor does an edit of one's own account that saves nothing", unsaved.code === 1 && /PATCH \/api\/me before, and now it answers 200 and nothing changes/.test(unsaved.out) && unsaved.pr.code === 2, unsaved.all);
   const hides = await fix(dir, "server.js", me, [["name: u.name, role: u.role })", "name: u.name })"]]);
   check("leaving the role out of the answers doesn't pass for closing it", hides.code === 2 && /no telling whether finding/.test(hides.out) && hides.pr.code === 2, hides.all);
   const gone = await fix(dir, "server.js", me, [['typeof role === "string" ? role : req.user.role', "req.user.role"], ["const { name, role } = req.body", "const { name } = req.body"]]);

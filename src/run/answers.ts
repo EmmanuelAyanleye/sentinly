@@ -68,6 +68,8 @@ export function classifyAnswer(answer: HttpResponse, rules: DeniedRule[]): Resul
 
 /** The note on a try that got a page, when the app didn't say whether any address gets that one. */
 export const ANY_PAGE = "any_page";
+/** Why a try that got a page counts as refused: any address gets that one. */
+export const SAME_PAGE = "answered with the page any address gets";
 
 /**
  * The address of a request with the last word of its route made up: /notes/7/pin to /notes/7/no-such-page, and
