@@ -300,7 +300,7 @@ export function ruleSteps({ entry, found }: Pick<StepsInput, "entry" | "found">,
   if (sent.docs.length) setUp.push(`curl -s -X POST "$DB:commit" -H 'Authorization: Bearer owner' -H 'Content-Type: application/json' -d ${quote(ours({ writes: sent.docs.map((d) => ({ update: { name: `${root}/${d.path}`, fields: d.fields } })) }))} > /dev/null`);
   const lines: StepLine[] = [start, { say: sent.docs.length ? `Put ${sent.docs.length === 1 ? "a document" : `${sent.docs.length} documents`} in the database, past the rules: ${sent.docs.slice(0, 6).map((d) => d.path).join(", ")}${sent.docs.length > 6 ? " and the rest" : ""}.` : "Say where the database is.", code: setUp.join("\n") }];
   if (sent.as) {
-    const claims = { ...sent.as.claims, sub: sent.as.uid, user_id: sent.as.uid, aud: "demo-test", iss: "https://securetoken.google.com/demo-test", firebase: { sign_in_provider: "password", identities: {} } };
+    const claims = { ...sent.as.claims, sub: sent.as.uid, user_id: sent.as.uid, aud: "demo-test", iss: "https://securetoken.google.com/demo-test", firebase: { sign_in_provider: "password", identities: {}, ...(sent.as.claims.firebase as object | undefined) } };
     lines.push({
       say: `Make a sign-in for ${sent.as.uid}, ${who}. Only the emulator takes one like this.`,
       code: `USER_TOKEN=$(node -p ${quote(`const part = (o) => Buffer.from(JSON.stringify(o)).toString("base64url"), now = Math.floor(Date.now() / 1000); part({ alg: "none", type: "JWT" }) + "." + part({ iat: now, exp: now + 3600, auth_time: now, ...${readable(part(claims))} }) + "."`)})`,

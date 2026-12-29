@@ -31,20 +31,29 @@ export interface SavedFiles {
 /** Save a run's files in place of the last one's. */
 export function saveResults(folder: string, files: SavedFiles): void {
   open(folder);
-  for (const inner of ["runs", "drafts"]) {
+  // A fix was for a finding by its number, and those start over.
+  for (const inner of ["runs", "drafts", "fixes"]) {
     rmSync(join(folder, inner), { recursive: true, force: true });
     mkdirSync(join(folder, inner), { mode: 0o700 });
   }
   for (const [name, text] of Object.entries(files)) write(join(folder, name), redact(text));
 }
 
-/** What the last run found. Undefined when there's none, or it's from a Sentinly that kept it another way. */
-export function readResults<T>(folder: string): T | undefined {
+/** Beside the last run's files. */
+export const saveBeside = (folder: string, name: string, text: string): void => write(join(folder, name), redact(text));
+
+/** One file of the last run. Undefined when it isn't there, or can't be read. */
+export function readSaved<T>(folder: string, name: string): T | undefined {
   try {
-    const all = JSON.parse(readFileSync(join(folder, "results.json"), "utf8")) as { version?: number };
-    return all.version === RESULTS ? (all as T) : undefined;
+    return JSON.parse(readFileSync(join(folder, name), "utf8")) as T;
   } catch {
     return undefined;
   }
 }
-export const RESULTS = 2;
+
+/** What the last run found. Undefined when there's none, or it's from a Sentinly that kept it another way. */
+export function readResults<T>(folder: string): T | undefined {
+  const all = readSaved<{ version?: number }>(folder, "results.json");
+  return all?.version === RESULTS ? (all as T) : undefined;
+}
+export const RESULTS = 3;

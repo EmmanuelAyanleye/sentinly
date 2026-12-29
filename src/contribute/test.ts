@@ -7,12 +7,15 @@ import type { Assumption } from "../config/assumptions.js";
 import { DEFAULT_CONFIG } from "../config/load.js";
 import type { Lock } from "../lock/file.js";
 import type { RunResult } from "../run/engine.js";
+import type { Sent } from "../run/results.js";
 
 export interface TestInput {
   /** The sentinly.yml an earlier run wrote. Without it, everything is worked out first. */
   config?: string;
   start?: string;
   folder?: string;
+  /** For Firestore rules: requests to send once more at the end. */
+  again?: Sent[];
   /** Nobody is there to answer a question. */
   yes?: boolean;
 }
@@ -43,6 +46,7 @@ export async function testHere(dir: string, input: TestInput, hooks: Hooks): Pro
     log: hooks.log,
     detail: hooks.detail,
     keepAnswers: true,
+    ...(input.again ? { again: input.again } : {}),
   });
   if (!o.map) throw new Error("There was already a lock file here");
   return { config: existsSync(path) ? readFileSync(path, "utf8") : "", lock: o.map.written.lock, result: onlyTelling(o.map.result, o.map.written.lock.entries), assumptions: o.assumptions, firebase: Boolean(o.firebase) };

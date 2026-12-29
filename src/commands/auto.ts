@@ -35,6 +35,7 @@ import { isUnplaced } from "../actions/types.js";
 import { runMap, type MapOutcome } from "./map.js";
 import type { RunResult } from "../run/engine.js";
 import { ME } from "../version.js";
+import type { Sent } from "../run/results.js";
 
 /** Something the developer has to know or do. The message is the whole story, in plain words. */
 export class AutoError extends Error {}
@@ -57,6 +58,8 @@ export interface AutoOptions {
   right?: string[];
   /** Keep the start of each answer in the result, for a report on somebody else's project. */
   keepAnswers?: boolean;
+  /** See MapOptions. Only with a sentinly.yml that's there. */
+  again?: Sent[];
 }
 
 export interface AutoOutcome {
@@ -385,7 +388,7 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
       const check = await runCheck({ ...shared, decide });
       return { kind: "check", check, ...where, assumptions: check.assumptions, report: check.report, exit: check.exit };
     }
-    const map = await runMap({ ...shared, decide });
+    const map = await runMap({ ...shared, ...(options.again ? { again: options.again } : {}), decide });
     return { kind: "map", map, ...where, assumptions: map.assumptions, report: map.report, exit: 0 };
   }
 

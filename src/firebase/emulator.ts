@@ -10,6 +10,7 @@ import { delimiter, dirname, join } from "node:path";
 import { freePorts, PASSED_ON, stopWithUs } from "../copy/copy.js";
 import { DocPath, isData, LatLng, Time, type Data, type Me, type V } from "./solve.js";
 import { ME } from "../version.js";
+import type { Sent } from "../run/results.js";
 
 /** Something the developer has to install or put right. The message is the whole story. */
 export class EmulatorError extends Error {}
@@ -307,6 +308,16 @@ export class Emulator {
     const each = filters.map((f) => ({ fieldFilter: { field: { fieldPath: fieldPath(f.field) }, op: f.holds ? "ARRAY_CONTAINS" : "EQUAL", value: toWire(f.value) } }));
     const where = each.length > 1 ? { compositeFilter: { op: "AND", filters: each } } : each[0];
     return this.send("POST", `${parent ? this.url(parent) : `/v1/${this.root}`}:runQuery`, { structuredQuery: { from: [{ collectionId: id }], ...(where ? { where } : {}), limit } }, as);
+  }
+
+  /** The same request as in another run, with the same documents there and nothing else. Its status. */
+  async repeat(sent: Sent): Promise<number> {
+    const here = <T>(value: T): T => (value === undefined ? value : (JSON.parse(JSON.stringify(value).replace(/\bprojects\/[^/"]+\/databases\//g, `projects/${this.project}/databases/`)) as T));
+    const empty = await this.send("DELETE", `/emulator/v1/${this.root}`, undefined, "admin");
+    this.docs?.clear();
+    const put = sent.docs.length ? await this.send("POST", `/v1/${this.root}:commit`, { writes: sent.docs.map((d) => ({ update: { name: `${this.root}/${d.path}`, fields: d.fields } })) }, "admin") : empty;
+    if (empty.status !== 200 || put.status !== 200) throw new EmulatorError("Firebase's emulator didn't take the documents this needs");
+    return (await this.send(sent.method, here(sent.path), here(sent.body), sent.as ? { uid: sent.as.uid, token: sent.as.claims as Me["token"] } : undefined)).status;
   }
 
   /** Load rules. This also forgets which of them have been used. Gives back what Firebase warns about. */

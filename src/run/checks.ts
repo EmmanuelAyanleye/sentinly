@@ -4,11 +4,13 @@ import { randomBytes, randomUUID } from "node:crypto";
 import type { FoundAction } from "../actions/collect.js";
 import { readField } from "../auth/template.js";
 import { FullRun } from "./passes.js";
-import type { Try } from "./results.js";
+import { compareRecord, isObject, unwrap, type Try } from "./results.js";
 import { looksLikeHole } from "./suspect.js";
 
 /** Sent as the Origin of a cross-site request. A reserved name, so it's never a real site. */
 export const PROBE_ORIGIN = "https://sentinly-cors-check.invalid";
+/** Changing one of these could lock the test account out. */
+const SIGNS_IN = /mail|pass|login|phone|user_?name|token|secret/i;
 const TOTAL_FIELDS = ["total", "count", "total_count", "totalCount"];
 
 function splitQuery(path: string): [string, string] {
@@ -123,6 +125,35 @@ export class CheckedRun extends FullRun {
         t.result = "unclear";
         t.noEffect = true;
       } else if (owners?.startsWith("2")) t.result = "denied";
+    }
+  }
+
+  /**
+   * Does editing one's own account or settings do anything? A 200 doesn't say. A new value for the text in the
+   * edit, read back, and then the old one again. No finding by itself: it's for telling later that it stopped.
+   */
+  async ownEditsCheck(): Promise<void> {
+    const byKey = this.byKey();
+    for (const t of this.mainTries((x) => ["PUT", "PATCH"].includes(x.request.method) && x.target === "none" && x.result === "allowed" && x.role !== "anonymous")) {
+      const [action, caller, body] = [byKey.get(t.action), this.sessions.get(t.caller), t.request.body];
+      if (action?.kind !== "plain" || !caller || !isObject(body)) continue;
+      const same = this.actions.find((a) => a.kind === "plain" && a.method === "GET" && a.path === action.path);
+      const read = async () => {
+        const answer = same && (await this.send(caller, "GET", t.request.path));
+        const own = answer && answer.status < 300 ? unwrap(answer.json) : await this.readAccount(caller);
+        return isObject(own) ? own : undefined;
+      };
+      const mark = this.markerFor(this.recordOwner(caller).label);
+      const before = await read();
+      const texts = Object.keys(body).filter((k) => typeof body[k] === "string" && body[k].includes(mark) && typeof before?.[k] === "string" && !SIGNS_IN.test(k));
+      if (!before || !texts.length) continue;
+      const withTexts = (value: (k: string) => unknown) => ({ ...body, ...Object.fromEntries(texts.map((k) => [k, value(k)])) });
+      const other = this.writeMarker(this.recordOwner(caller).label);
+      const answer = await this.send(caller, t.request.method, t.request.path, withTexts(() => other));
+      if (!answer || answer.status > 299) continue;
+      const after = await read();
+      if (after) t.readBack = compareRecord({ status: 200, json: before }, { status: 200, json: after }, Object.fromEntries(texts.map((k) => [k, other])));
+      if (t.readBack === "changed") await this.send(caller, t.request.method, t.request.path, withTexts((k) => before[k]));
     }
   }
 

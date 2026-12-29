@@ -4,45 +4,22 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { parse } from "yaml";
 import { copyLimits } from "../copy/run.js";
-import { installedIn, testOnComputer } from "../contribute/computer.js";
-import { dockerProblem, inDocker } from "../contribute/docker.js";
-import { removeOldFolders, tempFolder } from "../contribute/leftovers.js";
 import { prove, type Proof } from "../contribute/prove.js";
 import { lookOnGitHub, sayReport, isTaken, type GitHubOptions, type Looked } from "../contribute/github.js";
-import { installFor, placesIn, reportOn, sayMark, type Reportable } from "../contribute/report.js";
+import { findingOf, installFor, placesIn, reportOn, sayMark, type Reportable } from "../contribute/report.js";
 import { readRules, sayRules, type ProjectRules } from "../contribute/rules.js";
-import { ContributeError, copyTracked, InstallError, mayUse22, needsPackages, nodeFor, repoAt, stepsFor, type Repo } from "../contribute/source.js";
-import { folderFor, hasAgreed, readResults, rememberAgreed, RESULTS, saveResults } from "../contribute/store.js";
-import type { Hooks, Tested, TestInput } from "../contribute/test.js";
+import { forContribute, withTests, type ContributeOptions } from "../contribute/run.js";
+import { ContributeError, printOf, repoAt, stepsFor, type Repo } from "../contribute/source.js";
+import { folderFor, readResults, RESULTS, saveResults } from "../contribute/store.js";
+import type { Tested } from "../contribute/test.js";
 import { clean } from "../contribute/text.js";
 import { isUnsure, untriedIn, type Untried } from "../contribute/unsure.js";
 import { plain } from "../said.js";
 import { sayNothingShown } from "../report/findings.js";
 import { listed } from "../report/hints.js";
 import { ME } from "../version.js";
-import { AutoError, canRun } from "./auto.js";
 
-export { ContributeError };
-
-export interface ContributeOptions {
-  cwd?: string;
-  /** Where .sentinly goes. The home folder, unless a test says otherwise. */
-  home?: string;
-  /** Don't ask before running a new repo inside Docker. Says nothing about running it without. */
-  yes?: boolean;
-  /** Run it on this computer itself: the clear yes, for somebody who can't be asked. */
-  withoutDocker?: boolean;
-  start?: string;
-  folder?: string;
-  log?: (line: string) => void;
-  detail?: (line: string) => void;
-  ask?: (question: string) => Promise<string>;
-  /** How GitHub is asked. For tests, somebody who answers in its place. */
-  github?: GitHubOptions;
-  /** For tests: what Docker is like here, and one test of the repo. */
-  docker?: () => Promise<string | undefined>;
-  runs?: (repo: Repo, use: (test: (input: TestInput, hooks: Hooks) => Promise<Tested>) => Promise<ContributeOutcome>) => Promise<ContributeOutcome>;
-}
+export { ContributeError, forContribute, type ContributeOptions };
 
 export interface ContributeOutcome extends Proof {
   repo: string;
@@ -67,107 +44,29 @@ export interface ContributeOutcome extends Proof {
   about: string[];
   /** Where the results are. */
   folder: string;
+  /** What the files were like, to tell later whether they changed. */
+  print: string;
+  /** What Sentinly was told about starting it. */
+  how: { start?: string; folder?: string };
   exit: 0 | 1;
 }
 
 const many = (n: number, one: string, more = `${one}s`): string => `${n} ${n === 1 ? one : more}`;
 
-/** A message made for `npx sentinly` in your own project, for somebody using contribute on another's. */
-export const forContribute = (message: string): string =>
-  plain(message)
-    .replace(/(?<![\w/.-])(?:npx )?sentinly (?=(?:--|init\b|map\b|doctor\b))/g, `${ME} `)
-    .replaceAll(`${ME} --`, `${ME} contribute --`)
-    .replace(/(Nothing of yours was changed|Your own app and data aren't used)\.?( |$)/g, "")
-    .replace(/\b(Y|y)our (own )?(app|API|code|rules|shell)\b/g, (_, y: string, _own, what: string) => `${y === "Y" ? "The" : "the"} ${what}`)
-    .trim();
-
-/** Reading the repo's files is enough to know that some can't be tested. Nothing of it has run by then. */
-function whatIsIt(files: string, repo: Repo, options: ContributeOptions): { folder: string; firebase: boolean } {
-  try {
-    return canRun(files, { ...(options.folder ? { folder: options.folder } : {}), ...(options.start ? { start: options.start } : {}) });
-  } catch (err) {
-    if (err instanceof AutoError) throw new ContributeError(`Sentinly can't test ${plain(repo.name)}. None of its code was run.\n${forContribute(err.message)}`);
-    throw err;
-  }
-}
-
-/** Say what's about to happen, and get a yes to it. True to use Docker. */
-async function agree(repo: Repo, folder: string, options: ContributeOptions, log: (l: string) => void): Promise<boolean> {
-  const name = plain(repo.name);
-  const problem = options.withoutDocker ? undefined : await (options.docker ?? dockerProblem)();
-  if (!problem && !options.withoutDocker) {
-    if (hasAgreed(folder)) return true;
-    log(`This runs code from ${name}: its install scripts and the app itself. Only do that with a project you'd be willing to look into.`);
-    log("It runs inside Docker, with the files Git tracks and nothing else from your computer. It's online only while its packages install.");
-    if (!options.yes) {
-      if (!options.ask) throw new ContributeError(`Sentinly hasn't run ${name} before, so it needs a yes first. To say it without being asked: ${ME} contribute --yes`);
-      if (!/^y(es)?$/i.test((await options.ask(`Run ${name}? (y/n) `)).trim())) throw new ContributeError("Nothing was run.");
-    }
-    rememberAgreed(folder, repo);
-    return true;
-  }
-
-  if (problem) log(`${problem} Sentinly uses it to keep code you don't know away from your computer. Get it from https://docs.docker.com/get-docker/ and run this again.`);
-  log(`Without Docker, code from ${name} runs as you, on this computer. Sentinly holds Node.js code back from your files and the internet, but that isn't a wall: code written to do harm could read your files and keys, or change them.`);
-  if (!options.withoutDocker) {
-    if (!options.ask) throw new ContributeError(`${problem} Nothing was run. To run ${name} on this computer without it, and take that risk: ${ME} contribute --without-docker`);
-    // Every time, and in full: it's not the kind of yes to give out of habit.
-    if ((await options.ask("To run it here anyway, type yes in full. Anything else stops: ")).trim().toLowerCase() !== "yes") throw new ContributeError("Nothing was run.");
-  }
-  return false;
-}
-
 export async function runContribute(options: ContributeOptions = {}): Promise<ContributeOutcome> {
   const log = options.log ?? (() => {});
   const detail = options.detail ?? (() => {});
-  const repo = repoAt(options.cwd ?? process.cwd());
-  const folder = folderFor(repo, options.home ?? homedir());
-  removeOldFolders();
-  const { dir: temp, remove } = tempFolder("repo");
-  try {
-    const files = join(temp, "repo");
-    copyTracked(repo.root, files);
-    const what = whatIsIt(files, repo, options);
-    const useDocker = await agree(repo, folder, options, log);
+  return withTests(options, async ({ repo, results, files, what, docker, input, hooks, test }) => {
     const rules = readRules(files);
     for (const line of sayRules(rules)) log(line);
     if (repo.changed) log("This clone has changes that aren't committed. What's tested is how it is now, with them.");
-
-    const input: TestInput = { ...(options.start ? { start: options.start } : {}), ...(options.folder ? { folder: options.folder } : {}), ...(options.ask ? {} : { yes: true }) };
-    const hooks: Hooks = { log: (l) => log(forContribute(l)), detail: (l) => detail(plain(l)), ...(options.ask ? { ask: (q: string) => options.ask!(forContribute(q)) } : {}) };
-    const twice = async (test: (input: TestInput, hooks: Hooks) => Promise<Tested>, buildFailed?: string): Promise<ContributeOutcome> => {
-      const told = async (i: TestInput, h: Hooks) => {
-        try {
-          return await test(i, h);
-        } catch (err) {
-          if (!(err instanceof ContributeError || err instanceof AutoError)) throw err;
-          throw new ContributeError(`Sentinly couldn't test ${plain(repo.name)}.\n${forContribute(err.message)}${buildFailed ? `\nIts build failed before that:\n${buildFailed}` : ""}`);
-        }
-      };
-      const first = await told(input, hooks);
-      log("Trying it all again on a fresh copy, to be sure");
-      const second = await told({ config: first.config, yes: true }, { log: detail, detail });
-      const about = { rules, install: what.firebase ? [] : installFor(stepsFor(files, what.folder)), placeOf: what.firebase ? () => undefined : placesIn(files, what.folder) };
-      return await finish(repo, folder, useDocker, first, second, about, { ...fromEnv(), log, ...options.github });
-    };
-
-    if (options.runs) return await options.runs(repo, (test) => twice(test));
-    if (!useDocker) {
-      if (!what.firebase && needsPackages(files, what.folder) && !installedIn(repo.root).length) throw new ContributeError(`The packages ${plain(repo.name)} needs aren't installed, and Sentinly won't install them on your computer: that runs code from every one of them. With Docker, it does that where it can't reach your files.`);
-      return await twice((i, h) => testOnComputer(repo.root, i, h));
-    }
-    const job = { files, node: what.firebase ? (24 as const) : nodeFor(files, what.folder), firebase: what.firebase, steps: what.firebase ? [] : stepsFor(files, what.folder) };
-    const run = (node: 22 | 24) => inDocker({ ...job, node }, log, detail, (runs) => twice(runs.test, runs.buildFailed));
-    try {
-      return await run(job.node);
-    } catch (err) {
-      if (!(err instanceof InstallError) || job.node === 22 || !mayUse22(files, what.folder)) throw err;
-      log("Its packages didn't install with Node.js 24, so it's tried with 22");
-      return await run(22);
-    }
-  } finally {
-    remove();
-  }
+    const first = await test(input, hooks);
+    log("Trying it all again on a fresh copy, to be sure");
+    const second = await test({ config: first.config, yes: true }, { log: detail, detail });
+    const known = { rules, install: what.firebase ? [] : installFor(stepsFor(files, what.folder)), placeOf: what.firebase ? () => undefined : placesIn(files, what.folder) };
+    const how = { ...(options.start ? { start: options.start } : {}), ...(options.folder ? { folder: options.folder } : {}) };
+    return await finish(repo, results, docker, first, second, known, { print: printOf(files), how }, { ...fromEnv(), log, ...options.github });
+  });
 }
 
 /** GitHub answers more with a token. Only one somebody set for that is used: none is looked for. */
@@ -180,8 +79,11 @@ function sayAbout(looked: Looked): string[] {
   ];
 }
 
-async function finish(repo: Repo, folder: string, docker: boolean, first: Tested, second: Tested, known: Pick<Parameters<typeof reportOn>[0], "install" | "placeOf" | "rules">, github: GitHubOptions): Promise<ContributeOutcome> {
-  const proof = clean(prove(first.lock.entries, second.lock.entries, second.assumptions, (parse(first.config) as { auth?: { type?: string } } | null)?.auth?.type !== "cookie"));
+/** What both runs showed. A token is something other websites don't get sent along, and a cookie is. */
+export const proofOf = (first: Tested, second: Tested): Proof => prove(first.lock.entries, second.lock.entries, second.assumptions, (parse(first.config) as { auth?: { type?: string } } | null)?.auth?.type !== "cookie");
+
+async function finish(repo: Repo, folder: string, docker: boolean, first: Tested, second: Tested, known: Pick<Parameters<typeof reportOn>[0], "install" | "placeOf" | "rules">, tested: Pick<ContributeOutcome, "print" | "how">, github: GitHubOptions): Promise<ContributeOutcome> {
+  const proof = clean(proofOf(first, second));
   const { result } = second;
   const findings = [...proof.holes, ...proof.unsettled, ...proof.looks];
   let looked: Looked | undefined;
@@ -206,6 +108,7 @@ async function finish(repo: Repo, folder: string, docker: boolean, first: Tested
     ...(unchecked ? { unchecked } : {}),
     about: looked ? sayAbout(looked) : [],
     folder,
+    ...tested,
     // One that's already reported leaves nothing to report.
     exit: reports.some((r) => r.level === "hole" && !isTaken(r.mark)) ? 1 : 0,
   };
@@ -213,6 +116,7 @@ async function finish(repo: Repo, folder: string, docker: boolean, first: Tested
     "results.json": JSON.stringify({ version: RESULTS, tested: new Date().toISOString(), ...outcome, skipped: result.skipped }, null, 2) + "\n",
     "sentinly.yml": first.config,
     "runs/1.json": JSON.stringify(first.result, null, 2) + "\n",
+    "runs/entries.json": JSON.stringify([first.lock.entries, second.lock.entries]) + "\n",
     "runs/2.json": JSON.stringify(second.result, null, 2) + "\n",
     ...Object.fromEntries(reports.map((r) => [`drafts/${r.n}.md`, `# ${r.draft.title}\n\n${r.text}\n`])),
   });
@@ -291,11 +195,9 @@ export function runShow(n: string, options: Pick<ContributeOptions, "cwd" | "hom
   const repo = repoAt(options.cwd ?? process.cwd());
   const folder = folderFor(repo, options.home ?? homedir());
   const last = readResults<ContributeOutcome>(folder);
-  if (!last) throw new ContributeError(`There are no results for ${plain(repo.name)} yet. Run this first: ${ME} contribute`);
-  const report = last.reports.find((r) => String(r.n) === n.trim());
-  if (!report) throw new ContributeError(`There's no finding ${plain(n)}. ${last.reports.length ? `The last run here has ${last.reports.length === 1 ? "one: 1" : `1 to ${last.reports.length}`}.` : "The last run here found nothing."}`);
-  const noAi = last.rules.noAi;
-  return { repo: last.repo, commit: last.commit, moved: last.commit !== repo.commit, ...(noAi ? { noAi: `"${noAi.text}" (${noAi.file} line ${noAi.line})` } : {}), report, file: join(folder, "drafts", `${report.n}.md`) };
+  const report = findingOf(n, last, repo.name);
+  const noAi = last!.rules.noAi;
+  return { repo: last!.repo, commit: last!.commit, moved: last!.commit !== repo.commit, ...(noAi ? { noAi: `"${noAi.text}" (${noAi.file} line ${noAi.line})` } : {}), report, file: join(folder, "drafts", `${report.n}.md`) };
 }
 
 export function formatShow(o: ShowOutcome): string {
@@ -314,6 +216,7 @@ export function formatShow(o: ShowOutcome): string {
   lines.push("", "Read the draft and try its steps before you send it. It goes out in your name.");
   if (r.boxes) lines.push("", line("Title"), r.draft.title, ...r.boxes.flatMap((b) => ["", line(b.box), b.text]));
   else lines.push("", line("Draft"), r.draft.title, "", r.text);
-  lines.push("", line("End"), `The whole draft is in ${o.file}`);
+  if (r.prompt) lines.push("", line("To fix it with a coding agent, paste this"), r.prompt);
+  lines.push("", line("End"), `The whole draft is in ${o.file}`, `Once you've changed the code, check your fix: ${ME} contribute verify ${r.n}`);
   return lines.join("\n");
 }

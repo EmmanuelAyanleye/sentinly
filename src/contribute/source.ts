@@ -2,7 +2,7 @@
 // packages install. Everything here only reads.
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, symlinkSync } from "node:fs";
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync } from "node:fs";
 import { basename, dirname, join, posix, relative, resolve, sep } from "node:path";
 
 /** Something the developer has to know or do. The message is the whole story. */
@@ -92,6 +92,37 @@ export function copyTracked(root: string, to: string): number {
   }
   for (const dir of made) chmodSync(dir, 0o755);
   return copied;
+}
+
+/** One value for everything in the copy: the same again only when no file in it changed. A commit by itself changes nothing. */
+export function printOf(files: string): string {
+  const hash = createHash("sha256");
+  const add = (dir: string) => {
+    for (const e of readdirSync(dir, { withFileTypes: true }).sort((a, b) => (a.name < b.name ? -1 : 1))) {
+      const path = join(dir, e.name);
+      if (e.isDirectory()) add(path);
+      else {
+        const what = e.isSymbolicLink() ? Buffer.from(`-> ${readlinkSync(path)}`) : readFileSync(path);
+        hash.update(`${relative(files, path).split(sep).join("/")}\0${what.length}\0`).update(what);
+      }
+    }
+  };
+  add(files);
+  return hash.digest("hex");
+}
+
+/** New files Git doesn't track yet, so they aren't tested. The ones it ignores aren't meant to be. */
+export const untracked = (root: string): string[] => (git(root, "ls-files", "--others", "--exclude-standard", "-z") ?? "").split("\0").filter((f) => f && !/^sentinly(\.yml$|\/)/.test(f));
+
+/** What's different from a commit: each file, with the lines added and removed. Undefined when that commit is gone. */
+export function changedSince(root: string, commit: string): Array<{ file: string; added?: number; removed?: number }> | undefined {
+  return git(root, "diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--numstat", "-z", commit, "--")
+    ?.split("\0")
+    .filter(Boolean)
+    .map((line) => {
+      const [added, removed, ...file] = line.split("\t");
+      return { file: file.join("\t"), ...(added === "-" ? {} : { added: Number(added), removed: Number(removed) }) };
+    });
 }
 
 function inside(root: string, dir: string): boolean {

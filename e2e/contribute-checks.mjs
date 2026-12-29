@@ -2,8 +2,9 @@
 // planted holes, a safe app clean, a hole that comes and goes dropped, and an app that looks for your
 // files, your computer and the internet finding none of them.
 // Then the reports: with a pretend GitHub, and with every draft's steps followed on a fresh app.
-// Usage: node e2e/contribute-checks.mjs [apps firebase binary drafts] (after npm run build; binary needs
-// npm run build:binary too). drafts is the only one that doesn't need Docker: it needs the Firebase CLI and Java.
+// And fixes: a real one passes, and one that only looks like it, breaks something or opens something doesn't.
+// Usage: node e2e/contribute-checks.mjs [apps firebase binary drafts fixes] (after npm run build; binary needs
+// npm run build:binary too). drafts and fixes don't need Docker: they need the Firebase CLI and Java.
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
@@ -117,6 +118,12 @@ if (groups.includes("apps")) {
   ]);
   const found = holes(planted.out);
   check("three planted holes: exactly those three", planted.code === 1 && found.length === 3 && [/PATCH \/api\/me .*role/, /deleted a user's note/, /read a user's invoice/].every((re) => found.some((f) => re.test(f))), planted.all);
+  // The same finding again after a fix, in Docker too.
+  const server = join(work, "holes", "server.js");
+  writeFileSync(server, readFileSync(server, "utf8").replace('app.delete("/api/notes/:id", signedIn, (req', 'app.delete("/api/notes/:id", signedIn, mine("notes"), (req'));
+  const again = await run(join(work, "holes"), ["verify", String(found.findIndex((f) => /deleted a user's note/.test(f)) + 1)]);
+  git(join(work, "holes"), "checkout", "-q", ".");
+  check("a fix is checked inside Docker, and passes", again.code === 0 && /is closed/.test(again.out) && /Installing its packages inside Docker/.test(again.err), again.all);
   check("the safe app comes back clean", safe.code === 0 && /No holes found/.test(safe.out) && !/dropped/.test(safe.out), safe.all);
   check("a hole that only opens sometimes is dropped, and the summary says so", sometimes.code === 0 && /1 result dropped, because it didn't happen every time/.test(sometimes.out) && !holes(sometimes.out).length, sometimes.all);
   // Anything it gets hold of opens a hole in it.
@@ -252,6 +259,71 @@ if (groups.includes("drafts")) {
     return bad;
   });
   check(`following each of the ${fire.reports.length} Firestore drafts shows it happen`, fire.holes.length > 0 && wrong.length === 0, wrong.join("\n") || fireAll);
+}
+
+if (groups.includes("fixes")) {
+  const firebase = { FIREBASE_EMULATORS_PATH: process.env.FIREBASE_EMULATORS_PATH ?? join(homedir(), ".cache", "firebase", "emulators"), GITHUB_API_URL: "http://127.0.0.1:9" };
+  const here = (dir, ...args) => run(dir, [...args, ...(args[0] === "pr" ? [] : ["--without-docker"])], { with: firebase });
+  /** Edit a file, try the fix, and put the file back. */
+  const fix = async (dir, file, n, edits) => {
+    const was = readFileSync(join(dir, file), "utf8");
+    let text = was;
+    for (const [from, to] of edits) {
+      if (!text.includes(from)) throw new Error(`Nothing to change in ${file}: ${from}`);
+      text = text.replace(from, to);
+    }
+    writeFileSync(join(dir, file), text);
+    const r = await here(dir, "verify", String(n));
+    const pr = await here(dir, "pr", String(n));
+    writeFileSync(join(dir, file), was);
+    return { ...r, pr };
+  };
+  const number = (out, sentence) => Number(new RegExp(`^ {2}(\\d+)\\. ${sentence}`, "m").exec(out)?.[1]);
+
+  const dir = clone("contribute/holes", { ".gitignore": "node_modules\n" }, "fixes");
+  spawnSync("npm", ["ci", "--no-audit", "--no-fund", "--prefer-offline"], { cwd: dir, shell: process.platform === "win32" });
+  const before = await here(dir);
+  const [read, del, me] = [number(before.out, "A user read a user's invoice"), number(before.out, "A user deleted a user's note"), number(before.out, "A user sent PATCH /api/me")];
+  const closes = ['app.delete("/api/notes/:id", signedIn, (req', 'app.delete("/api/notes/:id", signedIn, mine("notes"), (req'];
+
+  const good = await fix(dir, "server.js", del, [closes]);
+  check("a real fix passes, with the results before and after it", good.code === 0 && /is closed/.test(good.out) && /before: allowed \(204\)[^\n]*\n +now: +refused \(404\)/.test(good.out), good.all);
+  check("then there's a pull request's text, which says it's public", good.pr.code === 0 && /Stop users from deleting another user's note/.test(good.pr.out) && /public the moment you open it/.test(good.pr.out), good.pr.all);
+  const stale = await here(dir, "pr", String(del));
+  check("but not for other code than what was checked", stale.code === 2 && /has changed since/.test(stale.err), stale.all);
+  const same = await here(dir, "verify", String(del));
+  check("no fix is no fix: nothing is run", same.code === 2 && /Nothing was run/.test(same.err), same.all);
+  const opens = await fix(dir, "server.js", del, [closes, ['app.get("/api/notes/:id", signedIn, mine("notes"), (req, res) => res.json(req.row));', 'app.get("/api/notes/:id", signedIn, (req, res) => res.json(db.prepare("SELECT * FROM notes WHERE id = ?").get(req.params.id) ?? {}));']]);
+  check("a fix that opens another hole fails, and gets no pull request", opens.code === 1 && /opened that wasn't there before:\n +- A user read a user's note/.test(opens.out) && opens.pr.code === 2, opens.all);
+  const breaks = await fix(dir, "server.js", del, [['app.delete("/api/notes/:id", signedIn, (req, res) => {', 'app.delete("/api/notes/:id", signedIn, (req, res) => {\n  if (req.user) return res.status(403).json({ error: "No" });']]);
+  check("so does one that stops the owner too", breaks.code === 1 && /stopped working:\n +- A user could delete their own note/.test(breaks.out), breaks.all);
+  const route = readFileSync(join(dir, "server.js"), "utf8").match(/^app\.delete\("\/api\/notes\/:id"[\s\S]*?^\}\);\n/m)?.[0];
+  const out = await fix(dir, "server.js", del, [[route, ""]]);
+  check("and one that takes the whole route out, which never says everybody still gets to their own", out.code === 1 && /could delete their own note [^\n]*isn't in the code any more/.test(out.out) && !/everybody can still/.test(out.out) && out.pr.code === 2, out.all);
+  const idle = await fix(dir, "server.js", del, [[route, 'app.delete("/api/notes/:id", signedIn, (req, res) => res.status(204).end());\n']]);
+  check("and one that says yes to everybody and deletes nothing", idle.code === 1 && /could delete their own note [^\n]*answers 204 and nothing changes/.test(idle.out) && !/everybody can still/.test(idle.out) && idle.pr.code === 2, idle.all);
+  const patch = readFileSync(join(dir, "server.js"), "utf8").match(/^app\.patch\("\/api\/me"[\s\S]*?^\}\);\n/m)?.[0];
+  const unsaved = await fix(dir, "server.js", me, [[patch, 'app.patch("/api/me", signedIn, (req, res) => res.json(profile(req.user)));\n']]);
+  check("nor does an edit of one's own account that saves nothing", unsaved.code === 1 && /PATCH \/api\/me before, and now it answers 200 and nothing changes/.test(unsaved.out) && unsaved.pr.code === 2, unsaved.all);
+  const invoice = readFileSync(join(dir, "server.js"), "utf8").match(/^app\.get\("\/api\/invoices\/:id"[\s\S]*?^\}\);\n/m)?.[0];
+  for (const answer of ["{}", "{ id: req.params.id }"]) {
+    const empty = await fix(dir, "server.js", read, [[invoice, `app.get("/api/invoices/:id", signedIn, (req, res) => res.json(${answer}));\n`]]);
+    check(`nor does a read that answers everybody with ${answer}`, empty.code === 1 && /could read their own invoice [^\n]*answers 200 with nothing of theirs in it/.test(empty.out) && !/everybody can still/.test(empty.out) && empty.pr.code === 2, empty.all);
+  }
+  const shut = await fix(dir, "server.js", read, [[invoice, 'app.get("/api/invoices/:id", signedIn, mine("invoices"), (req, res) => res.json(req.row));\n']]);
+  check("one that still shows the owner theirs does", shut.code === 0 && shut.pr.code === 0, shut.all);
+  const hides = await fix(dir, "server.js", me, [["name: u.name, role: u.role })", "name: u.name })"]]);
+  check("leaving the role out of the answers doesn't pass for closing it", hides.code === 2 && /no telling whether finding/.test(hides.out) && hides.pr.code === 2, hides.all);
+  const gone = await fix(dir, "server.js", me, [['typeof role === "string" ? role : req.user.role', "req.user.role"], ["const { name, role } = req.body", "const { name } = req.body"]]);
+  check("not saving it does", gone.code === 0, gone.all);
+
+  const rules = clone("firebase-jobs", {}, "fix-rules");
+  await here(rules);
+  const only = "&& (!('suspended' in request.resource.data) || request.resource.data.suspended == resource.data.suspended)";
+  const sham = await fix(rules, "firestore.rules", 1, [[only, ""]]);
+  check("a rule that no longer protects the field isn't a fix for deleting it", sham.code === 1 && /still open/.test(sham.out), sham.all);
+  const real = await fix(rules, "firestore.rules", 1, [["hasOnly(['title', 'pay', 'suspended'])", "hasOnly(['title', 'pay'])"], [only, ""]]);
+  check("one that lets nobody touch it is", real.code === 0 && /now: +refused \(403\)/.test(real.out) && real.pr.code === 0, real.all);
 }
 
 const left = docker("ps", "-aq", "--filter", "label=dev.sentinly.contribute") + docker("images", "-q", "--filter", "label=dev.sentinly.contribute");

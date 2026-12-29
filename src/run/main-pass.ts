@@ -10,7 +10,7 @@ import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
 import type { Journal } from "./journal.js";
 import { ANY_PAGE, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
-import { classify, comparedFields, compareRecord, fieldsOf, findLeaks, type Marked, type Try, type TryRequest } from "./results.js";
+import { classify, comparedFields, compareRecord, fieldsOf, findLeaks, holdsOf, type Marked, type Try, type TryRequest } from "./results.js";
 
 export const ANONYMOUS = "anonymous";
 export const SIGNED_OUT = "signed out";
@@ -379,12 +379,17 @@ export class MainPass {
     return (who && this.samePerson(about, who)) ?? (PEOPLE.has(person.at(-1)!) ? "other" : undefined);
   }
 
+  /** What every account signed up with, besides what differs for each. */
+  private signedUpWith(): Record<string, unknown> {
+    const signup = this.config.accounts.method === "signup" ? this.config.accounts.signup_body : {};
+    return Object.fromEntries(Object.entries(signup ?? {}).filter(([, v]) => typeof v === "string" && !v.includes("{")));
+  }
+
   /** Is this account the one described here? Undefined when nothing in it can be compared. */
   private samePerson(o: Record<string, unknown>, who: TestAccount, profileOnly = false): "same" | "other" | undefined {
     if (typeof o.email === "string" && who.email) return o.email === who.email ? "same" : "other";
     // What it signed up with, for an app that never answers with a whole profile.
-    const signup = this.config.accounts.method === "signup" ? this.config.accounts.signup_body : {};
-    const profile: Record<string, unknown> = { ...Object.fromEntries(Object.entries(signup ?? {}).filter(([, v]) => typeof v === "string" && !v.includes("{"))), ...this.profiles.get(who.label) };
+    const profile: Record<string, unknown> = { ...this.signedUpWith(), ...this.profiles.get(who.label) };
     const id = idIn(o, /^user_?id$/i) ?? (profileOnly ? undefined : idIn(o, OWN_ID));
     const userId = this.userIdOf(who);
     const sameId = id !== undefined && userId !== undefined ? String(id) === String(userId) : undefined;
@@ -625,6 +630,10 @@ export class MainPass {
       // A key can turn out to be nobody's own while it's being looked at.
       if (notes.length) entry.notes = [...new Set([...(entry.notes ?? []), ...notes])];
       if (this.keepAnswers) entry.answer = answer.text.slice(0, 4000);
+      if (this.keepAnswers && caller && request.method === "GET" && entry.result === "allowed") {
+        const holds = holdsOf(answer, request.path, this.marked.find((m) => m.label === this.recordOwner(caller).label)?.marks ?? [], this.signedUpWith());
+        if (holds) entry.holds = holds;
+      }
       this.learn(caller, action, answer);
       this.collectLinks(answer, targetOwner ?? (caller ? this.recordOwner(caller).label : undefined));
     }

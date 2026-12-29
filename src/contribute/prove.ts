@@ -29,7 +29,7 @@ export interface Proof {
   dropped: string[];
 }
 
-const say = (list: LockEntry[]): string => (list[0]!.op ? ruleSentence(list) : sentence(list[0]!));
+const say = (list: LockEntry[]): string => (list[0]!.op ? ruleSentence(list).replace(/\byour (rules|app)\b/g, "the $1") : sentence(list[0]!));
 
 /** What went wrong, by the check that's missing. Two of these in one action are two things to fix. */
 function familyOf(e: LockEntry): string {

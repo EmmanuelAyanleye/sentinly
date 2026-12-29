@@ -1,0 +1,177 @@
+// Did a fix work? From the runs before it and after it: is the hole closed, did anything else open, and
+// does everybody still get to their own things. Only what the tests showed counts.
+import { splitAction } from "../auth/template.js";
+import { entryKey, tryKey, type LockEntry } from "../lock/entries.js";
+import { partsOf, ruleSentence, sentence } from "../report/hints.js";
+import type { RunResult } from "../run/engine.js";
+import type { Sent, Try } from "../run/results.js";
+import type { Finding, Proof } from "./prove.js";
+
+export interface Judged {
+  /** untested: nothing answered whether it's closed. */
+  hole: "closed" | "open" | "untested";
+  /** Holes that weren't there before the fix, in sentences. */
+  opened: string[];
+  /** What people could do with their own things before, and can't now. */
+  broken: string[];
+  /** Smaller things that weren't there before. */
+  smaller: string[];
+  /** What the finding is about, where the fix took the whole route out of the code. */
+  removed?: string[];
+}
+
+/** Every entry of some runs by what it's about. */
+const byKey = (runs: LockEntry[][]): Map<string, LockEntry[]> => {
+  const all = new Map<string, LockEntry[]>();
+  for (const e of runs.flat()) all.set(entryKey(e), [...(all.get(entryKey(e)) ?? []), e]);
+  return all;
+};
+const whys = (e: LockEntry): string[] => e.why.split("; ");
+const say = (e: LockEntry): string => (e.op ? ruleSentence([e]) : sentence(e));
+
+/** Is this still what it was before the fix? */
+function still(now: LockEntry, was: LockEntry): boolean {
+  if (was.colour !== "red") return now.colour === "red" || (now.colour === "yellow" && whys(now).some((w) => whys(was).includes(w)));
+  // Not red any more because of something else about it, like answering differently each time.
+  return now.colour === "red" || (now.colour === "yellow" && now.result === "allowed");
+}
+
+/** A run after the fix. */
+export interface After {
+  entries: LockEntry[];
+  tries: Try[];
+  /** What the requests of `sentOf` got, sent once more to the changed rules. */
+  again?: number[];
+}
+
+/** The requests that showed it, for rules: what's tried is worked out from the rules, so a changed rule may never get the same one. */
+export const sentOf = (found: Finding, before: RunResult): Array<{ key: string; sent: Sent }> =>
+  found.entries.flatMap((e) => {
+    const sent = before.tries.find((t) => t.sent && tryKey(t) === entryKey(e))?.sent;
+    return sent ? [{ key: entryKey(e), sent }] : [];
+  });
+
+/** One run's answer to whether the hole is still there. Once is enough to say it is. */
+export function holeIn(found: Finding, run: After, sent: Array<{ key: string }> = [], gone: (action: string) => boolean = () => false): Judged["hole"] {
+  const now = new Map(run.entries.map((e) => [entryKey(e), e]));
+  const each = found.entries.map((was): Judged["hole"] => {
+    const e = now.get(entryKey(was));
+    if (e && still(e, was)) return "open";
+    const at = sent.findIndex((s) => s.key === entryKey(was));
+    const again = at < 0 ? undefined : run.again?.[at];
+    if (again === 200 && e?.result !== "allowed") return "open";
+    if (!e) {
+      if (again !== undefined) return again === 403 ? "closed" : "untested";
+      // Other spellings are only tried on what's refused as it is.
+      const plain = now.get(entryKey({ ...was, pass: "main" }));
+      return gone(was.action) || (was.pass.startsWith("variant:") && plain && plain.result !== "skipped") ? "closed" : "untested";
+    }
+    if (e.result === "skipped" || (e.result === "unclear" && e.readBack !== "unchanged" && !e.noEffect)) return "untested";
+    // Leaving the field out of the answers hides it. That doesn't mean it isn't saved.
+    if (was.pass === "extra_fields" && was.stuck?.length && e.result === "allowed") {
+      const shows = run.tries.filter((t) => tryKey(t) === entryKey(was)).flatMap((t) => t.shows ?? []);
+      if (!was.stuck.every((f) => shows.includes(f))) return "untested";
+    }
+    return "closed";
+  });
+  return each.includes("open") ? "open" : each.includes("untested") ? "untested" : "closed";
+}
+
+export function judge(found: Finding, before: LockEntry[][], after: After[], proof: Proof, sent: Array<{ key: string }> = [], gone: (action: string) => boolean = () => false): Judged {
+  const [was, now] = [byKey(before), byKey(after.map((r) => r.entries))];
+  const own = new Set(found.entries.map(entryKey));
+  const each = after.map((r) => holeIn(found, r, sent, gone));
+  const hole = each.includes("open") ? "open" : each.includes("untested") ? "untested" : "closed";
+
+  // Not there in either run before. What came and went then isn't the fix's doing.
+  const isNew = (e: LockEntry): boolean => !own.has(entryKey(e)) && !(was.get(entryKey(e)) ?? []).some((b) => still(e, b) && (e.colour !== "red" || b.colour === "red"));
+  const news = (list: Finding[]) => [...new Set(list.filter((f) => f.entries.some(isNew)).map((f) => f.sentence))];
+
+  const broken = new Set<string>();
+  for (const [key, list] of was) {
+    const e = list[0]!;
+    // Their own things, or nobody's in particular, asked for the ordinary way.
+    if (e.pass !== "main" || e.role === "anonymous" || !["own", "none"].includes(e.target)) continue;
+    if (list.length < before.length || !list.every((x) => x.result === "allowed")) continue;
+    const then = now.get(key) ?? [];
+    // Answering 200 isn't enough where it did something before: it says yes, and nothing happens.
+    const did = list.every((x) => x.readBack === "gone" || x.readBack === "changed");
+    // The same for a read that had their own things in it. What the finding is about may show less of them, not nothing.
+    const [had, about] = [list.every((x) => x.holds === "own"), own.has(key) || (e.target === "none" && found.entries.some((f) => f.action === e.action))];
+    const empty = (x: LockEntry) => x.result === "allowed" && (had ? (about ? x.holds === "nothing" : x.holds !== "own") : e.target === "own" && list.every((b) => b.holds === "other") && x.holds === "nothing");
+    const lost = (x: LockEntry) => empty(x) || (!own.has(key) && (!["allowed", "unclear", "skipped"].includes(x.result) || (did && doesNothing(x))));
+    if (!then.every(lost)) continue;
+    // Taking the route out closes the hole, and takes it away from everybody it was made for.
+    if (gone(e.action)) broken.add(sayBroken(then[0] ?? { ...e, status: undefined }, true));
+    else if (then.length >= after.length) broken.add(sayBroken(then[0]!));
+  }
+  const removed = [...new Set(found.entries.map((e) => e.action))].filter(gone);
+  return { ...(removed.length ? { removed } : {}), hole, opened: news([...proof.holes, ...proof.unsettled]), broken: [...broken], smaller: [...new Set(proof.looks.flatMap((f) => f.entries.filter(isNew)).map((e) => `${e.action}: ${e.why}`))] };
+}
+
+/** It said yes to the owner, and the record is as it was. */
+const doesNothing = (e: Pick<LockEntry, "result" | "readBack">): boolean => (e.result === "unclear" || e.result === "allowed") && e.readBack === "unchanged";
+
+const DO: Record<string, string> = { GET: "read", HEAD: "read", POST: "use", PUT: "replace", PATCH: "edit", DELETE: "delete" };
+function sayBroken(e: Omit<LockEntry, "status"> & { status?: number | undefined }, removed = false): string {
+  const { method } = splitAction(e.action);
+  const { noun, tail } = partsOf(e.action);
+  const who = `${/^[aeiou]/i.test(e.role) && !/^(us|uni)/i.test(e.role) ? "An" : "A"} ${e.role.replace(/_/g, " ")}`;
+  const what = e.op ? `${e.op === "get" ? "read" : e.op} their own document with ${e.action}` : e.target === "own" && !tail ? `${DO[method] ?? "use"} their own ${noun} with ${e.action}` : `use ${e.action}`;
+  if (!removed && e.result === "allowed" && !e.readBack) return `${who} could ${what} before, and now it answers${e.status ? ` ${e.status}` : ""} with nothing of theirs in it.`;
+  if (!removed && doesNothing(e)) return `${who} could ${what} before, and now it answers${e.status ? ` ${e.status}` : ""} and nothing changes.`;
+  return `${who} could ${what} before, and now can't${removed ? ": it isn't in the code any more" : e.status ? ` (${e.status})` : ""}.`;
+}
+
+/** What a fix that passed did to everybody else, and only what's true of it. */
+export const sayOthers = (removed: string[] = []): string =>
+  removed.length ? `${removed.join(" and ")} ${removed.length > 1 ? "were" : "was"} taken out, so nobody can use ${removed.length > 1 ? "them" : "it"} any more. Nothing else opened, and nothing else stopped working` : "Nothing else opened, and everybody can still get to their own things";
+
+// ---------- Before and after, for the pull request ----------
+
+export interface Row {
+  /** "As user 1, DELETE /api/notes/{id} on user 2's note" */
+  request: string;
+  before: string;
+  after: string;
+}
+
+const CHANGED: Partial<Record<NonNullable<Try["readBack"]>, string>> = { gone: "the record was gone", changed: "the record changed", unchanged: "nothing changed" };
+
+function sayTry(t: Try | undefined, stuck: string[] = []): string {
+  if (!t) return "not tried";
+  if (t.result === "skipped") return "not tried";
+  const what = t.result === "allowed" ? "allowed" : ["denied", "rejected", "other"].includes(t.result) ? "refused" : t.result === "error" ? "failed" : "no clear answer";
+  const fields = t.result === "allowed" && stuck.length ? `, and ${stuck.map((f) => `\`${f}\``).join(" and ")} ${stuck.every((f) => t.stuck?.includes(f)) ? "stuck" : t.shows && !stuck.every((f) => t.shows!.includes(f)) ? "can't be seen in the answers any more" : "didn't stick"}` : "";
+  const after = !fields && t.readBack && CHANGED[t.readBack] ? `, and ${CHANGED[t.readBack]}` : "";
+  return `${what}${t.status ? ` (${t.status})` : ""}${fields}${after}`;
+}
+
+/** The request that showed the hole, and the same one from whoever the record belongs to. */
+export function rowsFor(found: Finding, before: RunResult, after: RunResult, again?: number[]): Row[] {
+  const e = [...found.entries].sort((a, b) => Number(a.pass !== "main") - Number(b.pass !== "main") || Number(a.role === "anonymous") - Number(b.role === "anonymous"))[0]!;
+  const pick = (r: RunResult, want: (t: Try) => boolean, result?: string) => r.tries.find((t) => want(t) && t.result === result) ?? r.tries.find(want);
+  const { noun } = partsOf(e.action);
+  const rows: Row[] = [];
+  const row = (request: string, want: (t: Try) => boolean, stuck: string[] = [], result = "allowed") => {
+    const was = pick(before, want, result);
+    if (was) rows.push({ request, before: sayTry(was, stuck), after: sayTry(pick(after, want), stuck) });
+  };
+  const the = pick(before, (t) => tryKey(t) === entryKey(e), e.result);
+  const caller = !the || the.role === "anonymous" ? "Signed out" : `As ${the.caller}`;
+  const whose = the?.targetOwner && the.targetOwner !== the.caller ? ` on ${e.op ? "a document" : `the ${noun}`} of ${the.targetOwner}` : "";
+  const extra = e.stuck?.length ? (["removes", "half"].includes(e.pass) ? ` without ${listOf(e.stuck)}` : ` with ${listOf(e.stuck)}${e.op ? "" : " added"}`) : e.pass === "extras" ? " with fields nobody named" : "";
+  row(`${caller}, \`${e.action}\`${whose}${extra}`, (t) => tryKey(t) === entryKey(e), e.op ? [] : (e.stuck ?? []), e.result);
+  // The very same request, where there was one.
+  const at = sentOf(found, before).findIndex((s) => s.key === entryKey(e));
+  const status = again?.[at];
+  if (rows[0] && status !== undefined) rows[0].after = `${status === 200 ? "allowed" : status === 403 ? "refused" : "no clear answer"} (${status})`;
+  // The person it's meant for still has to get through.
+  const theirs = (t: Try) => t.action === e.action && t.target === "own" && t.pass === "main" && t.role !== "anonymous";
+  if (e.target !== "none") row(`The owner, \`${e.action}\`${e.op ? "" : ` on their own ${noun}`}`, theirs);
+  // A 200 says little about a read: was it still theirs?
+  const [had, has] = [pick(before, theirs, "allowed"), pick(after, theirs, "allowed")];
+  if (e.target !== "none" && has?.result === "allowed" && (had?.holds === "own" ? has.holds !== "own" : had?.holds === "other" && has.holds === "nothing")) rows.at(-1)!.after += ", with nothing of theirs in it";
+  return rows;
+}
+const listOf = (all: string[]): string => all.map((f) => `\`${f}\``).join(" and ");

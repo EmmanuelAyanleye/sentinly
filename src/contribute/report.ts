@@ -6,12 +6,14 @@ import { readApp } from "../copy/routes.js";
 import { shapeOf } from "../actions/types.js";
 import { entryKey, tryKey } from "../lock/entries.js";
 import type { RunResult } from "../run/engine.js";
-import { version } from "../version.js";
+import { ME, version } from "../version.js";
+import { plain } from "../said.js";
 import { draftBoxes, draftText, isHarmless, makeDraft, type Draft, type Place } from "./draft.js";
 import { isTaken, sayReport, type Looked, type Mark } from "./github.js";
 import type { Finding, Proof } from "./prove.js";
+import { promptFor } from "./pull.js";
 import type { ProjectRules } from "./rules.js";
-import type { Repo, Step } from "./source.js";
+import { ContributeError, type Repo, type Step } from "./source.js";
 import { apiSteps, ruleSteps } from "./steps.js";
 import { isUnsure } from "./unsure.js";
 import { whereTo, type Where } from "./where.js";
@@ -33,6 +35,8 @@ export interface Reportable {
   unsure?: boolean;
   /** For GitHub's private form. */
   boxes?: Array<{ box: string; text: string }>;
+  /** For the developer's own coding agent. Not when the project doesn't take AI help. */
+  prompt?: string;
 }
 
 /** Which file and line a route is written on. Read from the code, so it's only as good as that. */
@@ -81,9 +85,17 @@ export function reportOn(input: ReportInput): Reportable[] {
     const draft = makeDraft({ finding, found, steps, ...(place && !f.rule ? { place } : {}), commit: repo.commit, changed: repo.changed, version: version(), roles, sure: level });
     const text = draftText(draft);
     const where = whereTo({ ...(repo.github ? { github: repo.github } : {}), harmless: level === "small" && isHarmless(f.entries), rules, ...(looked ? { looked } : {}), draft: { title: draft.title, text } });
-    return { n: f.n, level, sentence: f.sentence, action: f.action, ...(isUnsure(f) ? { unsure: true } : {}), ...(place ? { place } : {}), mark: looked?.marks.get(f.n) ?? { state: "unchecked", reports: [] }, where, draft, text, ...(where.kind === "form" ? { boxes: draftBoxes(draft) } : {}) };
+    return { n: f.n, level, sentence: f.sentence, action: f.action, ...(isUnsure(f) ? { unsure: true } : {}), ...(place ? { place } : {}), mark: looked?.marks.get(f.n) ?? { state: "unchecked", reports: [] }, where, draft, text, ...(where.kind === "form" ? { boxes: draftBoxes(draft) } : {}), ...(rules.noAi ? {} : { prompt: promptFor(f.n, draft) }) };
   };
   return [...proof.holes.map((f) => one(f, "hole")), ...proof.unsettled.map((f) => one(f, "judge")), ...proof.looks.map((f) => one(f, "small"))];
+}
+
+/** A finding of the last run, by its number. */
+export function findingOf(n: string, last: { reports: Reportable[] } | undefined, repo: string): Reportable {
+  if (!last) throw new ContributeError(`There are no results for ${plain(repo)} yet. Run this first: ${ME} contribute`);
+  const report = last.reports.find((r) => String(r.n) === n.trim());
+  if (!report) throw new ContributeError(`There's no finding ${plain(n)}. ${last.reports.length ? `The last run here has ${last.reports.length === 1 ? "one: 1" : `1 to ${last.reports.length}`}.` : "The last run here found nothing."}`);
+  return report;
 }
 
 /** The mark in a few words, and what to do about it: like the summary's lines. */

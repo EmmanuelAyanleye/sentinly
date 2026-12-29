@@ -450,7 +450,7 @@ export class FullRun extends MainPass {
   }
 
   /** The caller's own account as the app describes it, from a plain read like GET /api/me. */
-  private async readAccount(caller: Session): Promise<Record<string, unknown> | undefined> {
+  protected async readAccount(caller: Session): Promise<Record<string, unknown> | undefined> {
     const reads = this.actions.filter((a) => a.kind === "plain" && a.method === "GET" && !a.requiredQuery?.length && !a.path.includes("?"));
     for (const action of reads) {
       const answer = await this.send(caller, "GET", action.path);
@@ -537,6 +537,7 @@ export class FullRun extends MainPass {
     const onAccount = this.stuckFields(sent, accountBefore, accountAfter);
     const stuck = new Set([...this.stuckFields(sent, recordBefore, recordAfter), ...onAccount]);
     entry.stuck = [...stuck].sort();
+    if (this.keepAnswers) entry.shows = Object.keys(sent).filter((k) => [recordAfter, accountAfter].some((r) => isObject(r) && k in r));
     // Put the account back the same way, so later tries (other roles, keys made from this
     // account) start from the account as it was, as they would in a run of their own.
     if (onAccount.length && isObject(accountBefore) && action.kind !== "record" && entry.request.method !== "POST") {

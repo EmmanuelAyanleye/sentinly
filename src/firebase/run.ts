@@ -462,7 +462,7 @@ export class RulesRun {
     // A document the rules ask for by a name of their own, like settings/access, leads nowhere.
     for (const doc of asked.docs.keys()) if (this.go.model.shared.has(doc)) reached.add(doc);
     const docs = [...asked.docs].filter(([p]) => reached.has(p)).map(([p, fields]) => ({ path: p, fields: withoutSecrets(fields, this.go.model.rules.secrets) }));
-    return { sent: { docs, method: asked.method, path: asked.path, ...(asked.body === undefined ? {} : { body: withoutSecrets(asked.body, this.go.model.rules.secrets) }), ...(caller ? { as: { uid: caller.me.uid, claims: claimsOf(caller.me) } } : {}) } };
+    return { sent: { docs, method: asked.method, path: asked.path, ...(asked.body === undefined ? {} : { body: withoutSecrets(asked.body, this.go.model.rules.secrets) }), ...(caller ? { as: { uid: caller.me.uid, claims: { ...claimsOf(caller.me), ...(caller.me.token.firebase ? { firebase: caller.me.token.firebase } : {}) } } } : {}) } };
   }
 
   /** What had to change in the record, or beside it, for this to get through: "status=open". */

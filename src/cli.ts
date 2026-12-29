@@ -8,6 +8,7 @@ import { askInTerminal, formatAuto, runAuto } from "./commands/auto.js";
 import { alreadyThere, nothingToSetUp } from "./commands/init.js";
 import { askInit, formatInit, InitCancelled, roleNameOf, runInit, type Answers } from "./commands/init-cli.js";
 import { formatContribute, formatShow, runContribute, runShow } from "./commands/contribute.js";
+import { formatPr, formatVerify, runPr, runVerify } from "./commands/contribute-fix.js";
 import { formatCheck, runCheck } from "./commands/check.js";
 import { sentence } from "./report/hints.js";
 import { formatMap, runMap } from "./commands/map.js";
@@ -267,6 +268,34 @@ contribute
   .action((n: string, _opts: unknown, command: Command) => {
     const outcome = runShow(n);
     console.log(command.optsWithGlobals<{ json?: boolean }>().json ? JSON.stringify(outcome, null, 2) : formatShow(outcome));
+  });
+
+contribute
+  .command("verify <number>")
+  .description("After you changed the code: try that finding again, and everything else too. Exit code 0 when it's closed and nothing else opened or stopped working, 1 when not, 2 when it couldn't be tested")
+  .option("--without-docker", "run the repo's code on this computer itself, where it could reach your files. Only for code you trust")
+  .option("--verbose", "say everything it's doing")
+  .option("--json", "print JSON for a script or an AI coding tool")
+  .action(async (n: string, _opts: unknown, command: Command) => {
+    const opts = command.optsWithGlobals<{ yes?: boolean; withoutDocker?: boolean; verbose?: boolean; json?: boolean }>();
+    const say = (line: string) => console.error(redact(line));
+    const outcome = await runVerify(n, {
+      yes: opts.yes,
+      withoutDocker: opts.withoutDocker,
+      ...(opts.json ? {} : { log: say }),
+      ...(opts.verbose && !opts.json ? { detail: say } : {}),
+      ...(!opts.json && !opts.yes && process.stdin.isTTY && process.stderr.isTTY ? { ask: askInTerminal } : {}),
+    });
+    console.log(redact(opts.json ? JSON.stringify(outcome, null, 2) : formatVerify(outcome)));
+    process.exitCode = outcome.exit;
+  });
+contribute
+  .command("pr <number>")
+  .description("The text of a pull request for your fix, with the results before and after it. Exit code 0, or 2 when verify hasn't passed on the code as it is now")
+  .option("--json", "print JSON for a script or an AI coding tool")
+  .action((n: string, _opts: unknown, command: Command) => {
+    const outcome = runPr(n);
+    console.log(redact(command.optsWithGlobals<{ json?: boolean }>().json ? JSON.stringify(outcome, null, 2) : formatPr(outcome)));
   });
 
 type ScopeOpts = { role?: string[]; action?: string[] };

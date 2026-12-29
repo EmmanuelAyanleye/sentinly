@@ -56,6 +56,8 @@ export interface RunResult {
   actions: string[];
   records: RecordRef[];
   tries: Try[];
+  /** For security rules: the answers to the requests that were asked for once more. */
+  again?: number[];
   /** Actions not tried at all, and why. */
   skipped: Array<{ action: string; reason: string }>;
   /** Routes in the code that sentinly.yml doesn't have yet, tried or not. */
@@ -307,6 +309,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
     await run.repeatPass();
     // Extra fields go last; each one that sticks on a record is repeated on the spot.
     await run.extraFieldsPass();
+    if (options.keepAnswers && !options.scope) await run.ownEditsCheck();
     // Supabase: row-level security, storage and edge functions, which only the helper can reach.
     if (supabase) {
       const asCaller = (c: Session | undefined): SupabaseCaller =>
