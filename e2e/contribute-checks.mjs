@@ -290,7 +290,7 @@ if (groups.includes("fixes")) {
   const dir = clone("contribute/holes", { ".gitignore": "node_modules\n" }, "fixes");
   spawnSync("npm", ["ci", "--no-audit", "--no-fund", "--prefer-offline"], { cwd: dir, shell: process.platform === "win32" });
   const before = await here(dir);
-  const [del, me] = [number(before.out, "A user deleted a user's note"), number(before.out, "A user sent PATCH /api/me")];
+  const [read, del, me] = [number(before.out, "A user read a user's invoice"), number(before.out, "A user deleted a user's note"), number(before.out, "A user sent PATCH /api/me")];
   const closes = ['app.delete("/api/notes/:id", signedIn, (req', 'app.delete("/api/notes/:id", signedIn, mine("notes"), (req'];
 
   const good = await fix(dir, "server.js", del, [closes]);
@@ -312,6 +312,13 @@ if (groups.includes("fixes")) {
   const patch = readFileSync(join(dir, "server.js"), "utf8").match(/^app\.patch\("\/api\/me"[\s\S]*?^\}\);\n/m)?.[0];
   const unsaved = await fix(dir, "server.js", me, [[patch, 'app.patch("/api/me", signedIn, (req, res) => res.json(profile(req.user)));\n']]);
   check("nor does an edit of one's own account that saves nothing", unsaved.code === 1 && /PATCH \/api\/me before, and now it answers 200 and nothing changes/.test(unsaved.out) && unsaved.pr.code === 2, unsaved.all);
+  const invoice = readFileSync(join(dir, "server.js"), "utf8").match(/^app\.get\("\/api\/invoices\/:id"[\s\S]*?^\}\);\n/m)?.[0];
+  for (const answer of ["{}", "{ id: req.params.id }"]) {
+    const empty = await fix(dir, "server.js", read, [[invoice, `app.get("/api/invoices/:id", signedIn, (req, res) => res.json(${answer}));\n`]]);
+    check(`nor does a read that answers everybody with ${answer}`, empty.code === 1 && /could read their own invoice [^\n]*answers 200 with nothing of theirs in it/.test(empty.out) && !/everybody can still/.test(empty.out) && empty.pr.code === 2, empty.all);
+  }
+  const shut = await fix(dir, "server.js", read, [[invoice, 'app.get("/api/invoices/:id", signedIn, mine("invoices"), (req, res) => res.json(req.row));\n']]);
+  check("one that still shows the owner theirs does", shut.code === 0 && shut.pr.code === 0, shut.all);
   const hides = await fix(dir, "server.js", me, [["name: u.name, role: u.role })", "name: u.name })"]]);
   check("leaving the role out of the answers doesn't pass for closing it", hides.code === 2 && /no telling whether finding/.test(hides.out) && hides.pr.code === 2, hides.all);
   const gone = await fix(dir, "server.js", me, [['typeof role === "string" ? role : req.user.role', "req.user.role"], ["const { name, role } = req.body", "const { name } = req.body"]]);

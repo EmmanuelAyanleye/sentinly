@@ -93,12 +93,15 @@ export function judge(found: Finding, before: LockEntry[][], after: After[], pro
   for (const [key, list] of was) {
     const e = list[0]!;
     // Their own things, or nobody's in particular, asked for the ordinary way.
-    if (own.has(key) || e.pass !== "main" || e.role === "anonymous" || !["own", "none"].includes(e.target)) continue;
+    if (e.pass !== "main" || e.role === "anonymous" || !["own", "none"].includes(e.target)) continue;
     if (list.length < before.length || !list.every((x) => x.result === "allowed")) continue;
     const then = now.get(key) ?? [];
     // Answering 200 isn't enough where it did something before: it says yes, and nothing happens.
     const did = list.every((x) => x.readBack === "gone" || x.readBack === "changed");
-    const lost = (x: LockEntry) => !["allowed", "unclear", "skipped"].includes(x.result) || (did && doesNothing(x));
+    // The same for a read that had their own things in it. What the finding is about may show less of them, not nothing.
+    const [had, about] = [list.every((x) => x.holds === "own"), own.has(key) || (e.target === "none" && found.entries.some((f) => f.action === e.action))];
+    const empty = (x: LockEntry) => x.result === "allowed" && (had ? (about ? x.holds === "nothing" : x.holds !== "own") : e.target === "own" && list.every((b) => b.holds === "other") && x.holds === "nothing");
+    const lost = (x: LockEntry) => empty(x) || (!own.has(key) && (!["allowed", "unclear", "skipped"].includes(x.result) || (did && doesNothing(x))));
     if (!then.every(lost)) continue;
     // Taking the route out closes the hole, and takes it away from everybody it was made for.
     if (gone(e.action)) broken.add(sayBroken(then[0] ?? { ...e, status: undefined }, true));
@@ -117,6 +120,7 @@ function sayBroken(e: Omit<LockEntry, "status"> & { status?: number | undefined 
   const { noun, tail } = partsOf(e.action);
   const who = `${/^[aeiou]/i.test(e.role) && !/^(us|uni)/i.test(e.role) ? "An" : "A"} ${e.role.replace(/_/g, " ")}`;
   const what = e.op ? `${e.op === "get" ? "read" : e.op} their own document with ${e.action}` : e.target === "own" && !tail ? `${DO[method] ?? "use"} their own ${noun} with ${e.action}` : `use ${e.action}`;
+  if (!removed && e.result === "allowed" && !e.readBack) return `${who} could ${what} before, and now it answers${e.status ? ` ${e.status}` : ""} with nothing of theirs in it.`;
   if (!removed && doesNothing(e)) return `${who} could ${what} before, and now it answers${e.status ? ` ${e.status}` : ""} and nothing changes.`;
   return `${who} could ${what} before, and now can't${removed ? ": it isn't in the code any more" : e.status ? ` (${e.status})` : ""}.`;
 }
@@ -166,7 +170,11 @@ export function rowsFor(found: Finding, before: RunResult, after: RunResult, aga
   const status = again?.[at];
   if (rows[0] && status !== undefined) rows[0].after = `${status === 200 ? "allowed" : status === 403 ? "refused" : "no clear answer"} (${status})`;
   // The person it's meant for still has to get through.
-  if (e.target !== "none") row(`The owner, \`${e.action}\`${e.op ? "" : ` on their own ${noun}`}`, (t) => t.action === e.action && t.target === "own" && t.pass === "main" && t.role !== "anonymous");
+  const theirs = (t: Try) => t.action === e.action && t.target === "own" && t.pass === "main" && t.role !== "anonymous";
+  if (e.target !== "none") row(`The owner, \`${e.action}\`${e.op ? "" : ` on their own ${noun}`}`, theirs);
+  // A 200 says little about a read: was it still theirs?
+  const [had, has] = [pick(before, theirs, "allowed"), pick(after, theirs, "allowed")];
+  if (e.target !== "none" && has?.result === "allowed" && (had?.holds === "own" ? has.holds !== "own" : had?.holds === "other" && has.holds === "nothing")) rows.at(-1)!.after += ", with nothing of theirs in it";
   return rows;
 }
 const listOf = (all: string[]): string => all.map((f) => `\`${f}\``).join(" and ");

@@ -7,6 +7,12 @@ export type ResultClass = "allowed" | "rejected" | "denied" | "error" | "other" 
 /** What reading the record back as its owner showed after a write. */
 export type ReadBack = "changed" | "unchanged" | "gone" | "unknown";
 
+/**
+ * What an answer had in it: something Sentinly saved for the caller ("own"), only other things ("other"),
+ * or nothing but ids and what was asked for ("nothing"). Not set for a list of other things.
+ */
+export type Holds = "own" | "other" | "nothing";
+
 export interface Checked {
   /** The action that read the record, like "GET /bookings/{id}". */
   read: string;
@@ -76,6 +82,8 @@ export interface Try {
   noEffect?: boolean;
   /** After a write: what reading the record back as its owner showed. */
   readBack?: ReadBack;
+  /** With the answer, for a read somebody signed in was allowed: whose things were in it. */
+  holds?: Holds;
   /** Extra fields that were sent and then read back with the sent value. */
   stuck?: string[];
   /**
@@ -179,6 +187,47 @@ export interface Marked {
   /** Strings that only this account's data contains: its marker, its email. */
   marks: string[];
 }
+
+const AN_ID = /^_?(id|uuid|guid)$|_(id|uuid|guid)$|[a-z](Id|ID|Uuid|UUID)$/;
+
+/**
+ * Whose things are in this answer? `marks` are strings only the caller's data has, and `said` is what else its
+ * account was made with, by field. What the address already says proves nothing: { id: req.params.id }.
+ */
+export function holdsOf(answer: { text: string; json?: unknown }, path: string, marks: string[], said: Record<string, unknown> = {}): Holds | undefined {
+  const asked = new Set(path.split(/[/?&=]/).filter(Boolean).flatMap((p) => [p, decoded(p)]));
+  const mine = (text: string) => marks.some((m) => m.length >= 6 && text.includes(m));
+  if (answer.json === undefined) {
+    const text = [...asked].filter((a) => a.length >= 6).reduce((all, a) => all.replaceAll(a, ""), answer.text);
+    return mine(text) ? "own" : text.trim() ? "other" : "nothing";
+  }
+  // Alone: by itself in the answer. Around: what an empty list comes with too, like { status: "success", data: [], total: 0 }.
+  const found = { own: false, alone: false, around: false, listed: false, emptyList: false };
+  const walk = (v: unknown, key: string, inList: boolean): void => {
+    if (Array.isArray(v)) {
+      if (!v.length) found.emptyList = true;
+      return v.forEach((x) => walk(x, key, true));
+    }
+    if (isObject(v)) return Object.entries(v).forEach(([k, x]) => walk(x, k, inList));
+    if (v === null || v === "" || asked.has(String(v))) return;
+    if (typeof v === "string" && (mine(v) || (v.length > 2 && said[key] === v))) found.own = true;
+    else if (AN_ID.test(key)) return;
+    else if (inList) found.listed = true;
+    else if (typeof v !== "string" || /^(status|message|code|result)$/i.test(key)) found.around = true;
+    else found.alone = true;
+  };
+  walk(answer.json, "", false);
+  if (found.own) return "own";
+  if (found.alone || (found.around && !found.emptyList && !found.listed)) return "other";
+  return found.listed ? undefined : "nothing";
+}
+const decoded = (text: string): string => {
+  try {
+    return decodeURIComponent(text);
+  } catch {
+    return text;
+  }
+};
 
 /** Labels of accounts (other than the ones excluded) whose marks appear in the text. */
 export function findLeaks(text: string, accounts: Marked[], exclude: Set<string>): string[] {
