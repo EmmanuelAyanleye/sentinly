@@ -70,6 +70,8 @@ export function classifyAnswer(answer: HttpResponse, rules: DeniedRule[]): Resul
 export const ANY_PAGE = "any_page";
 /** The note on a try that got JSON too deep to read. It got something, and there's no telling whose. */
 export const TOO_DEEP = "too_deep";
+/** Why a 200 with nothing of anybody else's in it counts as a no. */
+export const SAME_AS_NONE = "the same answer as for an id that doesn't exist";
 /** Why a try that got a page counts as refused: any address gets that one. */
 export const SAME_PAGE = "answered with the page any address gets";
 

@@ -3,6 +3,7 @@
 import { splitAction } from "../auth/template.js";
 import { entryKey, gaveNoAnswer, tryKey, type LockEntry } from "../lock/entries.js";
 import { partsOf, ruleSentence, sentence, listed, thingOf } from "../report/hints.js";
+import { SAME_AS_NONE } from "../run/answers.js";
 import type { RunResult } from "../run/engine.js";
 import type { Sent, Try } from "../run/results.js";
 import { inline } from "./markdown.js";
@@ -209,6 +210,8 @@ function sayTry(t: Try | undefined, stuck: string[] = []): string {
   const what = t.result === "allowed" ? "allowed" : ["denied", "rejected", "other"].includes(t.result) ? "refused" : t.result === "error" ? "failed" : "no clear answer";
   const fields = t.result === "allowed" && stuck.length ? `, and ${listOf(stuck)} ${stuck.every((f) => t.stuck?.includes(f)) ? "stuck" : t.shows && !stuck.every((f) => t.shows!.includes(f)) ? "can't be seen in the answers any more" : "didn't stick"}` : "";
   const after = !fields && t.readBack && CHANGED[t.readBack] ? `, and ${CHANGED[t.readBack]}` : "";
+  // A 200 with their own things in it, or none, isn't what people think of as refused.
+  if (what === "refused" && t.status && t.status < 300) return `not shown any more: it answers ${t.status}, with ${t.reason === SAME_AS_NONE ? SAME_AS_NONE : "nothing of anybody else's in it"}`;
   return `${what}${t.status ? ` (${t.status})` : ""}${fields}${after}`;
 }
 

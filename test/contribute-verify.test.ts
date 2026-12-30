@@ -8,7 +8,7 @@ import { formatContribute, formatShow, runContribute, runShow, type ContributeOp
 import { prove, type Finding } from "../src/contribute/prove.js";
 import { promptFor, pullTitle } from "../src/contribute/pull.js";
 import type { Tested } from "../src/contribute/test.js";
-import { holeIn, judge, sentOf, type After } from "../src/contribute/verify.js";
+import { holeIn, judge, rowsFor, sentOf, type After } from "../src/contribute/verify.js";
 import type { LockEntry } from "../src/lock/entries.js";
 import type { RunResult } from "../src/run/engine.js";
 import { holdsOf, type Try, type Unanswered } from "../src/run/results.js";
@@ -291,6 +291,15 @@ describe("the words for it", () => {
     ["GET /notes accepts a sign-in token that was changed (expired).", "Fix: GET /notes accepts a sign-in token that was changed (expired)."],
   ])("%s", (from, to) => expect(title(from)).toBe(to));
 
+  it("never call a 200 refused, without what's in it", () => {
+    const read = { action: "GET /notes/{id}" };
+    const run = (over: Partial<Try>) => ({ tries: [{ action: read.action, role: "user", target: "other", pass: "main", caller: "user 1", targetOwner: "user 2", request: { method: "GET", path: "/notes/7" }, result: "allowed", status: 200, fields: [], leaks: [], ...over }] }) as unknown as RunResult;
+    const now = (over: Partial<Try>) => rowsFor(finding(entry(read)), run({}), run(over))[0]!.after;
+    expect(now({ result: "denied", status: 404 })).toBe("refused (404)");
+    expect(now({ result: "denied", reason: "the same answer as for an id that doesn't exist" })).toBe("not shown any more: it answers 200, with the same answer as for an id that doesn't exist");
+    expect(now({ result: "denied" })).toBe("not shown any more: it answers 200, with nothing of anybody else's in it");
+  });
+
   it("tell a coding agent what's wrong and how to check itself", () => {
     const prompt = promptFor(2, { wrong: "Any user can read it.", fix: "Check the owner." });
     expect(prompt).toMatch(/\n> Any user can read it\.\n[\s\S]*\n> Check the owner\.\n[\s\S]*npx sentinly contribute verify 2$/);
@@ -468,6 +477,11 @@ describe("sentinly contribute verify and pr", () => {
     delete s.now.unanswered;
     s.now.entries = closed;
     expect(await s.verify()).toMatchObject({ exit: 0 });
+    // Nothing known about the hole, and something else that isn't either: still no more than "can't tell".
+    s.now.entries = [entry({ ...hole, result: "error", status: undefined as never, colour: "yellow", why: "no answer" }), owner];
+    s.now.gone = "nothing listens at http://localhost:3000 any more";
+    expect(await s.verify()).toMatchObject({ exit: 1, hole: "untested", passed: false });
+    delete s.now.gone;
     // The same delete, with no answer this time, and the note is gone all the same.
     s.now.entries = swap(before, { ...hole, readBack: "gone" });
     await runContribute(s.options);

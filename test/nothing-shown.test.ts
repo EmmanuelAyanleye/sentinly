@@ -24,6 +24,7 @@ describe("an answer with nothing in it", () => {
     expect(about("GET /tasks/{id}/history")).toEqual([["grey", "unclear", "nothing in it to see yet"]]);
     // Its owner gets the hours. Anyone else gets what a made-up id gets.
     expect(about("GET /tasks/{id}/summary")).toEqual([["green", "denied", "refused"]]);
+    expect(o.map!.result.tries.find((t) => t.action === "GET /tasks/{id}/summary" && t.target === "other")!.reason).toBe("the same answer as for an id that doesn't exist");
     // Answers with somebody else's hours, though nothing in it says whose they are.
     expect(about("GET /tasks/{id}/hours").map(([colour]) => colour)).toEqual(["red"]);
     expect(formatAuto(o)).toMatch(/GET \/tasks\/\{id\}\/history had nothing in it on a new record/);

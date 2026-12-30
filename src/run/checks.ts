@@ -3,6 +3,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { FoundAction } from "../actions/collect.js";
 import { readField } from "../auth/template.js";
+import { SAME_AS_NONE } from "./answers.js";
 import { FullRun } from "./passes.js";
 import { compareRecord, isObject, unwrap, type Try } from "./results.js";
 import { looksLikeHole } from "./suspect.js";
@@ -124,7 +125,10 @@ export class CheckedRun extends FullRun {
       if (owners === nobodys) {
         t.result = "unclear";
         t.noEffect = true;
-      } else if (owners?.startsWith("2")) t.result = "denied";
+      } else if (owners?.startsWith("2")) {
+        t.result = "denied";
+        t.reason = SAME_AS_NONE;
+      }
     }
   }
 
