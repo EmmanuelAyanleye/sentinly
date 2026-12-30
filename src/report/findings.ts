@@ -53,7 +53,7 @@ export function withTooDeep(entries: LockEntry[]): LockEntry[] {
 /** Said about both after a run. Without the deep ones where those are named already. */
 export function sayNothingShown(entries: LockEntry[], withDeep = true): string[] {
   const deep = withDeep ? withTooDeep(entries).map((e) => e.action) : [];
-  const unread = deep.length ? [`Sentinly is unsure about ${deep.slice(0, 5).join(", ")}${deep.length > 5 ? ` and ${deep.length - 5} more` : ""}: the JSON in ${deep.length === 1 ? "its answer" : "their answers"} is nested too deep to read. Everything else was tried.`] : [];
+  const unread = deep.length ? [`Sentinly is unsure about ${deep.slice(0, 5).join(", ")}${deep.length > 5 ? ` and ${deep.length - 5} more` : ""}: the JSON in ${deep.length === 1 ? "its answer" : "their answers"} is nested too deep to read.`] : [];
   const list = withNothingShown(entries).map((e) => e.action);
   if (!list.length) return unread;
   return [...unread, `${list.slice(0, 5).join(", ")}${list.length > 5 ? ` and ${list.length - 5} more` : ""} had nothing in ${list.length === 1 ? "it" : "them"} on a new record, not even for its owner, so who else can read ${list.length === 1 ? "it" : "them"} wasn't checked.`];

@@ -74,7 +74,7 @@ server.listen`));
     // And a change is still seen by reading the record back.
     expect(entriesOf(o, "POST /tasks/{id}/finish").find((e) => e.target === "other")).toMatchObject({ result: "allowed", readBack: "changed", colour: "red" });
     expect(entriesOf(o, "DELETE /tasks/{id}").find((e) => e.target === "other")).toMatchObject({ colour: "red" });
-    expect(formatAuto(o)).toContain("Sentinly is unsure about GET /tasks/{id}/tree, GET /threads: the JSON in their answers is nested too deep to read. Everything else was tried.");
+    expect(formatAuto(o)).toMatch(/Sentinly is unsure about GET \/tasks\/\{id\}\/tree, GET \/threads: the JSON in their answers is nested too deep to read\.\n/);
     expect(readFileSync(join(dir, "sentinly", "report.html"), "utf8")).toContain("<code>GET /threads</code>: the JSON it answers with is nested too deep to read");
   }, 60_000);
 
