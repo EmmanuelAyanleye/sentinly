@@ -380,6 +380,26 @@ if (groups.includes("fixes")) {
   const short = await fix(salty, "server.js", list, [...unsalted, ["email: u.email, ", ""]]);
   check("one that takes the email out as well doesn't", short.code === 1 && /GET \/api\/me before, and now it answers 200 with no email in it/.test(short.out) && short.pr.code === 2, short.all);
 
+  // Apps that go quiet. Nothing found there says nothing about them.
+  const quiet = async (name, from, to) => {
+    const app = readFileSync(join(root, "demos/contribute/safe/server.js"), "utf8");
+    if (!app.includes(from)) throw new Error(`Nothing to change in server.js: ${from}`);
+    const at = clone("contribute/safe", { ".gitignore": "node_modules\n", "server.js": app.replace(from, () => to) }, name);
+    cpSync(join(salty, "node_modules"), join(at, "node_modules"), { recursive: true });
+    const started = Date.now();
+    return { ...(await here(at)), seconds: (Date.now() - started) / 1000 };
+  };
+  const json = "app.use(express.json());";
+  const [stuck, once, takes] = await Promise.all([
+    quiet("quiet-all", json, `${json}\nlet seen = 0;\napp.use((req, res, next) => { seen++; if (seen >= 150) return; next(); });`),
+    quiet("quiet-once", json, `${json}\nlet seen = 0;\napp.use((req, res, next) => { seen++; if (seen === 150) return; next(); });`),
+    quiet("quiet-delete", 'app.delete("/api/notes/:id", signedIn, mine("notes"), (req, res) => {', 'app.delete("/api/notes/:id", signedIn, (req, res) => {\n  const row = db.prepare("SELECT * FROM notes WHERE id = ?").get(req.params.id);\n  if (row && row.user_id !== req.user.id) {\n    db.prepare("DELETE FROM notes WHERE id = ?").run(row.id);\n    return;\n  }'),
+  ]);
+  check("an app that stops answering is unsure, says at which request, and exits with 2", stuck.code === 2 && /Unsure: no hole proved/.test(stuck.out) && /The app stopped answering before Sentinly was done[^\n]*: \w+ \/\S+ got no answer within 10 seconds, and nothing after it got an answer either/.test(stuck.out), stuck.all);
+  check("without waiting for every request there is", stuck.seconds < 240, `${stuck.seconds} seconds`);
+  check("one request without an answer is named, and the app isn't called clean", once.code === 0 && /Unsure: no hole proved/.test(once.out) && /1 request got no answer, so Sentinly can't tell what it did\n +- \w+ \/\S+ as [^\n]*: no answer within 10 seconds/.test(once.out), once.all);
+  check("a delete that never answers is looked up afterwards", /Unsure: no hole proved/.test(takes.out) && /- DELETE \/api\/notes\/\{id\} as user 1, on a record of user 2: no answer within 10 seconds\. Reading that record again as its owner, it was gone, so there may be a hole in it/.test(takes.out) && !/server error/.test(takes.out), takes.all);
+
   const rules = clone("firebase-jobs", {}, "fix-rules");
   await here(rules);
   const only = "&& (!('suspended' in request.resource.data) || request.resource.data.suspended == resource.data.suspended)";

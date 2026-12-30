@@ -215,6 +215,12 @@ describe("each of the owner's records, read as soon as it was made", () => {
     expect(after(show)).toEqual([still, still]);
   });
 
+  it("goes by the id that was asked for, whatever the app calls it", () => {
+    const named = (id: (r: Record<string, unknown>, i: number, all: Array<Record<string, unknown>>) => unknown): Show => (r, i, all) => ({ flagId: id(r, i, all), done: r.done, level: r.level });
+    expect(after(named((r) => r.id), named((r) => r.id))[0]).toEqual({ how: "same" });
+    expect(after(named((_r, i, all) => all[(i + 1) % 3]!.id), named((r) => r.id))[0]).toEqual(partly([], ["flagId"]));
+  });
+
   it("goes by the ids where there's nothing else", () => {
     const bare = (show: Show): Show => (r, i, all) => (({ id, note_id }) => ({ id, note_id }))((show(r, i, all) ?? {}) as { id: unknown; note_id: unknown });
     const none = () => ({});
