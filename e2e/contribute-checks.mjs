@@ -328,6 +328,8 @@ if (groups.includes("fixes")) {
     const other = await fix(dir, "server.js", read, anyOf(order));
     check(`nor does one that gives them their ${what} invoice, whatever id they ask for`, other.code === 1 && /could read their own invoice [^\n]*something else in it, and not that invoice/.test(other.out) && other.pr.code === 2, other.all);
   }
+  const wipes = await fix(dir, "server.js", del, [[route, 'app.delete("/api/notes/:id", signedIn, mine("notes"), (req, res) => {\n  db.prepare("DELETE FROM notes WHERE user_id = ?").run(req.user.id);\n  res.status(204).end();\n});\n']]);
+  check("nor does a delete that takes all of the owner's notes with it", wipes.code === 1 && /could delete their own note [^\n]*also takes away another one of theirs/.test(wipes.out) && wipes.pr.code === 2, wipes.all);
   const drops = await fix(dir, "server.js", read, own("{ id: req.row.id, user_id: req.row.user_id, amount: req.row.amount }"));
   check("one that keeps the amount and drops the customer says which is missing", drops.code === 1 && /could read their own invoice [^\n]*answers 200 with no customer in it\./.test(drops.out) && !/nothing of theirs/.test(drops.out) && drops.pr.code === 2, drops.all);
   const shut = await fix(dir, "server.js", read, [[invoice, 'app.get("/api/invoices/:id", signedIn, mine("invoices"), (req, res) => res.json(req.row));\n']]);

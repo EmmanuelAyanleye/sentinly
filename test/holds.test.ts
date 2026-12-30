@@ -59,4 +59,11 @@ describe("three of everybody's own records", () => {
     expect(varied(body, 2)).toEqual({ ...body, hours: 4 });
     expect(varied("text", 1)).toBe("text");
   });
+
+  it("show a write to one of them that does something to another", async () => {
+    const all = TASKS().replace("tasks[at] = undefined;", "tasks.forEach((t, i) => t && t.owner === tasks[at]?.owner && t.id !== tasks[at].id && (tasks[i] = undefined)); tasks[at] = undefined;");
+    const deletes = async (main: string) => entriesOf(await runAuto({ cwd: smallApp(main), env: {}, yes: true, keepAnswers: true })).find((e) => e.action === "DELETE /tasks/{id}" && e.target === "own" && e.role === "member" && e.pass === "main")!;
+    expect((await deletes(all)).beside).toBe("gone");
+    expect((await deletes(TASKS())).beside).toBeUndefined();
+  }, 60_000);
 });

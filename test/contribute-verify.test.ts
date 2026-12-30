@@ -426,7 +426,7 @@ describe("sentinly contribute verify and pr", () => {
     expect(() => s.pr()).toThrow(/didn't pass, or couldn't tell/);
   });
 
-  it("fails a fix that gives the owner only some of theirs", async () => {
+  it("fails a fix that gives the owner only some of theirs, or does something to all of them", async () => {
     const s = await setUp();
     const at = { action: "GET /notes/{id}" };
     const got = { id: { id: true, asked: true }, title: { of: IT, sent: true } } as const;
@@ -438,6 +438,8 @@ describe("sentinly contribute verify and pr", () => {
     expect(formatVerify(await s.verify())).toMatch(/could read their own note with GET \/notes\/\{id\} before, and now not every one of them\./);
     s.now.entries = [refused(at), { ...read, fresh: [got, { ...got, id: { id: true } }, got] }, owner];
     expect(formatVerify(await s.verify())).toMatch(/now it answers 200 with something else in id\./);
+    s.now.entries = [refused(at), read, { ...owner, beside: "gone" }];
+    expect(formatVerify(await s.verify())).toMatch(/could delete their own note with DELETE \/notes\/\{id\} before, and now that also takes away another one of theirs\./);
     expect(() => s.pr()).toThrow(/didn't pass/);
     s.now.entries = [refused(at), read, owner];
     expect(await s.verify()).toMatchObject({ exit: 0, passed: true });

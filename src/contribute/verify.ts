@@ -131,7 +131,7 @@ export function judge(found: Finding, before: LockEntry[][], after: After[], pro
     }
     const worse = (x: LockEntry) => {
       const still = each.get(x);
-      return still?.how === "other" || still?.how === "some" || (still?.how === "partly" && still.missing.length + still.changed.length > 0);
+      return still?.how === "other" || still?.how === "some" || (still?.how === "partly" && still.missing.length + still.changed.length > 0) || (x.beside !== undefined && !list.some((b) => b.beside));
     };
     const lost = (x: LockEntry) => empty(x) || worse(x) || (!own.has(key) && (!["allowed", "unclear", "skipped"].includes(x.result) || (did && doesNothing(x))));
     if (then.every(lost) && (gone(e.action) || then.length >= after.length)) {
@@ -180,6 +180,7 @@ function sayBroken(e: Said, removed = false, still?: Still): string {
   const [who, what] = [whoIs(e), couldDo(e)];
   if (!removed && (still?.how === "other" || still?.how === "partly")) return `${who} could ${what} before, and now it answers${e.status ? ` ${e.status}` : ""} with ${sayStill(still, e)}.`;
   if (!removed && still?.how === "some") return `${who} could ${what} before, and now not every one of them.`;
+  if (!removed && e.beside && e.result === "allowed" && !doesNothing(e)) return `${who} could ${what} before, and now that also ${e.beside === "gone" ? "takes away" : "changes"} another one of theirs.`;
   if (!removed && e.result === "allowed" && !e.readBack) return `${who} could ${what} before, and now it answers${e.status ? ` ${e.status}` : ""} with nothing of theirs in it.`;
   if (!removed && doesNothing(e)) return `${who} could ${what} before, and now it answers${e.status ? ` ${e.status}` : ""} and nothing changes.`;
   return `${who} could ${what} before, and now can't${removed ? ": it isn't in the code any more" : e.status ? ` (${e.status})` : ""}.`;

@@ -92,6 +92,8 @@ export interface Try {
    * anything else was tried. null where it was refused. An answer about the wrong one of them shows here.
    */
   fresh?: Array<GotFields | null>;
+  /** With the answer, for a write to the caller's own record: what became of another one of theirs meanwhile. */
+  beside?: "gone" | "changed";
   /** Extra fields that were sent and then read back with the sent value. */
   stuck?: string[];
   /**

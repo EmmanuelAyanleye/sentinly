@@ -928,6 +928,8 @@ export class MainPass {
     }
   }
 
+  /** What a write to one of somebody's records did to another one of theirs. */
+  private readonly beside = new Map<string, "gone" | "changed">();
   /** Writes that answered 2xx to the record's own owner and changed nothing a read shows, on a fresh record. */
   private readonly ownerNoEffect = new Set<string>();
 
@@ -956,7 +958,14 @@ export class MainPass {
     if (target) {
       const body = this.bodyFor(action, this.writeMarker(owner.label));
       const before = fresh ? await this.lookAt(target) : undefined;
+      // Their first one of these, which this isn't about.
+      const other = fresh && this.keepAnswers ? await this.lookAt(rec) : undefined;
       const answer = await this.send(this.sessions.get(owner.label), action.method, this.recordPath(action, target), body);
+      if (other && answer) {
+        const after = compareRecord(other, await this.lookAt(rec), body);
+        // Without a body there's no telling a change from what the app counts by itself.
+        if (after === "gone" || (after === "changed" && isObject(body))) this.beside.set(`${action.key}|${owner.label}`, after);
+      }
       status = answer?.status;
       if (answer && status! >= 200 && status! <= 299) for (const s of secretsIn(answer.json)) this.noteOf(s, this.recordOwner(owner).label, action);
       // A delete, or a new value for a field, that did nothing isn't "nothing to change": it didn't work.
@@ -1009,6 +1018,8 @@ export class MainPass {
     const path = options.path ? options.path(aimed) : this.recordPath(action, aimed);
     const { entry } = await this.attempt(action, caller, target, owner.label, { method: options.method ?? action.method, path, ...(body === undefined ? {} : { body }) }, ownerStatus, options);
     if (fresh) await this.readBack(entry, aimed, before, body, action);
+    const beside = target === "own" && !options.pass && entry.result === "allowed" ? this.beside.get(`${action.key}|${owner.label}`) : undefined;
+    if (beside) entry.beside = beside;
     // Sent again, a write needs its own fresh copy too.
     this.replays.set(entry, () => this.tryOnRecord(action, caller, target, owner, rec, fresh, ownerStatus, "body" in options ? { ...options, body: withFreshUnique(options.body) } : options));
     return entry;
