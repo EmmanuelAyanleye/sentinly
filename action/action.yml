@@ -30,7 +30,7 @@ inputs:
 
 outputs:
   exit-code:
-    description: 0 for no changes, 1 for changes, 2 when Sentinly couldn't run.
+    description: 0 for no changes, 1 for changes, 2 when Sentinly couldn't run or the app stopped before the end.
     value: ${{ steps.check.outputs.exit-code }}
   changes:
     description: How many entries changed.
@@ -82,6 +82,6 @@ runs:
         if [ "$SENTINLY_EXIT" = "1" ]; then
           echo "::error title=Sentinly::Who can do what changed. See the pull request comment, then approve what's expected with npx sentinly approve and commit sentinly.lock."
         else
-          echo "::error title=Sentinly::Sentinly couldn't run (exit $SENTINLY_EXIT). See the check step's output."
+          echo "::error title=Sentinly::Sentinly couldn't run, or the app stopped before the end (exit $SENTINLY_EXIT). See the check step's output."
         fi
         exit 1
