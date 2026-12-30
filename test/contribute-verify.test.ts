@@ -141,6 +141,14 @@ describe("a fix", () => {
       expect(by(mine(invoice))).toMatchObject({ broken: [], unsure: [] });
     });
 
+    it("goes by the ids where an answer has nothing else", () => {
+      const like = { id: { id: true, asked: true }, noteId: { id: true, ref: ["notes"] } } as unknown as GotFields;
+      const from = [found, mine(like, "nothing"), owner];
+      expect(by(mine(like, "nothing"), undefined, from)).toMatchObject({ broken: [], unsure: [] });
+      expect(by(mine({ ...like, id: { id: true } }, "nothing"), undefined, from).broken).toEqual(lost("something else in it, and not that invoice"));
+      expect(by(mine({ noteId: like.noteId! }, "nothing"), undefined, from).broken).toEqual(lost("something else in it, and not that invoice"));
+    });
+
     it("names the fields that are gone or changed, and nothing that's still there", () => {
       const { customer: _c, ...rest } = invoice;
       // Its amount is still in it, so it isn't true that nothing of theirs is.
@@ -298,6 +306,7 @@ describe("the words for it", () => {
     expect(now({ result: "denied", status: 404 })).toBe("refused (404)");
     expect(now({ result: "denied", reason: "the same answer as for an id that doesn't exist" })).toBe("not shown any more: it answers 200, with the same answer as for an id that doesn't exist");
     expect(now({ result: "denied" })).toBe("not shown any more: it answers 200, with nothing of anybody else's in it");
+    expect(now({ status: undefined as never, readBack: "gone" })).toBe("no answer, and the record was gone");
   });
 
   it("tell a coding agent what's wrong and how to check itself", () => {
@@ -447,9 +456,14 @@ describe("sentinly contribute verify and pr", () => {
     expect(formatVerify(await s.verify())).toMatch(/could read their own note with GET \/notes\/\{id\} before, and now not every one of them\./);
     s.now.entries = [refused(at), { ...read, fresh: [got, { ...got, id: { id: true } }, got] }, owner];
     expect(formatVerify(await s.verify())).toMatch(/now it answers 200 with something else in id\./);
-    s.now.entries = [refused(at), read, { ...owner, beside: "gone" }];
-    expect(formatVerify(await s.verify())).toMatch(/could delete their own note with DELETE \/notes\/\{id\} before, and now that also takes away another one of theirs\./);
+    s.now.entries = [refused(at), read, { ...owner, beside: [{ kind: "notes", did: "gone" }, { kind: "invoices", did: "gone" }, { kind: "team_members", did: "changed" }] }];
+    expect(formatVerify(await s.verify())).toMatch(/could delete their own note with DELETE \/notes\/\{id\} before, and now that also takes away another one of their notes and one of their invoices, and changes one of their team members\./);
     expect(() => s.pr()).toThrow(/didn't pass/);
+    // What it did before the fix as well isn't the fix's doing.
+    const both = [run([refused(at), read, { ...owner, beside: [{ kind: "notes", did: "gone" }] }])];
+    const did = (beside: LockEntry["beside"]) => [[entry(at), read, { ...owner, ...(beside ? { beside } : {}) }]];
+    expect(judge(finding(entry(at)), did([{ kind: "notes", did: "gone" }]), both, prove([], [])).broken).toEqual([]);
+    for (const other of [undefined, [{ kind: "notes", did: "changed" as const }], [{ kind: "invoices", did: "gone" as const }]]) expect(judge(finding(entry(at)), did(other), both, prove([], [])).broken).toHaveLength(1);
     s.now.entries = [refused(at), read, owner];
     expect(await s.verify()).toMatchObject({ exit: 0, passed: true });
   });

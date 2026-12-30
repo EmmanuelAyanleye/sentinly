@@ -114,7 +114,7 @@ describe("sentinly contribute", () => {
     expect(text).toContain("Nothing was sent to anyone");
     expect(git(t.cwd, "status", "--porcelain")).toBe("");
     expect(readdirSync(o.folder).sort()).toEqual(["agreed.json", "drafts", "fixes", "results.json", "runs", "sentinly.yml"]);
-    expect(JSON.parse(readFileSync(join(o.folder, "results.json"), "utf8"))).toMatchObject({ version: 5, repo: "some-one/notes", holes: [{ n: 1, action: "GET /notes/{id}" }] });
+    expect(JSON.parse(readFileSync(join(o.folder, "results.json"), "utf8"))).toMatchObject({ version: 6, repo: "some-one/notes", holes: [{ n: 1, action: "GET /notes/{id}" }] });
     if (process.platform !== "win32") {
       expect(statSync(o.folder).mode & 0o077).toBe(0);
       expect(statSync(join(o.folder, "results.json")).mode & 0o077).toBe(0);

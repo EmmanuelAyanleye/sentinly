@@ -10,7 +10,7 @@ import { HttpClient, joinUrl, RequestError, sayDepth, whyUnread, type HttpRespon
 import type { Journal } from "./journal.js";
 import { ANY_PAGE, TOO_DEEP, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
-import { AN_ID, classify, comparedFields, compareRecord, fieldsOf, findLeaks, holdsOf, isObject, type Marked, type Try, type TryRequest, type Unanswered } from "./results.js";
+import { AN_ID, classify, comparedFields, compareRecord, fieldsOf, findLeaks, holdsOf, isObject, unwrap, type Beside, type Marked, type Try, type TryRequest, type Unanswered } from "./results.js";
 import { ACCOUNT, Things, type GotFields } from "./things.js";
 
 export const ANONYMOUS = "anonymous";
@@ -982,8 +982,32 @@ export class MainPass {
     }
   }
 
-  /** What a write to one of somebody's records did to another one of theirs. */
-  private readonly beside = new Map<string, "gone" | "changed">();
+  /** What a write to one of somebody's records did to others of theirs. */
+  private readonly beside = new Map<string, Beside[]>();
+  /**
+   * Look at somebody's first record of every kind, and then again after a write that isn't about those. Only what
+   * was saved in them counts as changed: an app may count things or note the time by itself.
+   */
+  protected async watch(owner: string, body: unknown): Promise<() => Promise<Beside[]>> {
+    const was: Array<{ rec: RecordRef; before: { status: number; json: unknown } }> = [];
+    for (const kind of Object.keys(this.config.resources)) {
+      const rec = this.mainRecord(kind, owner);
+      const before = rec && (await this.lookAt(rec));
+      if (before) was.push({ rec: rec!, before: { ...before, json: unwrap(before.json) } });
+    }
+    return async () => {
+      const out: Beside[] = [];
+      for (const { rec, before } of was) {
+        const after = await this.lookAt(rec);
+        const now = after && { ...after, json: unwrap(after.json) };
+        const saved = Object.assign({}, unwrap(this.config.resources[rec.resource]!.body), unwrap(body)) as Record<string, unknown>;
+        const did = compareRecord(before, now, saved);
+        const shown = isObject(before.json) && Object.keys(saved).some((k) => k in (before.json as object));
+        if (did === "gone" || (did === "changed" && shown)) out.push({ kind: rec.resource, did });
+      }
+      return out;
+    };
+  }
   /** Writes that answered 2xx to the record's own owner and changed nothing a read shows, on a fresh record. */
   private readonly ownerNoEffect = new Set<string>();
 
@@ -1012,14 +1036,10 @@ export class MainPass {
     if (target) {
       const body = this.bodyFor(action, this.writeMarker(owner.label));
       const before = fresh ? await this.lookAt(target) : undefined;
-      // Their first one of these, which this isn't about.
-      const other = fresh && this.keepAnswers ? await this.lookAt(rec) : undefined;
+      const others = fresh && this.keepAnswers ? await this.watch(owner.label, body) : undefined;
       const answer = await this.send(this.sessions.get(owner.label), action.method, this.recordPath(action, target), body);
-      if (other && answer) {
-        const after = compareRecord(other, await this.lookAt(rec), body);
-        // Without a body there's no telling a change from what the app counts by itself.
-        if (after === "gone" || (after === "changed" && isObject(body))) this.beside.set(`${action.key}|${owner.label}`, after);
-      }
+      const did = answer && (await others?.());
+      if (did?.length) this.beside.set(`${action.key}|${owner.label}`, did);
       status = answer?.status;
       if (answer && status! >= 200 && status! <= 299) for (const s of secretsIn(answer.json)) this.noteOf(s, this.recordOwner(owner).label, action);
       // A delete, or a new value for a field, that did nothing isn't "nothing to change": it didn't work.
@@ -1109,7 +1129,7 @@ export class MainPass {
       const path = fillPath(action.path, alignFromEnd(action.parentParams ?? [], parentIds));
       const body = fillValue(res.body, { marker: this.markerFor(labelOf(caller)) });
       // attempt() notes whatever it makes, so it's cleaned up.
-      await this.attempt(action, caller, parentIds.length && caller ? "own" : "none", undefined, { method: action.method, path, body }, undefined, { parentIds });
+      await this.watched(caller, action, body, () => this.attempt(action, caller, parentIds.length && caller ? "own" : "none", undefined, { method: action.method, path, body }, undefined, { parentIds }));
     }
   }
 
@@ -1118,8 +1138,16 @@ export class MainPass {
       const marker = this.markerFor(caller ? this.recordOwner(caller).label : SIGNED_OUT);
       const body = this.bodyFor(action, marker);
       const path = this.withQuery(action, action.path, marker);
-      await this.attempt(action, caller, "none", undefined, { method: action.method, path, ...(body === undefined ? {} : { body }) });
+      await this.watched(caller, action, body, () => this.attempt(action, caller, "none", undefined, { method: action.method, path, ...(body === undefined ? {} : { body }) }));
     }
+  }
+
+  /** Send a write that isn't about one of the caller's records, and note what it did to those. */
+  private async watched(caller: Caller, action: FoundAction, body: unknown, send: () => Promise<{ entry: Try }>): Promise<void> {
+    const others = caller && this.keepAnswers && this.isWrite(action) ? await this.watch(this.recordOwner(caller).label, body) : undefined;
+    const { entry } = await send();
+    const did = entry.result === "allowed" ? await others?.() : undefined;
+    if (did?.length) entry.beside = did;
   }
 
   /** Profile values for every account, from answers to plain reads like GET /api/me. */

@@ -60,10 +60,46 @@ describe("three of everybody's own records", () => {
     expect(varied("text", 1)).toBe("text");
   });
 
+  it("show a write that does something to their records of another kind, whatever the write is about", async () => {
+    const badges = `const badges = [];
+app.get("/badges", (req, res) => (req.user ? res.json(200, badges.filter((b) => b.owner === req.user.id)) : res.json(401, {})));
+app.post("/badges", (req, res) => {
+  if (!req.user) return res.json(401, {});
+  const { label, points } = req.body;
+  if (!label || typeof points !== "number") return res.json(400, { error: "label and points are needed" });
+  badges.push({ id: badges.length + 1, label, points, seen: 0, owner: req.user.id });
+  res.json(201, badges.at(-1));
+});
+app.get("/badges/:id", (req, res) => { const b = badges.find((x) => x.id === Number(req.params.id) && x.owner === req.user?.id); return b ? res.json(200, { ...b, seen: ++b.seen }) : res.json(404, {}); });
+app.post("/ping", (req, res) => (req.user ? res.json(200, { ok: true }) : res.json(401, {})));
+server.listen`;
+    const main = TASKS().replace("server.listen", badges);
+    const does = async (from: string, to: string) => {
+      expect(main).toContain(from);
+      const all = entriesOf(await runAuto({ cwd: smallApp(main.replace(from, to)), env: {}, yes: true, keepAnswers: true }));
+      return Object.fromEntries(all.filter((e) => e.role === "member" && e.pass === "main" && e.beside).map((e) => [`${e.action} ${e.target}`, e.beside]));
+    };
+    const wipe = "for (let i = badges.length; i--; ) if (badges[i].owner === req.user.id) badges[i].owner = 0;";
+    const lower = "for (const b of badges) if (b.owner === req.user.id) b.points = -1;";
+    const [none, gone, changed, plain, made] = await Promise.all([
+      // It counts how often it was looked at, and that's no change to what was saved.
+      does("tasks[at] = undefined;", "tasks[at] = undefined;"),
+      does("tasks[at] = undefined;", `tasks[at] = undefined; ${wipe}`),
+      does("tasks[at] = undefined;", `tasks[at] = undefined; ${lower}`),
+      does('app.post("/ping", (req, res) => (req.user ? res.json(200, { ok: true })', `app.post("/ping", (req, res) => (req.user ? ((() => { ${wipe} })(), res.json(200, { ok: true }))`),
+      does("tasks.push(task);", `tasks.push(task); if (/^sn-mark-(?!explore)/.test(title) && !/-w\\d+$/.test(title)) { ${wipe} }`),
+    ]);
+    expect(none).toEqual({});
+    expect(gone).toEqual({ "DELETE /tasks/{id} own": [{ kind: "badges", did: "gone" }] });
+    expect(changed).toEqual({ "DELETE /tasks/{id} own": [{ kind: "badges", did: "changed" }] });
+    expect(plain).toEqual({ "POST /ping none": [{ kind: "badges", did: "gone" }] });
+    expect(made["POST /tasks none"]).toEqual([{ kind: "badges", did: "gone" }]);
+  }, 90_000);
+
   it("show a write to one of them that does something to another", async () => {
     const all = TASKS().replace("tasks[at] = undefined;", "tasks.forEach((t, i) => t && t.owner === tasks[at]?.owner && t.id !== tasks[at].id && (tasks[i] = undefined)); tasks[at] = undefined;");
     const deletes = async (main: string) => entriesOf(await runAuto({ cwd: smallApp(main), env: {}, yes: true, keepAnswers: true })).find((e) => e.action === "DELETE /tasks/{id}" && e.target === "own" && e.role === "member" && e.pass === "main")!;
-    expect((await deletes(all)).beside).toBe("gone");
+    expect((await deletes(all)).beside).toEqual([{ kind: "tasks", did: "gone" }]);
     expect((await deletes(TASKS())).beside).toBeUndefined();
   }, 60_000);
 });

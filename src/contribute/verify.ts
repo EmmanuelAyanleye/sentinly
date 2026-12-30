@@ -131,14 +131,16 @@ export function judge(found: Finding, before: LockEntry[][], after: After[], pro
       for (const f of still.missing) if (!left.includes(f)) less.add(`${e.action}: its answer has no ${few([f])} any more`);
       still.missing = left;
     }
+    // What it did to other records of theirs, and didn't before the fix.
+    const besides = (x: LockEntry) => (x.beside ?? []).filter((d) => !list.some((b) => b.beside?.some((o) => o.kind === d.kind && o.did === d.did)));
     const worse = (x: LockEntry) => {
       const still = each.get(x);
-      return still?.how === "other" || still?.how === "some" || (still?.how === "partly" && still.missing.length + still.changed.length > 0) || (x.beside !== undefined && !list.some((b) => b.beside));
+      return still?.how === "other" || still?.how === "some" || (still?.how === "partly" && still.missing.length + still.changed.length > 0) || besides(x).length > 0;
     };
     const lost = (x: LockEntry) => empty(x) || worse(x) || (!own.has(key) && (!["allowed", "unclear", "skipped"].includes(x.result) || (did && doesNothing(x))));
     if (then.every(lost) && (gone(e.action) || then.length >= after.length)) {
       // Taking the route out closes the hole, and takes it away from everybody it was made for.
-      broken.add(gone(e.action) ? sayBroken(then[0] ?? { ...e, status: undefined }, true) : sayBroken(then[0]!, false, each.get(then[0]!)));
+      broken.add(gone(e.action) ? sayBroken(then[0] ?? { ...e, status: undefined }, true) : sayBroken({ ...then[0]!, beside: besides(then[0]!) }, false, each.get(then[0]!)));
       if (isAbout && e.target === "own" && then[0]?.result === "allowed") owner ??= sayStill(each.get(then[0]), e);
       continue;
     }
@@ -178,11 +180,21 @@ const sayStill = (still: Still | undefined, e: Pick<LockEntry, "action" | "targe
   : still?.how === "partly" ? [...(still.missing.length ? [`no ${few(still.missing)} in it`] : []), ...(still.changed.length ? [`something else in ${few(still.changed)}`] : [])].join(", and ")
   : "";
 
+/** "takes away another one of their notes and one of their invoices" */
+function sayBeside(e: Said): string {
+  const path = splitAction(e.action).path.split("/");
+  const did = (which: "gone" | "changed", verb: string) => {
+    const kinds = e.beside!.filter((d) => d.did === which).map((d) => `${path.includes(d.kind) ? "another one" : "one"} of their ${d.kind.replace(/_/g, " ")}`);
+    return kinds.length ? [`${verb} ${listed(kinds)}`] : [];
+  };
+  return [...did("gone", "takes away"), ...did("changed", "changes")].join(", and ");
+}
+
 function sayBroken(e: Said, removed = false, still?: Still): string {
   const [who, what] = [whoIs(e), couldDo(e)];
   if (!removed && (still?.how === "other" || still?.how === "partly")) return `${who} could ${what} before, and now it answers${e.status ? ` ${e.status}` : ""} with ${sayStill(still, e)}.`;
   if (!removed && still?.how === "some") return `${who} could ${what} before, and now not every one of them.`;
-  if (!removed && e.beside && e.result === "allowed" && !doesNothing(e)) return `${who} could ${what} before, and now that also ${e.beside === "gone" ? "takes away" : "changes"} another one of theirs.`;
+  if (!removed && e.beside?.length && e.result === "allowed" && !doesNothing(e)) return `${who} could ${what} before, and now that also ${sayBeside(e)}.`;
   if (!removed && e.result === "allowed" && !e.readBack) return `${who} could ${what} before, and now it answers${e.status ? ` ${e.status}` : ""} with nothing of theirs in it.`;
   if (!removed && doesNothing(e)) return `${who} could ${what} before, and now it answers${e.status ? ` ${e.status}` : ""} and nothing changes.`;
   return `${who} could ${what} before, and now can't${removed ? ": it isn't in the code any more" : e.status ? ` (${e.status})` : ""}.`;
@@ -207,7 +219,7 @@ function sayTry(t: Try | undefined, stuck: string[] = []): string {
   if (!t) return "not tried";
   if (t.result === "skipped") return "not tried";
   if (t.did) return t.did;
-  const what = t.result === "allowed" ? "allowed" : ["denied", "rejected", "other"].includes(t.result) ? "refused" : t.result === "error" ? "failed" : "no clear answer";
+  const what = t.result === "allowed" && t.status === undefined && t.readBack ? "no answer" : t.result === "allowed" ? "allowed" : ["denied", "rejected", "other"].includes(t.result) ? "refused" : t.result === "error" ? "failed" : "no clear answer";
   const fields = t.result === "allowed" && stuck.length ? `, and ${listOf(stuck)} ${stuck.every((f) => t.stuck?.includes(f)) ? "stuck" : t.shows && !stuck.every((f) => t.shows!.includes(f)) ? "can't be seen in the answers any more" : "didn't stick"}` : "";
   const after = !fields && t.readBack && CHANGED[t.readBack] ? `, and ${CHANGED[t.readBack]}` : "";
   // A 200 with their own things in it, or none, isn't what people think of as refused.

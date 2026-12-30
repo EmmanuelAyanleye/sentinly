@@ -104,8 +104,8 @@ export interface Try {
    * anything else was tried. null where it was refused. An answer about the wrong one of them shows here.
    */
   fresh?: Array<GotFields | null>;
-  /** With the answer, for a write to the caller's own record: what became of another one of theirs meanwhile. */
-  beside?: "gone" | "changed";
+  /** With the answer, for a write by a record's own owner: what else of theirs it did something to. */
+  beside?: Beside[];
   /** Extra fields that were sent and then read back with the sent value. */
   stuck?: string[];
   /**
@@ -133,6 +133,12 @@ export interface Try {
   shown?: Shown;
   /** With the answer, for extra fields: the ones that reading it back shows at all, whatever is in them. */
   shows?: string[];
+}
+
+/** What a write did to a record it wasn't about. `kind` is the resource, like "invoices". */
+export interface Beside {
+  kind: string;
+  did: "gone" | "changed";
 }
 
 export interface Sent {
