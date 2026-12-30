@@ -1,4 +1,5 @@
 // Each way code in the copy could get past the guard, or reach the developer's real files.
+import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { createSocket } from "node:dgram";
 import { createServer } from "node:net";
@@ -8,7 +9,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { AutoError, runAuto } from "../src/commands/auto.js";
 import { readyPrisma } from "../src/copy/prisma.js";
-import { makeCopy, NotStartedError, onlyStartsOthers, startCopy, UnguardedError, type Copy, type CopyFiles } from "../src/copy/copy.js";
+import { makeCopy, NotStartedError, onlyStartsOthers, startCopy, UnguardedError, watchFor, type Copy, type CopyFiles } from "../src/copy/copy.js";
 import { copyLimits } from "../src/copy/run.js";
 import { cantGuard } from "../src/copy/scripts.js";
 import { tempDir } from "./helpers.js";
@@ -155,8 +156,46 @@ app.get("/program", (req, res) => { cp.spawnSync("hostname"); res.json(200, 1); 
     files.remove();
     expect(err).toBeInstanceOf(UnguardedError);
     expect(err.message).toContain("without the protection");
-    expect(Date.now() - started).toBeLessThan(15_000);
-  }, 30_000);
+    expect(Date.now() - started).toBeLessThan(45_000);
+  }, 60_000);
+
+  // Real processes, and a guard that does nothing but say it's there, or not even that.
+  describe.skipIf(process.platform === "win32")("that take long to load it", () => {
+    const watched = async (guard: string, env: (told: string) => Record<string, string>, forMs: number, loadingMs?: number) => {
+      const temp = tempDir({ "guard.cjs": guard });
+      const control = join(temp, "control");
+      mkdirSync(join(control, "guarded"), { recursive: true });
+      const child = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { env: { PATH: process.env.PATH, ...env(`--require ${JSON.stringify(join(temp, "guard.cjs"))}`) }, detached: true, stdio: "ignore" });
+      const started = Date.now();
+      let stop = () => {};
+      const after = await new Promise<number | undefined>((ok) => {
+        stop = watchFor(child.pid!, control, () => ok(Date.now() - started), loadingMs);
+        setTimeout(() => ok(undefined), forMs);
+      });
+      stop();
+      child.kill("SIGKILL");
+      return { after, said: existsSync(join(control, "guarded", String(child.pid))) };
+    };
+    const SLOW = `Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 4000);
+require("fs").writeFileSync(require("path").join(__dirname, "control", "guarded", String(process.pid)), "");`;
+
+    it("get the time for it", async () => {
+      expect(await watched(SLOW, (told) => ({ NODE_OPTIONS: `--no-warnings ${told}`, LATER: "1" }), 12_000)).toEqual({ after: undefined, said: true });
+    }, 30_000);
+
+    it("but not when they were never told to, whatever npm's own settings say", async () => {
+      for (const env of [() => ({}), (told: string) => ({ NODE_OPTIONS: "--no-warnings", npm_config_node_options: told, A_NODE_OPTIONS: told })]) {
+        const { after } = await watched(SLOW, env, 12_000);
+        expect(after).toBeGreaterThanOrEqual(1500);
+        expect(after).toBeLessThan(12_000);
+      }
+    }, 40_000);
+
+    it("and not for ever", async () => {
+      const { after } = await watched("", (told) => ({ NODE_OPTIONS: told }), 20_000, 4000);
+      expect(after).toBeGreaterThanOrEqual(4000);
+    }, 40_000);
+  });
 
   it("leaves alone what only restarts others", async () => {
     expect(["node --watch src/a.js", "/usr/bin/node --env-file .env --watch-path=src a.js", '"C:\\\\Program Files\\\\node.exe" --run dev'].map(onlyStartsOthers)).toEqual([true, true, true]);

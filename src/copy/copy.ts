@@ -474,12 +474,33 @@ export function onlyStartsOthers(line: string): boolean {
   return false;
 }
 
-/** How long Node.js gets to load the guard. It's the first thing it does, but a busy machine is slow. */
+/** Was this process started with the guard in its NODE_OPTIONS? Undefined on Windows, which doesn't say. */
+async function toldToLoad(pid: number, guard: string): Promise<boolean | undefined> {
+  if (process.platform === "win32") return undefined;
+  let options: string | undefined;
+  if (process.platform === "linux") {
+    try {
+      options = readFileSync(`/proc/${pid}/environ`, "utf8").split("\0").find((v) => v.startsWith("NODE_OPTIONS="));
+    } catch {
+      return false;
+    }
+  } else {
+    const all = await new Promise<string>((ok) => execFile("ps", ["-Eww", "-o", "command=", "-p", String(pid)], { maxBuffer: 16 * 1024 * 1024 }, (_err, out) => ok(out ?? "")));
+    // Up to the next variable. npm has settings with the same options in them, which Node.js doesn't read.
+    options = /(?:^|\s)NODE_OPTIONS=(.*?)(?=\s[A-Za-z_]\w*=|$)/s.exec(all)?.[1];
+  }
+  return Boolean(options?.includes(guard));
+}
+
+/** How long a process can go without the guard before it's stopped. */
 const GRACE_MS = 1500;
+/** How long it gets when it was told to load the guard. That comes before any code of the app's, but takes a while on a busy computer. */
+const LOADING_MS = 20_000;
 
 /** Look for a process of the copy's that runs JavaScript without the guard. `found` is called once, at most. */
-function watchFor(top: number, control: string, found: (what: string) => void): () => void {
-  const since = new Map<number, number>();
+export function watchFor(top: number, control: string, found: (what: string) => void, loadingMs = LOADING_MS): () => void {
+  const guard = JSON.stringify(join(dirname(control), "guard.cjs").split(sep).join("/"));
+  const seen = new Map<number, { at: number; looks: number }>();
   const fine = new Set<number>();
   let over = false;
   const look = async () => {
@@ -494,8 +515,16 @@ function watchFor(top: number, control: string, found: (what: string) => void): 
       if (!ours.has(p.pid) || fine.has(p.pid) || existsSync(join(control, "guarded", String(p.pid)))) continue;
       const other = /^(bun|deno)(\.exe)?$/i.test(p.name);
       if (!other && !/^node(js)?[\d.]*(\.exe)?$/i.test(p.name)) continue;
-      if (!since.has(p.pid)) since.set(p.pid, Date.now());
-      if (!other && Date.now() - since.get(p.pid)! < GRACE_MS) continue;
+      const first = seen.get(p.pid) ?? { at: Date.now(), looks: 0 };
+      seen.set(p.pid, first);
+      first.looks++;
+      const waited = Date.now() - first.at;
+      if (!other && waited < GRACE_MS) continue;
+      if (!other && waited < loadingMs) {
+        const told = await toldToLoad(p.pid, guard);
+        // On Windows, each look starts a program too: when that's slow, so is Node.js.
+        if (told ?? first.looks < 4) continue;
+      }
       if (!other && onlyStartsOthers(await commandLine(p.pid))) {
         fine.add(p.pid);
         continue;
