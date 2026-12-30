@@ -175,6 +175,14 @@ describe("a draft", () => {
     expect(text.trimEnd().endsWith("Found with Sentinly 9.9.9, on commit aaaaaaaaaaaa.")).toBe(true);
   });
 
+  it("says so when there was no answer, and what became of the record", () => {
+    const { status: _s, answer: _a, ...silent } = found;
+    const { status: _t, ...e } = entry({ action });
+    const { proof } = draft({ ...finding({ action }), entries: [e] }, { found: silent });
+    expect(proof).toContain("There was no answer. Reading it again as its owner, it's gone.");
+    expect(proof).not.toContain("The answer was");
+  });
+
   it("fits GitHub's four boxes, with nothing left out", () => {
     const d = draft(finding({ action }));
     const boxes = draftBoxes(d);

@@ -206,23 +206,54 @@ server.listen`)), env: {}, yes: true, keepAnswers: true, detail: (l) => void ask
     expect(o.map!.written.lock.entries.find((e) => e.action === "DELETE /tasks/{id}" && e.target === "other")).toMatchObject({ colour: "red" });
   }, 60_000);
 
-  it("is never called clean, and says what became of the record", async () => {
-    const at = "const at = tasks.findIndex((t) => t && t.id === Number(req.params.id));";
-    const main = TASKS().replace("res.json(200, { deleted: true });", "return task.owner === req.user.id ? res.json(200, { deleted: true }) : req.socket.destroy();").replace("tasks[at] = undefined;", "const task = tasks[at]; tasks[at] = undefined;");
-    expect(main).toContain(at);
-    const dir = smallApp(main);
+  /** A delete that doesn't check whose it is, and doesn't answer when it's somebody else's. */
+  const silent = (does: string) => {
+    const main = TASKS("let times = 0;").replace("res.json(200, { deleted: true });", "return res.json(200, { deleted: true });").replace("tasks[at] = undefined;", `const task = tasks[at]; if (task.owner !== req.user.id) { ${does} } tasks[at] = undefined;`);
+    expect(main).toContain(does);
+    return smallApp(main);
+  };
+  const about = async (dir: string) => {
     const o = await runAuto({ cwd: dir, env: {}, yes: true, keepAnswers: true });
-    const { result, written } = o.map!;
-    expect(o.exit).toBe(0);
-    expect(result.unanswered).toContainEqual({ action: "DELETE /tasks/{id}", who: "member 1", whose: "member 2", why: "the app closed the connection without answering", readBack: "gone" });
-    expect(result.gone).toBeUndefined();
-    const entry = written.lock.entries.find((e) => e.action === "DELETE /tasks/{id}" && e.target === "other" && e.pass === "main")!;
-    // It isn't a server error: there was no answer at all.
-    expect(entry).toMatchObject({ result: "error", readBack: "gone", colour: "yellow", why: "no answer, and the record was gone after it" });
-    const text = formatAuto(o);
-    expect(text).toContain("Nothing looks risky so far, but not every request got an answer.");
-    expect(text).toMatch(/got no answer, so Sentinly can't tell what (it|they) did:\n {2}- DELETE \/tasks\/\{id\} as member 1, on a record of member 2: the app closed the connection without answering\. Reading that record again as its owner, it was gone, so there may be a hole in it/);
-    expect(readFileSync(join(dir, "sentinly", "report.html"), "utf8")).toContain("No answer to DELETE /tasks/{id} as member 1");
+    return { o, text: formatAuto(o), result: o.map!.result, page: readFileSync(join(dir, "sentinly", "report.html"), "utf8"), entry: o.map!.written.lock.entries.find((e) => e.action === "DELETE /tasks/{id}" && e.target === "other" && e.pass === "main")! };
+  };
+
+  it("has a hole when somebody else's record is gone after it, and again the second time", async () => {
+    const { text, result, page, entry } = await about(silent("tasks[at] = undefined; return req.socket.destroy();"));
+    expect(entry).toMatchObject({ result: "allowed", readBack: "gone", colour: "red" });
+    expect(entry.status).toBeUndefined();
+    expect(entry.flaky).toBeUndefined();
+    expect(text).toContain("1 action looks risky:");
+    expect(text).toMatch(/A member deleted a member's task\./);
+    // It's told as that, and not as something Sentinly can't tell about.
+    expect(result.unanswered).toBeUndefined();
+    expect(text).not.toContain("got no answer");
+    expect(page).toContain('"readBack":"gone"');
+  }, 60_000);
+
+  it("isn't judged for the owner, who may do that", async () => {
+    const main = TASKS().replace("res.json(200, { deleted: true });", "req.socket.destroy();");
+    const o = await runAuto({ cwd: smallApp(main), env: {}, yes: true, keepAnswers: true });
+    expect(o.map!.written.lock.entries.find((e) => e.action === "DELETE /tasks/{id}" && e.target === "own" && e.pass === "main")).toMatchObject({ result: "error", readBack: "gone", colour: "yellow" });
+    expect(o.map!.result.unanswered).toContainEqual(expect.objectContaining({ action: "DELETE /tasks/{id}", who: "member 1", readBack: "gone" }));
+  }, 60_000);
+
+  it("is unsure when that happened once, or when the app lost the owner's other records too", async () => {
+    const [once, all, twice] = await Promise.all([
+      about(silent("if (times++) return res.json(404, {}); tasks[at] = undefined; return req.socket.destroy();")),
+      about(silent("tasks.forEach((t, i) => t?.owner === task.owner && (tasks[i] = undefined)); return req.socket.destroy();")),
+      about(silent("if (!times++) tasks[at] = undefined; return req.socket.destroy();")),
+    ]);
+    expect(once.entry).toMatchObject({ flaky: true, colour: "yellow" });
+    expect(all.entry).toMatchObject({ result: "error", readBack: "gone", colour: "yellow", why: "no answer, and the record was gone after it" });
+    expect(twice.entry).toMatchObject({ result: "error", readBack: "gone", colour: "yellow" });
+    for (const { text, result, page, o } of [once, all, twice]) {
+      expect(o.exit).toBe(0);
+      expect(result.gone).toBeUndefined();
+      expect(result.unanswered).toContainEqual({ action: "DELETE /tasks/{id}", who: "member 1", whose: "member 2", why: "the app closed the connection without answering", readBack: "gone" });
+      expect(text).toContain("Nothing looks risky so far, but not every request got an answer.");
+      expect(text).toMatch(/got no answer, so Sentinly can't tell what (it|they) did:\n {2}- DELETE \/tasks\/\{id\} as member 1, on a record of member 2: the app closed the connection without answering\. Reading that record again as its owner, it was gone, so there may be a hole in it/);
+      expect(page).toContain("No answer to DELETE /tasks/{id} as member 1");
+    }
   }, 60_000);
 
   it("and is gone while it's worked out stops there, and names the request before that", async () => {

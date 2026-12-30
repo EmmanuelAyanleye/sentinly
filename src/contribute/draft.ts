@@ -159,7 +159,7 @@ export function makeDraft(input: DraftInput): Draft {
   const caller = !found || found.role === "anonymous" ? "someone signed out" : found.caller;
   const after = found?.readBack === "gone" ? " Reading it again as its owner, it's gone." : found?.readBack === "changed" ? " Reading it again as its owner, it's changed." : "";
   const status = found?.status ?? e.status;
-  const proof = found?.shown ? shownBy(found.shown) : [`The request, as ${caller}${found?.targetOwner && found.targetOwner !== found.caller ? `, for a record of ${found.targetOwner}` : ""}:`, "", block(request), "", `The answer was ${status ?? "a yes"}${answer ? ":" : ", with nothing in it."}${answer ? "" : after}`, ...(answer ? ["", block(answer), ...(after ? ["", after.trim()] : [])] : []), "", `It went the same way twice, each time ${e.op ? "in a fresh copy of Firebase's local emulator" : "on a fresh copy of the app"} with test accounts.`].join("\n");
+  const proof = found?.shown ? shownBy(found.shown) : [`The request, as ${caller}${found?.targetOwner && found.targetOwner !== found.caller ? `, for a record of ${found.targetOwner}` : ""}:`, "", block(request), "", found && status === undefined && after ? `There was no answer.${after}` : `The answer was ${status ?? "a yes"}${answer ? ":" : ", with nothing in it."}${answer ? "" : after}`, ...(answer ? ["", block(answer), ...(after ? ["", after.trim()] : [])] : []), "", `It went the same way twice, each time ${e.op ? "in a fresh copy of Firebase's local emulator" : "on a fresh copy of the app"} with test accounts.`].join("\n");
   return {
     title: (wrong.length > 110 ? `${wrong.slice(0, 107).trimEnd()}...` : wrong).replace(/(?<!\.)\.$/, ""),
     wrong,

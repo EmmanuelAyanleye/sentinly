@@ -234,8 +234,10 @@ export class CheckedRun extends FullRun {
       this.tries.splice(before);
       // Only a real second answer can show the hole didn't happen again. One that was
       // skipped (still 429), timed out or couldn't be judged says nothing: the try stays.
-      const answered = again !== undefined && again.status !== undefined && !["error", "skipped", "unclear", "other"].includes(again.result);
+      const answered = again !== undefined && !["error", "skipped", "unclear", "other"].includes(again.result);
       if (!answered) {
+        // No answer, and what it did seen only once: that isn't enough to say it got through.
+        if (t.status === undefined) t.result = "error";
         this.addNote(t, "not_repeated");
         continue;
       }

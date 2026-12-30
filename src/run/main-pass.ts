@@ -355,7 +355,8 @@ export class MainPass {
 
   /** The requests that got no answer, each once. */
   withoutAnswer(): Unanswered[] {
-    const all = this.unanswered.map(({ entry, ...u }): Unanswered => ({
+    // One that got through all the same, twice, is a finding. Those are told as that.
+    const all = this.unanswered.filter(({ entry }) => entry?.result !== "allowed" || entry.flaky).map(({ entry, ...u }): Unanswered => ({
       ...u,
       // Sent another way, like with another method, it's still about that action.
       ...(entry ? { action: `${entry.action}${entry.pass === "main" ? "" : ` (${entry.pass.replace(/^\w+:/, "").replace(/_/g, " ")})`}` } : {}),
@@ -966,8 +967,15 @@ export class MainPass {
     if (entry.result === "skipped") return;
     const after = await this.lookAt(rec);
     entry.readBack = compareRecord(before, after, body);
-    // Without an answer there's no yes or no, and what it did to the record is all there is to say.
-    if (entry.status === undefined) return;
+    if (entry.status === undefined) {
+      // No answer is no yes and no no. But when somebody else's record is gone or changed after it, that's what it did,
+      // as long as another one of that owner's is still there: then the app didn't just lose everything.
+      if (entry.target === "own" || !["gone", "changed"].includes(entry.readBack)) return;
+      const other = this.mainRecord(rec.resource, rec.owner);
+      const there = other && other.id !== rec.id ? await this.lookAt(other) : undefined;
+      if (there && there.status >= 200 && there.status < 300) entry.result = "allowed";
+      return;
+    }
     const reader = this.readerFor(rec.resource);
     // A list often leaves fields out. What was sent may have been saved in one of those.
     if (!reader && entry.readBack === "unchanged" && comparedFields(before?.json, body).unseen.length) entry.readBack = "unknown";
