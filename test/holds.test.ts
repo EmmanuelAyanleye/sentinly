@@ -3,6 +3,7 @@
 import { beforeAll, describe, expect, it } from "vitest";
 import { runAuto, type AutoOutcome } from "../src/commands/auto.js";
 import { formatLock } from "../src/lock/file.js";
+import { varied } from "../src/run/main-pass.js";
 import { ACCOUNT, IT } from "../src/run/things.js";
 import { smallApp, TASKS } from "./small-app.js";
 
@@ -42,4 +43,20 @@ describe("what a run keeps of an answer", () => {
     expect(o.map!.result.tries.length).toBeGreaterThan(0);
     expect([...o.map!.result.tries, ...entriesOf(o)].filter((t) => t.holds || t.got)).toEqual([]);
   }, 60_000);
+});
+
+describe("three of everybody's own records", () => {
+  it("are each read before anything else is tried, and aren't all alike", async () => {
+    const task = entriesOf(await run(true)).find((e) => e.action === "GET /tasks/{id}" && e.target === "own" && e.role === "member" && e.pass === "main")!;
+    expect(task.fresh).toHaveLength(3);
+    for (const one of task.fresh!) expect(one).toMatchObject({ "task.id": { id: true, asked: true }, "task.title": { of: IT }, "task.hours": { kept: true } });
+    expect(new Set(task.fresh!.map((one) => one!["task.hours"]!.print)).size).toBe(3);
+  }, 60_000);
+
+  it("have other numbers and the other yes or no, and the same ids", () => {
+    const body = { title: "a", hours: 2, price: 1.5, done: true, project_id: 7, parentId: 8, tags: [1] };
+    expect(varied(body, 1)).toEqual({ ...body, hours: 3, done: false });
+    expect(varied(body, 2)).toEqual({ ...body, hours: 4 });
+    expect(varied("text", 1)).toBe("text");
+  });
 });

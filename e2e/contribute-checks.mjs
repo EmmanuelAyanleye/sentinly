@@ -277,7 +277,7 @@ if (groups.includes("fixes")) {
     let text = was;
     for (const [from, to] of edits) {
       if (!text.includes(from)) throw new Error(`Nothing to change in ${file}: ${from}`);
-      text = text.replace(from, to);
+      text = text.replace(from, () => to);
     }
     writeFileSync(join(dir, file), text);
     const r = await here(dir, "verify", String(n));
@@ -323,6 +323,11 @@ if (groups.includes("fixes")) {
     const other = await fix(dir, "server.js", read, own(answer));
     check(`nor does one that answers with ${what}`, other.code === 1 && /could read their own invoice [^\n]*answers 200 with something else in /.test(other.out) && !/everybody can still/.test(other.out) && other.pr.code === 2, other.all);
   }
+  const anyOf = (order) => [[invoice, `app.get("/api/invoices/:id", signedIn, (req, res) => {\n  const row = db.prepare("SELECT * FROM invoices WHERE user_id = ?${order}").get(req.user.id);\n  return row ? res.json(row) : res.status(404).json({ error: "Not found" });\n});\n`]];
+  for (const [what, order] of [["first", ""], ["newest", " ORDER BY rowid DESC"]]) {
+    const other = await fix(dir, "server.js", read, anyOf(order));
+    check(`nor does one that gives them their ${what} invoice, whatever id they ask for`, other.code === 1 && /could read their own invoice [^\n]*something else in it, and not that invoice/.test(other.out) && other.pr.code === 2, other.all);
+  }
   const drops = await fix(dir, "server.js", read, own("{ id: req.row.id, user_id: req.row.user_id, amount: req.row.amount }"));
   check("one that keeps the amount and drops the customer says which is missing", drops.code === 1 && /could read their own invoice [^\n]*answers 200 with no customer in it\./.test(drops.out) && !/nothing of theirs/.test(drops.out) && drops.pr.code === 2, drops.all);
   const shut = await fix(dir, "server.js", read, [[invoice, 'app.get("/api/invoices/:id", signedIn, mine("invoices"), (req, res) => res.json(req.row));\n']]);
@@ -332,6 +337,34 @@ if (groups.includes("fixes")) {
   const gone = await fix(dir, "server.js", me, [['typeof role === "string" ? role : req.user.role', "req.user.role"], ["const { name, role } = req.body", "const { name } = req.body"]]);
   check("not saving it does", gone.code === 0, gone.all);
 
+  // The same app with records that have next to nothing in them, and invoices with fields the app sets by itself.
+  const plain = clone("contribute/holes", { ".gitignore": "node_modules\n", "server.js": withPlain(readFileSync(join(dir, "server.js"), "utf8")) }, "fixes-plain");
+  spawnSync("npm", ["ci", "--no-audit", "--no-fund", "--prefer-offline"], { cwd: plain, shell: process.platform === "win32" });
+  const found = await here(plain);
+  const theirs = (table, answer) => {
+    const was = readFileSync(join(plain, "server.js"), "utf8").match(new RegExp(`^app\\.get\\("/api/${table}/:id"[\\s\\S]*?^\\}\\);\\n`, "m"))[0];
+    return [[was, `app.get("/api/${table}/:id", signedIn, mine("${table}"), (req, res) => {\n  const row = req.row;\n  res.json(${answer});\n});\n`]];
+  };
+  const another = (table) => `(db.prepare("SELECT * FROM ${table} WHERE user_id = ? AND id != ?").get(req.user.id, row.id) ?? row)`;
+  const plainly = async (table, what, edits, says) => {
+    const r = await fix(plain, "server.js", number(found.out, `A user read a user's ${table.slice(0, -1)}`), edits);
+    if (!says) return check(`${table}: ${what} passes`, r.code === 0 && r.pr.code === 0, r.all);
+    check(`${table}: ${what} doesn't pass`, r.code === 1 && says.test(r.out) && !/everybody can still/.test(r.out) && r.pr.code === 2, r.all);
+  };
+  await plainly("flags", "the real fix", theirs("flags", "flag(row)"));
+  await plainly("flags", "another flag of theirs", theirs("flags", `flag(${another("flags")})`), /something else in it, and not that flag/);
+  await plainly("flags", "another flag of theirs, with the id that was asked for", theirs("flags", `{ ...flag(${another("flags")}), id: row.id }`), /something else in done and level/);
+  await plainly("flags", "an id nobody has", theirs("flags", '{ ...flag(row), id: "0000" }'), /something else in id\./);
+  await plainly("likes", "the real fix", theirs("likes", "row"));
+  await plainly("likes", "nothing in it", theirs("likes", "{}"), /no id, user_id and note_id in it/);
+  await plainly("likes", "only the id", theirs("likes", "{ id: row.id }"), /no user_id and note_id in it/);
+  await plainly("likes", "a note nobody has", theirs("likes", '{ ...row, note_id: "0000" }'), /something else in note_id\./);
+  await plainly("likes", "another like of theirs", theirs("likes", another("likes")), /something else in it, and not that like/);
+  await plainly("invoices", "the real fix", theirs("invoices", "row"));
+  await plainly("invoices", "the real fix that empties the likes", [...theirs("invoices", "row"), ...theirs("likes", "{}")], /could read their own like [^\n]*no id, user_id and note_id in it/);
+  await plainly("invoices", "the real fix that mixes up the flags", [...theirs("invoices", "row"), ...theirs("flags", `flag(${another("flags")})`)], /could read their own flag [^\n]*not that flag/);
+  for (const [field, value] of [["paid", "1"], ["tax", "99"], ["state", '"void"']]) await plainly("invoices", `another ${field}`, theirs("invoices", `{ ...row, ${field}: ${value} }`), new RegExp(`something else in ${field}\\.`));
+
   const rules = clone("firebase-jobs", {}, "fix-rules");
   await here(rules);
   const only = "&& (!('suspended' in request.resource.data) || request.resource.data.suspended == resource.data.suspended)";
@@ -339,6 +372,43 @@ if (groups.includes("fixes")) {
   check("a rule that no longer protects the field isn't a fix for deleting it", sham.code === 1 && /still open/.test(sham.out), sham.all);
   const real = await fix(rules, "firestore.rules", 1, [["hasOnly(['title', 'pay', 'suspended'])", "hasOnly(['title', 'pay'])"], [only, ""]]);
   check("one that lets nobody touch it is", real.code === 0 && /now: +refused \(403\)/.test(real.out) && real.pr.code === 0, real.all);
+}
+
+/** Flags have a yes or no and a small number, likes have ids and nothing else, and both can be read by anybody. */
+function withPlain(server) {
+  const edits = [
+    ["customer TEXT, amount INTEGER);", "customer TEXT, amount INTEGER, paid INTEGER DEFAULT 0, tax INTEGER DEFAULT 7, state TEXT DEFAULT 'open');\n  CREATE TABLE IF NOT EXISTS flags (id TEXT PRIMARY KEY, user_id TEXT, done INTEGER, level INTEGER);\n  CREATE TABLE IF NOT EXISTS likes (id TEXT PRIMARY KEY, user_id TEXT, note_id TEXT);"],
+    ['"INSERT INTO invoices VALUES (?, ?, ?, ?)"', '"INSERT INTO invoices (id, user_id, customer, amount) VALUES (?, ?, ?, ?)"'],
+    ["app.use((err,", `const flag = (r) => ({ id: r.id, user_id: r.user_id, done: Boolean(r.done), level: r.level });
+app.post("/api/flags", signedIn, (req, res) => {
+  const { done, level } = req.body ?? {};
+  if (typeof done !== "boolean" || !Number.isInteger(level) || level < 0 || level > 9) return res.status(400).json({ error: "done is true or false, and level is 0 to 9" });
+  const row = { id: newId(), user_id: req.user.id, done: Number(done), level };
+  db.prepare("INSERT INTO flags VALUES (?, ?, ?, ?)").run(row.id, row.user_id, row.done, row.level);
+  res.status(201).json(flag(row));
+});
+app.post("/api/likes", signedIn, (req, res) => {
+  const { note_id } = req.body ?? {};
+  if (!text(note_id, 100)) return res.status(400).json({ error: "note_id is needed" });
+  const row = { id: newId(), user_id: req.user.id, note_id };
+  db.prepare("INSERT INTO likes VALUES (?, ?, ?)").run(row.id, row.user_id, row.note_id);
+  res.status(201).json(row);
+});
+app.get("/api/flags/:id", signedIn, (req, res) => {
+  const row = db.prepare("SELECT * FROM flags WHERE id = ?").get(req.params.id);
+  return row ? res.json(flag(row)) : res.status(404).json({ error: "Not found" });
+});
+app.get("/api/likes/:id", signedIn, (req, res) => {
+  const row = db.prepare("SELECT * FROM likes WHERE id = ?").get(req.params.id);
+  return row ? res.json(row) : res.status(404).json({ error: "Not found" });
+});
+
+app.use((err,`],
+  ];
+  return edits.reduce((s, [from, to]) => {
+    if (!s.includes(from)) throw new Error(`Nothing to change in server.js: ${from}`);
+    return s.replace(from, () => to);
+  }, server);
 }
 
 /** Somebody who answers in an AI's place, and what they were asked. */

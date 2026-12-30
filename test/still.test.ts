@@ -1,8 +1,8 @@
 // Does an owner still get that same record after a fix, or only something of theirs? By where each field of
 // the answer came from. e2e/contribute-checks.mjs does it with real fixes on a real app.
 import { describe, expect, it } from "vitest";
-import { stillGets, withoutExposed } from "../src/contribute/still.js";
-import { ACCOUNT, gotIn, IT, Things } from "../src/run/things.js";
+import { compareReads, stillGets, withoutExposed, type Reads } from "../src/contribute/still.js";
+import { ACCOUNT, gotIn, IT, Things, type GotFields } from "../src/run/things.js";
 import { entry } from "./clone.js";
 
 const mark = (run: string, n: number) => `sn-mark-${run}-user-1-w${n}`;
@@ -142,5 +142,77 @@ describe("the owner's own read, after a fix", () => {
 
   it("may lose a key nobody should get", () => {
     expect(withoutExposed(["password_hash", "user.api_token", "amount"], [entry({ exposed: ["password_hash", "api_token"] })])).toEqual(["amount"]);
+  });
+});
+
+/** Three records of one account in one run, as the app says they are when it makes them, and as it shows them. */
+function three(run: string, make: (i: number) => object, sent: (i: number) => object, show: (made: Record<string, unknown>, i: number, all: Array<Record<string, unknown>>) => unknown): Reads {
+  const things = new Things();
+  things.note("user 1", ACCOUNT, { id: `u${run}`, email: email(run) });
+  things.note("user 1", `notes/n${run}`, { id: `n${run}`, title: mark(run, 9) });
+  const all = [0, 1, 2].map((i) => ({ id: `${run}${i}`, ...sent(i), ...make(i) }) as Record<string, unknown>);
+  // The app only says the id of what it made.
+  all.forEach((r, i) => (things.note("user 1", `flags/${String(r.id)}`, { id: r.id }), things.note("user 1", `flags/${String(r.id)}`, sent(i), true)));
+  const fresh = all.map((r, i): GotFields | null => {
+    const json = show(r, i, all);
+    return json === null ? null : things.in({ text: "", json }, `/api/flags/${String(r.id)}`, "user 1", `flags/${String(r.id)}`);
+  });
+  return { fresh, got: fresh[0] ?? {} };
+}
+type Show = Parameters<typeof three>[3];
+
+describe("each of the owner's records, read as soon as it was made", () => {
+  // Nothing in it has a mark: yes or no, small numbers, ids, and two things the app sets by itself.
+  const make = (run: string) => () => ({ user_id: `u${run}`, note_id: `n${run}`, paid: 0, state: "open", made_at: `2026-12-${run.charCodeAt(0) - 80}` });
+  const sent = (i: number) => ({ done: i !== 1, level: 1 + i });
+  const real: Show = (r) => r;
+  const after = (show: Show, was: Show = real, sends: (i: number) => object = sent) => {
+    const run = (name: string, s: Show) => three(name, make(name), sends, s);
+    return compareReads([run("a", was), run("b", was)], [run("c", show), run("d", show)]);
+  };
+  const partly = (missing: string[], changed: string[]) => ({ how: "partly", missing, changed });
+
+  it.each<[string, Show, object]>([
+    ["the same ones", real, { how: "same" }],
+    ["more in each", (r) => ({ ...r, more: 1 }), { how: "same" }],
+    ["the first one, whichever was asked for", (_r, _i, all) => all[0], { how: "other" }],
+    ["another one of theirs", (_r, i, all) => all[(i + 1) % 3], { how: "other" }],
+    ["another one, under the id that was asked for", (r, i, all) => ({ ...all[(i + 1) % 3], id: r.id }), partly([], ["done", "level"])],
+    ["an id nobody has", (r) => ({ ...r, id: "0000" }), partly([], ["id"])],
+    ["somebody else's id on it", (r) => ({ ...r, user_id: "0000" }), partly([], ["user_id"])],
+    ["an id it links to that isn't theirs", (r) => ({ ...r, note_id: "0000" }), partly([], ["note_id"])],
+    ["another value in what the app sets", (r) => ({ ...r, paid: 1 }), partly([], ["paid"])],
+    ["another word there", (r) => ({ ...r, state: "void" }), partly([], ["state"])],
+    ["nothing", () => ({}), partly(["id", "done", "level", "user_id", "note_id", "paid", "state", "made_at"], [])],
+    ["the first one alone", (r, i) => (i ? null : r), { how: "some" }],
+  ])("%s", (_, show, still) => {
+    expect(after(show)).toEqual([still, still]);
+  });
+
+  it("goes by the ids where there's nothing else", () => {
+    const bare = (show: Show): Show => (r, i, all) => (({ id, note_id }) => ({ id, note_id }))((show(r, i, all) ?? {}) as { id: unknown; note_id: unknown });
+    const none = () => ({});
+    expect(after(bare(real), bare(real), none)).toEqual([{ how: "same" }, { how: "same" }]);
+    expect(after((r) => ({ id: r.id }), bare(real), none)[0]).toEqual(partly(["note_id"], []));
+    expect(after(bare((_r, i, all) => all[(i + 1) % 3]), bare(real), none)[0]).toEqual({ how: "other" });
+  });
+
+  it("can't tell when all of theirs look the same, and can when one number differs", () => {
+    const word: Show = (r) => ({ done: r.done, level: r.level });
+    const alike = () => ({ done: true, level: 1 });
+    expect(after(word, word, alike)).toEqual([{ how: "unsure" }, { how: "unsure" }]);
+    expect(after(word, word)).toEqual([{ how: "same" }, { how: "same" }]);
+    expect(after((r, i, all) => word(all[(i + 1) % 3]!, i, all), word)[0]!.how).not.toBe("same");
+  });
+
+  it("doesn't take the date, or what the app picks by itself, for a changed value", () => {
+    expect(after((r) => ({ ...r, made_at: "2027-01-02" }))[0]).toEqual({ how: "same" });
+    // It came out the same twice, by chance. Now it doesn't, not even from one run to the next.
+    let n = 0;
+    expect(after((r) => ({ ...r, state: `pick ${n++}` }))[0]).toEqual({ how: "same" });
+    const runs = [three("a", make("a"), sent, real), three("b", make("b"), sent, real)];
+    // One run isn't enough to say so either.
+    expect(compareReads(runs, [three("c", make("c"), sent, (r) => ({ ...r, paid: 1 }))])).toEqual([{ how: "same" }]);
+    expect(compareReads([{}, {}], [{}])).toEqual([undefined]);
   });
 });

@@ -56,4 +56,4 @@ export function readResults<T>(folder: string): T | undefined {
   const all = readSaved<{ version?: number }>(folder, "results.json");
   return all?.version === RESULTS ? (all as T) : undefined;
 }
-export const RESULTS = 4;
+export const RESULTS = 5;

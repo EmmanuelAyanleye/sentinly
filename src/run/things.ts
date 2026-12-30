@@ -12,8 +12,18 @@ export interface Got {
   sent?: true;
   /** An id, or what the address already says. */
   id?: true;
+  /** It's what the address says: for an id, that this is the record that was asked for. */
+  asked?: true;
+  /** What the app said of that field when it made this very record, or what Sentinly saved there. */
+  kept?: true;
+  /** And nothing else of theirs has the same there, so it tells which one this is. */
+  tells?: true;
+  /** For an id: the kinds of thing of theirs that have it. */
+  ref?: string[];
   /** Stands for the value, to see that it's the same again. Not for one in a list. */
   print?: string;
+  /** A time, a date or how long ago: another one tomorrow. */
+  when?: true;
 }
 /** By where it is in the answer: "data.customer", or "items[].title". */
 export type GotFields = Record<string, Got>;
@@ -31,6 +41,11 @@ const flat = (field: string): string => field.toLowerCase().replace(/[_-]/g, "")
 const same = (v: unknown): string => (/^-?\d{1,15}(\.\d+)?$/.test(String(v)) ? String(Number(v)) : String(v));
 /** Too common to say where it's from. */
 const isPlain = (v: unknown): boolean => typeof v === "boolean" || (typeof v === "number" ? Math.abs(v) < 100 : String(v).length < 3 || /^-?\d{1,2}(\.0+)?$/.test(String(v)));
+
+const TIMED = /(^|_)(date|day|month|year|week|time|age|ago|expires?|due|today|now|timestamp|(cre|upd)ated)(_|$)|_(at|on|in)$/;
+/** Does this change with the clock? By the field's name, or by what's in it. */
+const isTimed = (field: string, v: unknown): boolean =>
+  TIMED.test(field.replace(/([a-z\d])([A-Z])/g, "$1_$2").toLowerCase()) || (typeof v === "number" ? v > 1e9 && v < 1e13 : /\d{4}-\d\d-\d\d|\b\d{1,2}:\d\d\b|\b\d{1,2}[/.]\d{1,2}[/.]\d{2,4}\b|\b\d{1,2},? (jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d|\bago\b|\btoday\b|\bjust now\b/i.test(String(v)));
 
 /** Every value that isn't empty, with its field and where it is. `only` picks the items of a list to look at. */
 function leaves(json: unknown, only: (items: unknown[]) => unknown[] = (all) => all): Array<{ at: string; field: string; value: unknown; listed: boolean }> {
@@ -52,12 +67,17 @@ export class Things {
   private readonly has = new Map<string, Set<string>>();
   private readonly sent = new Set<string>();
   private readonly marks = new Map<string, string>();
+  /** Account and id → the kinds of thing of theirs with that id. */
+  private readonly ids = new Map<string, Set<string>>();
 
   /** `thing` of this account has these values. */
   note(owner: string, thing: string, json: unknown, sent = false): void {
+    const named = (id: string, kind: string) => this.ids.set(`${owner}\n${id}`, (this.ids.get(`${owner}\n${id}`) ?? new Set()).add(kind));
+    if (thing.includes("/")) named(thing.slice(thing.indexOf("/") + 1), thing.replace(/\/.*$/s, ""));
     for (const { field, value, listed } of leaves(json)) {
       // An account's own lists hold its other things.
       if (listed && thing === ACCOUNT) continue;
+      if (thing === ACCOUNT && /^(_?id|uuid|user_?id)$/i.test(field)) named(String(value), ACCOUNT);
       const key = `${owner}\n${flat(field)}\n${same(value)}`;
       this.has.set(key, (this.has.get(key) ?? new Set()).add(thing));
       if (!sent) continue;
@@ -95,7 +115,18 @@ export class Things {
       const from = markIn(value) ?? (id || inPath || isPlain(value) || kinds.size !== 1 ? undefined : things.includes(it ?? "") ? IT : [...kinds][0]);
       // Several items of a list make one field, and the record itself being among them says the most.
       const of = got[at || "value"]?.of === IT ? IT : from;
-      got[at || "value"] = id ? { id: true } : { ...(of ? { of } : {}), ...(sent ? { sent: true as const } : {}), ...(listed ? {} : { print: print(same(value)) }) };
+      const ref = AN_ID.test(field) ? [...(this.ids.get(`${owner}\n${String(value)}`) ?? [])].sort() : [];
+      got[at || "value"] = {
+        ...(id ? { id: true as const } : { ...(of ? { of } : {}), ...(sent ? { sent: true as const } : {}) }),
+        // One of several says nothing about the record they're in.
+        ...(listed ? {} : {
+          ...(inPath ? { asked: true as const } : {}),
+          ...(it && things.includes(it) ? { kept: true as const, ...(!id && things.length === 1 ? { tells: true as const } : {}) } : {}),
+          ...(ref.length ? { ref } : {}),
+          print: print(same(value)),
+          ...(isTimed(field, value) ? { when: true as const } : {}),
+        }),
+      };
     }
     return got;
   }

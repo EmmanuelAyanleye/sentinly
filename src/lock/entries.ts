@@ -45,6 +45,8 @@ export interface LockEntry {
   holds?: Holds;
   /** The same: which thing of theirs each field came from. */
   got?: GotFields;
+  /** The same, for three of the caller's own records as soon as they were made. */
+  fresh?: Try["fresh"];
   flaky?: boolean;
   colour: Colour;
   /** Why it has its colour, in a few words. */
@@ -314,6 +316,7 @@ export function buildEntries(tries: Try[], config: Config, context: EntryContext
       ...(rep.readBack ? { readBack: rep.readBack } : {}),
       ...(holdsMost(list) ? { holds: holdsMost(list)! } : {}),
       ...(gotIn(list.map((t) => t.got)) ? { got: gotIn(list.map((t) => t.got))! } : {}),
+      ...(list.find((t) => t.fresh) ? { fresh: list.find((t) => t.fresh)!.fresh! } : {}),
       ...(rep.op ? { op: rep.op } : {}),
       ...(rep.unowned ? { unowned: true as const } : {}),
       ...(rep.granted ? { granted: true as const } : {}),

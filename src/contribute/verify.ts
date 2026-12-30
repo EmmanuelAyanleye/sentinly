@@ -5,10 +5,9 @@ import { entryKey, tryKey, type LockEntry } from "../lock/entries.js";
 import { partsOf, ruleSentence, sentence, listed, thingOf } from "../report/hints.js";
 import type { RunResult } from "../run/engine.js";
 import type { Sent, Try } from "../run/results.js";
-import type { GotFields } from "../run/things.js";
 import { inline } from "./markdown.js";
 import type { Finding, Proof } from "./prove.js";
-import { stillGets, withoutExposed, type Still } from "./still.js";
+import { compareReads, withoutExposed, type Still } from "./still.js";
 
 export interface Judged {
   /** untested: nothing answered whether it's closed. */
@@ -23,6 +22,8 @@ export interface Judged {
   smaller: string[];
   /** What the finding is about, where the fix took the whole route out of the code. */
   removed?: string[];
+  /** What's wrong with the answer the owner gets now, on what the finding is about. Empty when there's nothing in it. */
+  owner?: string;
 }
 
 /** Every entry of some runs by what it's about. */
@@ -100,6 +101,7 @@ export function judge(found: Finding, before: LockEntry[][], after: After[], pro
   const less = new Set<string>();
   // The field that anybody could set may go from the answers too.
   const stuck = found.entries.flatMap((e) => e.stuck ?? []);
+  let owner: string | undefined;
   const hidden = (f: string) => stuck.some((s) => f === s || f.endsWith(`.${s}`));
   for (const [key, list] of was) {
     const e = list[0]!;
@@ -114,7 +116,10 @@ export function judge(found: Finding, before: LockEntry[][], after: After[], pro
     const nothing = (x: LockEntry) => x.result === "allowed" && (had ? (about ? x.holds === "nothing" : x.holds !== "own") : e.target === "own" && list.every((b) => b.holds === "other") && x.holds === "nothing");
     // Something of theirs isn't always the same thing of theirs. A read that never said whose it is says nothing now.
     const says = e.target === "own" || list.some((b) => Object.values(b.got ?? {}).some((g) => g.of));
-    const each = new Map(then.map((x) => [x, says && x.result === "allowed" && x.holds !== "nothing" ? readAgain(list, x) : undefined]));
+    // Nothing but ids then and now: those say which one it is all the same.
+    const bare = list.every((b) => b.holds === "nothing");
+    const reads = compareReads(list, then, (missing) => withoutExposed(missing, [...list, ...found.entries]));
+    const each = new Map(then.map((x, i) => [x, says && x.result === "allowed" && (bare || x.holds !== "nothing") ? reads[i] : undefined]));
     const empty = (x: LockEntry) => (each.get(x)?.how ?? "unsure") === "unsure" && nothing(x);
     const isAbout = found.entries.some((f) => f.action === e.action);
     for (const still of each.values()) {
@@ -126,12 +131,13 @@ export function judge(found: Finding, before: LockEntry[][], after: After[], pro
     }
     const worse = (x: LockEntry) => {
       const still = each.get(x);
-      return still?.how === "other" || (still?.how === "partly" && still.missing.length + still.changed.length > 0);
+      return still?.how === "other" || still?.how === "some" || (still?.how === "partly" && still.missing.length + still.changed.length > 0);
     };
     const lost = (x: LockEntry) => empty(x) || worse(x) || (!own.has(key) && (!["allowed", "unclear", "skipped"].includes(x.result) || (did && doesNothing(x))));
     if (then.every(lost) && (gone(e.action) || then.length >= after.length)) {
       // Taking the route out closes the hole, and takes it away from everybody it was made for.
       broken.add(gone(e.action) ? sayBroken(then[0] ?? { ...e, status: undefined }, true) : sayBroken(then[0]!, false, each.get(then[0]!)));
+      if (isAbout && e.target === "own" && then[0]?.result === "allowed") owner ??= sayStill(each.get(then[0]), e);
       continue;
     }
     // Rules are only tried where they let something through.
@@ -144,17 +150,7 @@ export function judge(found: Finding, before: LockEntry[][], after: After[], pro
     if (why) unsure.add(`${whoIs(e)} could ${couldDo(e)} before. Whether they still can, Sentinly can't tell: ${why}.`);
   }
   const removed = [...new Set(found.entries.map((e) => e.action))].filter(gone);
-  return { ...(removed.length ? { removed } : {}), hole, opened: news([...proof.holes, ...proof.unsettled]), broken: [...broken], unsure: [...unsure], smaller: [...new Set([...proof.looks.flatMap((f) => f.entries.filter(isNew)).map((e) => `${e.action}: ${e.why}`), ...less])] };
-}
-
-/** What somebody gets from a read now, beside what they got before. Undefined when that wasn't kept. */
-function readAgain(before: LockEntry[], now: Pick<LockEntry, "got">): Still | undefined {
-  const all = before.flatMap((b): GotFields[] => (b.got ? [b.got] : []));
-  if (!now.got || all.length < before.length) return undefined;
-  const still = stillGets(all, now.got);
-  if (still.how !== "partly") return still;
-  const missing = withoutExposed(still.missing, before);
-  return missing.length || still.changed.length ? { ...still, missing } : { how: "same" };
+  return { ...(removed.length ? { removed } : {}), ...(owner === undefined ? {} : { owner }), hole, opened: news([...proof.holes, ...proof.unsettled]), broken: [...broken], unsure: [...unsure], smaller: [...new Set([...proof.looks.flatMap((f) => f.entries.filter(isNew)).map((e) => `${e.action}: ${e.why}`), ...less])] };
 }
 
 /** It said yes to the owner, and the record is as it was. */
@@ -175,14 +171,15 @@ const few = (all: string[]): string => {
   return listed(fields.length > 6 ? [...fields.slice(0, 5), `${fields.length - 5} more`] : fields);
 };
 /** What the answer they get now lacks, or has instead. */
-const sayStill = (still: Still, e: Pick<LockEntry, "action" | "target">): string =>
-  still.how === "other" ? `something else in it${e.target === "own" ? `, and not that ${thingOf(e.action)}` : ""}`
-  : still.how === "partly" ? [...(still.missing.length ? [`no ${few(still.missing)} in it`] : []), ...(still.changed.length ? [`something else in ${few(still.changed)}`] : [])].join(", and ")
+const sayStill = (still: Still | undefined, e: Pick<LockEntry, "action" | "target">): string =>
+  still?.how === "other" ? `something else in it${e.target === "own" ? `, and not that ${thingOf(e.action)}` : ""}`
+  : still?.how === "partly" ? [...(still.missing.length ? [`no ${few(still.missing)} in it`] : []), ...(still.changed.length ? [`something else in ${few(still.changed)}`] : [])].join(", and ")
   : "";
 
 function sayBroken(e: Said, removed = false, still?: Still): string {
   const [who, what] = [whoIs(e), couldDo(e)];
   if (!removed && (still?.how === "other" || still?.how === "partly")) return `${who} could ${what} before, and now it answers${e.status ? ` ${e.status}` : ""} with ${sayStill(still, e)}.`;
+  if (!removed && still?.how === "some") return `${who} could ${what} before, and now not every one of them.`;
   if (!removed && e.result === "allowed" && !e.readBack) return `${who} could ${what} before, and now it answers${e.status ? ` ${e.status}` : ""} with nothing of theirs in it.`;
   if (!removed && doesNothing(e)) return `${who} could ${what} before, and now it answers${e.status ? ` ${e.status}` : ""} and nothing changes.`;
   return `${who} could ${what} before, and now can't${removed ? ": it isn't in the code any more" : e.status ? ` (${e.status})` : ""}.`;
@@ -214,7 +211,7 @@ function sayTry(t: Try | undefined, stuck: string[] = []): string {
 }
 
 /** The request that showed the hole, and the same one from whoever the record belongs to. */
-export function rowsFor(found: Finding, before: RunResult, after: RunResult, again?: number[]): Row[] {
+export function rowsFor(found: Finding, before: RunResult, after: RunResult, again?: number[], owner?: string): Row[] {
   const e = [...found.entries].sort((a, b) => Number(a.pass !== "main") - Number(b.pass !== "main") || Number(a.role === "anonymous") - Number(b.role === "anonymous"))[0]!;
   const pick = (r: RunResult, want: (t: Try) => boolean, result?: string) => r.tries.find((t) => want(t) && t.result === result) ?? r.tries.find(want);
   const { noun } = partsOf(e.action);
@@ -236,12 +233,7 @@ export function rowsFor(found: Finding, before: RunResult, after: RunResult, aga
   const theirs = (t: Try) => t.action === e.action && t.target === "own" && t.pass === "main" && t.role !== "anonymous";
   if (e.target !== "none") row(`The owner, ${inline(e.action)}${e.op ? "" : ` on their own ${noun}`}`, theirs);
   // A 200 says little about a read: was it still theirs?
-  const [had, has] = [pick(before, theirs, "allowed"), pick(after, theirs, "allowed")];
-  if (e.target !== "none" && has?.result === "allowed") {
-    const still = had?.got && has.got && has.holds !== "nothing" ? readAgain(before.tries.filter((t) => theirs(t) && t.got && t.result === "allowed") as unknown as LockEntry[], { got: has.got }) : undefined;
-    if (still?.how === "other" || still?.how === "partly") rows.at(-1)!.after += `, with ${sayStill(still, e.target === "own" ? e : { ...e, target: "own" })}`;
-    else if (!still && (had?.holds === "own" ? has.holds !== "own" : had?.holds === "other" && has.holds === "nothing")) rows.at(-1)!.after += ", with nothing of theirs in it";
-  }
+  if (e.target !== "none" && owner !== undefined && pick(after, theirs, "allowed")?.result === "allowed" && /^(GET|HEAD) /.test(e.action)) rows.at(-1)!.after += `, with ${owner || "nothing of theirs in it"}`;
   return rows;
 }
 const listOf = (all: string[]): string => all.map(inline).join(" and ");

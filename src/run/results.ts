@@ -87,6 +87,11 @@ export interface Try {
   holds?: Holds;
   /** And which thing of theirs each of its fields came from. */
   got?: GotFields;
+  /**
+   * With the answer, for a read of the caller's own record: the same for three of their records, each read before
+   * anything else was tried. null where it was refused. An answer about the wrong one of them shows here.
+   */
+  fresh?: Array<GotFields | null>;
   /** Extra fields that were sent and then read back with the sent value. */
   stuck?: string[];
   /**

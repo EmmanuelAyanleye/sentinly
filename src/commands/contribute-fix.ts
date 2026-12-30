@@ -95,7 +95,7 @@ export async function runVerify(n: string, options: ContributeOptions = {}): Pro
       sentence: report.sentence,
       passed,
       ...clean(judged),
-      rows: clean(rowsFor(found, before, latest.result, sent.length ? latest.result.again : undefined)),
+      rows: clean(rowsFor(found, before, latest.result, sent.length ? latest.result.again : undefined, judged.owner)),
       tried: { actions: latest.result.actions.length, tries: latest.result.tries.filter((t) => t.result !== "skipped").length },
       untracked: left,
       print,

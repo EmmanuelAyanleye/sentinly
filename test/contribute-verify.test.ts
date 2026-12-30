@@ -426,6 +426,23 @@ describe("sentinly contribute verify and pr", () => {
     expect(() => s.pr()).toThrow(/didn't pass, or couldn't tell/);
   });
 
+  it("fails a fix that gives the owner only some of theirs", async () => {
+    const s = await setUp();
+    const at = { action: "GET /notes/{id}" };
+    const got = { id: { id: true, asked: true }, title: { of: IT, sent: true } } as const;
+    const read = fine({ ...at, holds: "own", got, fresh: [got, got, got] });
+    s.now.entries = [entry(at), read, owner];
+    await runContribute(s.options);
+    s.change();
+    s.now.entries = [refused(at), { ...read, fresh: [got, null, null] }, owner];
+    expect(formatVerify(await s.verify())).toMatch(/could read their own note with GET \/notes\/\{id\} before, and now not every one of them\./);
+    s.now.entries = [refused(at), { ...read, fresh: [got, { ...got, id: { id: true } }, got] }, owner];
+    expect(formatVerify(await s.verify())).toMatch(/now it answers 200 with something else in id\./);
+    expect(() => s.pr()).toThrow(/didn't pass/);
+    s.now.entries = [refused(at), read, owner];
+    expect(await s.verify()).toMatchObject({ exit: 0, passed: true });
+  });
+
   it("can't tell from an app that never answers, or that was gone before the end", async () => {
     const s = await setUp();
     s.now.entries = before;

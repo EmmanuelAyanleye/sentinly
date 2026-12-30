@@ -270,6 +270,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
     pass = run;
     await pass.createAll();
     await pass.learnProfiles();
+    if (options.keepAnswers && !options.scope) await pass.readOwn();
 
     const ordered = [...map.actions].sort((a, b) => KIND_ORDER[a.kind] - KIND_ORDER[b.kind] || compareActions(a, b));
     const lastOfAll: typeof ordered = [];

@@ -10,8 +10,8 @@ import { HttpClient, joinUrl, RequestError, sayDepth, whyUnread, type HttpRespon
 import type { Journal } from "./journal.js";
 import { ANY_PAGE, TOO_DEEP, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
-import { classify, comparedFields, compareRecord, fieldsOf, findLeaks, holdsOf, type Marked, type Try, type TryRequest } from "./results.js";
-import { ACCOUNT, Things } from "./things.js";
+import { AN_ID, classify, comparedFields, compareRecord, fieldsOf, findLeaks, holdsOf, isObject, type Marked, type Try, type TryRequest } from "./results.js";
+import { ACCOUNT, Things, type GotFields } from "./things.js";
 
 export const ANONYMOUS = "anonymous";
 export const SIGNED_OUT = "signed out";
@@ -73,6 +73,12 @@ export function resourceOrder(config: Config): string[] {
     return d;
   };
   return Object.keys(config.resources).sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** The same body with other numbers in it, and the other yes or no. Never another id: that has to be one the app knows. */
+export function varied(body: unknown, by: number): unknown {
+  if (!isObject(body)) return body;
+  return Object.fromEntries(Object.entries(body).map(([k, v]) => [k, AN_ID.test(k) ? v : typeof v === "number" && Number.isInteger(v) ? v + by : typeof v === "boolean" && by === 1 ? !v : v]));
 }
 
 /** Pair placeholders with values from the end, so the last placeholder gets the last value. */
@@ -213,8 +219,8 @@ export class MainPass {
     return this.main.get(`${resource}|${owner}`);
   }
 
-  /** Make one record of a resource as its owner. */
-  async createRecord(resource: string, owner: Session, copy: boolean): Promise<RecordRef | undefined> {
+  /** Make one record of a resource as its owner. `change` its body, for one that isn't like the others. */
+  async createRecord(resource: string, owner: Session, copy: boolean, change?: (body: unknown) => unknown): Promise<RecordRef | undefined> {
     const res = this.config.resources[resource]!;
     let parentIds: Array<string | number> = [];
     if (res.parent) {
@@ -226,7 +232,7 @@ export class MainPass {
     const params = [...path.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]!);
     const filledPath = fillPath(path, alignFromEnd(params, parentIds));
     // A mark of its own tells this record from everything else of theirs.
-    const body = fillValue(res.body, { marker: this.keepAnswers && !copy ? this.writeMarker(owner.label) : this.markerFor(owner.label) });
+    const body = (change ?? ((b) => b))(fillValue(res.body, { marker: this.keepAnswers && (!copy || change) ? this.writeMarker(owner.label) : this.markerFor(owner.label) }));
     let unanswered = "";
     const answer = await this.send(owner, method, filledPath, body, undefined, (why) => (unanswered = why));
     if (!answer || answer.status < 200 || answer.status > 299) {
@@ -257,6 +263,52 @@ export class MainPass {
         await this.createRecord(resource, this.sessions.get(account.label)!, false);
       }
     }
+  }
+
+  /** What each account got from its reads of its own records right after they were made, by action and account. */
+  private readonly fresh = new Map<string, Array<GotFields | null>>();
+
+  /**
+   * Before anything else is tried: every caller makes two more of each record and reads all three. The one in the
+   * middle is neither their first nor their newest, so an app that goes by whose it is and not by its id shows here.
+   * Numbers and yes or no aren't the same in all of them, where the app takes that: then they tell them apart too.
+   */
+  async readOwn(): Promise<void> {
+    const signedIn = this.callers().filter((c): c is Session => c !== undefined);
+    const owners = [...new Set(signedIn.map((c) => this.recordOwner(c).label))];
+    for (const resource of resourceOrder(this.config)) {
+      const reads = this.actions.filter((a) => a.kind === "record" && a.resource === resource && a.method === "GET" && this.tryable(a));
+      if (!reads.length) continue;
+      for (const label of owners) {
+        const first = this.mainRecord(resource, label);
+        const owner = this.sessions.get(label);
+        if (!first || !owner) continue;
+        const own = [first];
+        for (const by of [1, 2]) {
+          const body = this.config.resources[resource]!.body;
+          const other = JSON.stringify(varied(body, by)) === JSON.stringify(body) ? undefined : await this.createRecord(resource, owner, true, (b) => varied(b, by));
+          const made = other ?? (await this.createRecord(resource, owner, true, (b) => b));
+          if (!made) break;
+          own.push(made);
+        }
+        for (const caller of signedIn.filter((c) => this.recordOwner(c).label === label)) {
+          for (const action of reads) {
+            const got: Array<GotFields | null> = [];
+            for (const rec of own) {
+              const path = this.recordPath(action, rec);
+              const answer = await this.send(caller, "GET", path);
+              if (!answer || answer.tooDeep || answer.status === 429 || answer.status >= 500) break;
+              got.push(classifyAnswer(answer, this.config.denied_when) === "allowed" ? this.things.in(answer, path, label, `${resource}/${rec.id}`, this.marksOf(label)) : null);
+            }
+            if (got.some(Boolean)) this.fresh.set(`${action.key}|${caller.label}`, got);
+          }
+        }
+      }
+    }
+  }
+
+  private marksOf(label: string): string[] {
+    return this.marked.find((m) => m.label === label)?.marks ?? [];
   }
 
   // ---------- requests ----------
@@ -656,11 +708,13 @@ export class MainPass {
       if (this.keepAnswers && !answer.tooDeep) entry.answer = answer.text.slice(0, 4000);
       if (this.keepAnswers && caller && request.method === "GET" && entry.result === "allowed") {
         const who = this.recordOwner(caller).label;
-        const marks = this.marked.find((m) => m.label === who)?.marks ?? [];
+        const marks = this.marksOf(who);
         const holds = holdsOf(answer, request.path, marks, this.signedUpWith());
         if (holds) entry.holds = holds;
         const it = action.resource ? this.mainRecord(action.resource, who) : undefined;
         entry.got = this.things.in(answer, request.path, who, target === "own" && it ? `${it.resource}/${it.id}` : undefined, marks);
+        const fresh = entry.pass === "main" && target === "own" ? this.fresh.get(`${action.key}|${caller.label}`) : undefined;
+        if (fresh) entry.fresh = fresh;
       }
       this.learn(caller, action, answer);
       this.collectLinks(answer, targetOwner ?? (caller ? this.recordOwner(caller).label : undefined));
