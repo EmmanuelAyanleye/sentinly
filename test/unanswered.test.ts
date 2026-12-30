@@ -175,9 +175,10 @@ server.listen`)), env: {}, yes: true, keepAnswers: true, detail: (l) => void ask
   }, 60_000);
 
   it("and is gone while it's worked out stops there, and names the request before that", async () => {
-    // The first of two routes it has to work out takes the app with it.
-    const route = (path: string, then: string) => `app.post("${path}", (req, res) => { if (!req.user) return res.json(401, {}); const { word } = req.body; if (!word) return res.json(400, { error: "word is needed" }); ${then} });\n`;
-    const dir = smallApp(TASKS().replace("server.listen", `${route("/reports", "process.exit(1);")}${route("/summaries", "res.json(200, {});")}server.listen`));
+    // Making the first kind of record takes the app with it. Without that, nothing else can be made either.
+    const reports = `app.post("/reports", (req, res) => { if (!req.user) return res.json(401, {}); const { word } = req.body; if (!word) return res.json(400, { error: "word is needed" }); process.exit(1); });
+app.get("/reports/:id", (req, res) => res.json(404, {}));\n`;
+    const dir = smallApp(TASKS().replace('app.get("/tasks"', `${reports}app.get("/tasks"`));
     await expect(runAuto({ cwd: dir, env: {}, yes: true })).rejects.toThrow(/couldn't work your app out by itself: [^\n]*nothing listens at \S+ any more, and the last request before that was POST \/reports, where the app closed the connection without answering/);
   }, 60_000);
 
