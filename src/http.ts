@@ -90,8 +90,16 @@ export async function during<T>(what: string, sent: Promise<T>): Promise<T> {
 
 const seconds = (ms: number): string => `${ms / 1000} second${ms === 1000 ? "" : "s"}`;
 
-/** What went wrong, from the many ways fetch says so. `stopped` is the request the app was last seen to end without an answer. */
-function noAnswer(err: unknown, method: string, url: string, ms: number, status: number | undefined, stopped: RequestError | undefined): RequestError {
+/** Who a request went to, and what to look at when there's no answer. */
+export interface Service {
+  it: string;
+  look: string;
+  start: string;
+}
+const APP: Service = { it: "the app", look: "Look at what the app printed, and at the code of that route", start: "Check that the app is running there, and look at what it printed if it stopped" };
+
+/** What went wrong, from the many ways fetch says so. `before` is the request before it, and what came of that. */
+function noAnswer(err: unknown, method: string, url: string, ms: number, status: number | undefined, { it, look, start }: Service, before?: string): RequestError {
   const e = err as { name?: string; message?: string; cause?: { code?: string; message?: string; errors?: Array<{ code?: string }> } };
   const code = e.cause?.code ?? e.cause?.errors?.[0]?.code ?? "";
   const { origin, pathname } = new URL(url);
@@ -100,24 +108,40 @@ function noAnswer(err: unknown, method: string, url: string, ms: number, status:
   // Sent twice, a write can do its work twice. So that's never done without a word.
   const once = read ? "" : "Sentinly didn't send it a second time, because it may have changed something. ";
   if (code === "ECONNREFUSED") {
-    return stopped
-      ? new RequestError(request, `nothing listens at ${origin} any more, and the last request before that was ${stopped.request}, where ${stopped.why}`, "That one may have stopped the app. Look at what the app printed, and at the code of that route. Then run this again", true, err)
-      : new RequestError(request, `nothing listens at ${origin}`, "Check that the app is running there, and look at what it printed if it stopped. Then run this again", true, err);
+    return before
+      ? new RequestError(request, `nothing listens at ${origin} any more, and the last request before that was ${before}`, `That one may have stopped ${it}. ${look}. Then run this again`, true, err)
+      : new RequestError(request, `nothing listens at ${origin}`, `${start}. Then run this again`, true, err);
   }
-  if (e.name === "TimeoutError") return new RequestError(request, `no ${status === undefined ? "answer" : "end to its answer"} within ${seconds(ms)}`, `${once}If the app is only slow, run this again. If it's always this one, look at what that route waits for`, false, err);
+  if (e.name === "TimeoutError") return new RequestError(request, `no ${status === undefined ? "answer" : "end to its answer"} within ${seconds(ms)}`, `${once}If ${it} is only slow, run this again. If it's always this one, look at what it waits for`, false, err);
   if (/^(ECONNRESET|EPIPE|UND_ERR_SOCKET)$/.test(code) || (e.message === "terminated" && !code)) {
-    const how = status === undefined ? "the app closed the connection without answering" : `the app answered ${status} and closed the connection before the end`;
-    return new RequestError(request, how, `${once}The app may have crashed on it. Look at what the app printed, and at the code of that route. Then run this again`, false, err);
+    const how = status === undefined ? `${it} closed the connection without answering` : `${it} answered ${status} and closed the connection before the end`;
+    return new RequestError(request, how, `${once}${it[0]!.toUpperCase()}${it.slice(1)} may have crashed on it. ${look}. Then run this again`, false, err);
   }
   const said = [e.cause?.message ?? e.message ?? String(err), code].filter(Boolean).join(", ").replace(/\s+/g, " ").slice(0, 200);
-  return new RequestError(request, `it failed (${said})`, `${once}Look at what the app printed, and send that request yourself to see what comes back`, false, err);
+  return new RequestError(request, `it failed (${said})`, `${once}${look}. Then send that request yourself to see what comes back`, false, err);
+}
+
+/** Send one request, once, and read its answer to the end. Without an answer, it's a RequestError. */
+export async function ask(
+  url: string,
+  init: { method?: string; headers?: Record<string, string>; body?: string },
+  options: { ms: number; of?: Service; before?: string; fetchImpl?: FetchLike },
+): Promise<{ status: number; headers: Headers; text: string }> {
+  let status: number | undefined;
+  try {
+    const res = await (options.fetchImpl ?? fetch)(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(options.ms) });
+    status = res.status;
+    return { status, headers: res.headers, text: await res.text() };
+  } catch (err) {
+    throw noAnswer(err, init.method ?? "GET", url, options.ms, status, options.of ?? APP, options.before);
+  }
 }
 
 export class HttpClient {
   constructor(private readonly fetchImpl: FetchLike = fetch) {}
 
-  /** The last request that the app ended without an answer. */
-  private stopped: RequestError | undefined;
+  /** The last request, and what came of it: the one to look at when the app is gone after. */
+  private before: string | undefined;
 
   /** Sent with every request unless the request sets its own, like Supabase's apikey. */
   defaultHeaders: Record<string, string> = {};
@@ -132,18 +156,13 @@ export class HttpClient {
       body = JSON.stringify(options.body);
       headers["Content-Type"] ??= "application/json";
     }
-    const ms = options.timeoutMs ?? 10_000;
-    let [res, text]: [Response | undefined, string] = [undefined, ""];
-    try {
-      res = await this.fetchImpl(url, { method, headers, body, redirect: "manual", signal: AbortSignal.timeout(ms) });
-      text = await res.text();
-    } catch (err) {
-      const failed = noAnswer(err, method, url, ms, res?.status, this.stopped);
-      if (!failed.down) this.stopped = failed;
-      throw failed;
-    }
+    const { status, headers: got, text } = await ask(url, { method, headers, body }, { ms: options.timeoutMs ?? 10_000, before: this.before, fetchImpl: this.fetchImpl }).catch((err: unknown) => {
+      if (err instanceof RequestError && !err.down) this.before = `${err.request}, where ${err.why}`;
+      throw err;
+    });
+    this.before = `${method} ${new URL(url).pathname}, which it answered with ${status}`;
     const { json, tooDeep } = readJson(text);
-    return { status: res.status, headers: res.headers, text, json, ...(tooDeep ? { tooDeep } : {}) };
+    return { status, headers: got, text, json, ...(tooDeep ? { tooDeep } : {}) };
   }
 }
 

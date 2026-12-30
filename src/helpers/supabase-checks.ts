@@ -5,9 +5,10 @@
 //   - edge functions, called by every caller with ids from other accounts' records.
 // Each check becomes a try, in the lock like any other: actions are named as the
 // browser would call them (GET /rest/v1/bookings, POST /functions/v1/<name>).
+import { ask, RequestError } from "../http.js";
 import type { HelperItem } from "../run/journal.js";
 import type { Try } from "../run/results.js";
-import { ident, jsonLines, readSchema, removeFiles, runSql, sampleValue, sqlText, type Schema, type SupabaseStatus, type Table } from "./supabase.js";
+import { ident, jsonLines, readSchema, removeFiles, runSql, sampleValue, sqlText, SUPABASE, type Schema, type SupabaseStatus, type Table } from "./supabase.js";
 
 export interface SupabaseCaller {
   label: string;
@@ -217,13 +218,37 @@ const authHeaders = (status: SupabaseStatus, caller?: SupabaseCaller): Record<st
 });
 const serviceHeaders = (status: SupabaseStatus): Record<string, string> => ({ apikey: status.serviceKey, Authorization: `Bearer ${status.serviceKey}` });
 
-async function call(url: string, init: RequestInit): Promise<{ status: number; text: string } | undefined> {
+type Answered = { status: number; text: string; why?: undefined } | { status?: undefined; text: string; why: string };
+
+async function call(url: string, init: { method?: string; headers?: Record<string, string>; body?: string }): Promise<Answered> {
   try {
-    const res = await fetch(url, { ...init, redirect: "manual", signal: AbortSignal.timeout(30_000) });
-    return { status: res.status, text: await res.text() };
-  } catch {
-    return undefined;
+    const { status, text } = await ask(url, init, { ms: 30_000, of: SUPABASE });
+    return { status, text };
+  } catch (err) {
+    return { text: "", why: err instanceof RequestError ? err.why : (err as Error).message };
   }
+}
+
+/** The function's worker didn't start, or can't be reached yet: nothing of its code ran. A 500 is the code itself. */
+const notYet = (res: Answered): boolean => res.status === 503 && /BOOT_ERROR|failed to boot|name resolution failed/i.test(res.text);
+
+/**
+ * A function's first call boots its worker and loads its imports, which can take a while and fail. Asked
+ * for its options until it's up (up to a minute): that starts it, and isn't a call that does its work.
+ */
+export async function wakeFunction(url: string, headers: Record<string, string>, everyMs = 5000): Promise<void> {
+  for (let i = 0; i < 12; i++) {
+    const { status } = await call(url, { method: "OPTIONS", headers });
+    if (status !== undefined && ![502, 503, 504].includes(status)) return;
+    await new Promise((r) => setTimeout(r, everyMs));
+  }
+}
+
+/** Call a function once. Only when its worker can't have run any of it, since those restart between calls, is it called again. */
+export async function callFunction(url: string, headers: Record<string, string>, body: unknown): Promise<Answered> {
+  const send = () => call(url, { method: "POST", headers: { ...headers, "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  const first = await send();
+  return notYet(first) ? send() : first;
 }
 
 export async function storageChecks(input: CheckInput, schema: Schema): Promise<Try[]> {
@@ -235,14 +260,26 @@ export async function storageChecks(input: CheckInput, schema: Schema): Promise<
     if (input.onlyActions && !input.onlyActions.has(action)) continue;
     // Each owner puts one file in its own folder: as itself, else with the admin key.
     const files = new Map<string, string>();
+    /** Put there without an answer. They may be there all the same, so they're removed too. */
+    const maybe: string[] = [];
     for (const owner of input.owners) {
       const path = `${owner.userId}/sentinly-${input.runId}-${slug(owner.label)}.txt`;
       const body = `${markerOf(input.runId, owner.label)}\n`;
       input.track?.add({ kind: "file", bucket: bucket.id, path });
       const own = await call(`${api}/storage/v1/object/${bucket.id}/${path}`, { method: "POST", headers: { ...authHeaders(status, owner), "Content-Type": "text/plain", "x-upsert": "true" }, body });
-      if (!own || own.status > 299) {
+      if (own.why !== undefined) {
+        maybe.push(path);
+        input.log?.(`  putting a file in ${bucket.id} as ${owner.label} got no answer: ${own.why}. It wasn't sent again, so that file isn't tried`);
+        continue;
+      }
+      if (own.status > 299) {
         const admin = await call(`${api}/storage/v1/object/${bucket.id}/${path}`, { method: "POST", headers: { ...serviceHeaders(status), "Content-Type": "text/plain", "x-upsert": "true" }, body });
-        if (!admin || admin.status > 299) {
+        if (admin.why !== undefined) {
+          maybe.push(path);
+          input.log?.(`  putting a file in ${bucket.id} for ${owner.label} got no answer: ${admin.why}. It wasn't sent again, so that file isn't tried`);
+          continue;
+        }
+        if (admin.status > 299) {
           input.track?.remove({ kind: "file", bucket: bucket.id, path });
           continue;
         }
@@ -257,17 +294,19 @@ export async function storageChecks(input: CheckInput, schema: Schema): Promise<
           const where = bucket.public ? "public" : "authenticated";
           const t = baseTry(action, "storage", caller, target, owner, `/storage/v1/object/${where}/${bucket.id}/${path}`, "GET");
           const res = await call(`${api}/storage/v1/object/${where}/${bucket.id}/${path}`, { headers: authHeaders(status, caller) });
-          if (res) t.status = res.status;
-          const got = res !== undefined && res.status >= 200 && res.status < 300 && res.text.includes(markerOf(input.runId, owner.label));
-          t.result = res ? (got ? "allowed" : "denied") : "error";
+          if (res.status !== undefined) t.status = res.status;
+          else t.reason = res.why;
+          const got = res.status !== undefined && res.status >= 200 && res.status < 300 && res.text.includes(markerOf(input.runId, owner.label));
+          t.result = res.status !== undefined ? (got ? "allowed" : "denied") : "error";
           if (got && owner.label !== caller.label) t.leaks = [owner.label];
           if (bucket.public) t.notes = ["public_bucket"];
           tries.push(t);
         }
       }
     } finally {
-      if (files.size) {
-        const gone = await removeFiles(status, bucket.id, [...files.values()]);
+      const made = [...files.values(), ...maybe];
+      if (made.length) {
+        const gone = await removeFiles(status, bucket.id, made);
         for (const path of gone) input.track?.remove({ kind: "file", bucket: bucket.id, path });
       }
     }
@@ -309,15 +348,7 @@ export async function functionChecks(input: CheckInput, schema: Schema): Promise
   const fns = input.functions.filter((f) => !input.onlyActions || input.onlyActions.has(`POST /functions/v1/${f}`));
   if (!fns.length) return [];
   const api = input.status.apiUrl.replace(/\/+$/, "");
-  // A function's first call boots its worker and loads its imports, which can take a while and
-  // fail: call each once until it answers with anything but a server error (up to a minute).
-  for (const fn of fns) {
-    for (let i = 0; i < 12; i++) {
-      const warm = await call(`${api}/functions/v1/${fn}`, { method: "POST", headers: { ...authHeaders(input.status), "Content-Type": "application/json" }, body: "{}" });
-      if (warm && warm.status < 500) break;
-      await new Promise((r) => setTimeout(r, 5000));
-    }
-  }
+  for (const fn of fns) await wakeFunction(`${api}/functions/v1/${fn}`, authHeaders(input.status));
   const { ids, undo, items } = makeRows(input, schema);
   const tries: Try[] = [];
   try {
@@ -332,15 +363,13 @@ export async function functionChecks(input: CheckInput, schema: Schema): Promise
           if (first) body.id = first;
           const t = baseTry(`POST /functions/v1/${fn}`, "edge_function", caller, target, owner, `/functions/v1/${fn}`, "POST");
           t.request.body = body;
-          const send = () => call(`${api}/functions/v1/${fn}`, { method: "POST", headers: { ...authHeaders(input.status, caller), "Content-Type": "application/json" }, body: JSON.stringify(body) });
-          // A server error is tried once more: an edge worker can restart between calls.
-          let res = await send();
-          if (!res || res.status >= 500) res = (await send()) ?? res;
-          if (res) t.status = res.status;
-          const ok = res !== undefined && res.status >= 200 && res.status < 300;
-          t.result = !res ? "error" : ok ? "allowed" : res.status >= 500 ? "error" : "denied";
+          const res = await callFunction(`${api}/functions/v1/${fn}`, authHeaders(input.status, caller), body);
+          if (res.status !== undefined) t.status = res.status;
+          else t.reason = res.why;
+          const ok = res.status !== undefined && res.status >= 200 && res.status < 300;
+          t.result = res.status === undefined ? "error" : ok ? "allowed" : res.status >= 500 ? "error" : "denied";
           // What matters is whose data came back, not that the function answered.
-          if (ok && owner.label !== caller.label && res?.text.includes(markerOf(input.runId, owner.label))) t.leaks = [owner.label];
+          if (ok && owner.label !== caller.label && res.text.includes(markerOf(input.runId, owner.label))) t.leaks = [owner.label];
           if (ok && t.leaks.length === 0 && target !== "own") t.result = "denied";
           tries.push(t);
         }

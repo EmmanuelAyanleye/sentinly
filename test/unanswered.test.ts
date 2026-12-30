@@ -6,6 +6,9 @@ import type { AddressInfo } from "node:net";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { formatAuto, runAuto } from "../src/commands/auto.js";
+import { Emulator } from "../src/firebase/emulator.js";
+import { callFunction, storageChecks, wakeFunction, type CheckInput, type SupabaseCaller } from "../src/helpers/supabase-checks.js";
+import type { Schema } from "../src/helpers/supabase.js";
 import { untriedIn } from "../src/contribute/unsure.js";
 import { during, HttpClient, RequestError } from "../src/http.js";
 import { smallApp, TASKS } from "./small-app.js";
@@ -43,17 +46,24 @@ describe("a request that gets no answer", () => {
     expect((await failed(http.request("GET", `${at}/me`))).message).toMatch(/^GET \/me got no answer: the app closed the connection without answering\. The app may/);
     expect((await failed(http.request("PUT", `${at}/hangs`, { timeoutMs: 200 }))).message).toMatch(/^PUT \/hangs got no answer: no answer within 0\.2 seconds\. Sentinly didn't send it a second time.* If the app is only slow, run this again\./);
     expect((await failed(http.request("GET", `${at}/cut`))).why).toBe("the app answered 200 and closed the connection before the end");
-    expect((await failed(http.request("GET", `${at}/unreadable`))).message).toMatch(/^GET \/unreadable got no answer: it failed \(.*\)\. Look at what the app printed, and send that request yourself/);
+    expect((await failed(http.request("GET", `${at}/unreadable`))).message).toMatch(/^GET \/unreadable got no answer: it failed \(.*\)\. Look at what the app printed.* Then send that request yourself/);
   });
 
   it("names the last request that ended that way, once nothing listens any more", async () => {
     const http = new HttpClient();
-    const at = await serve((req) => req.socket.destroy());
+    let answers = false;
+    const at = await serve((req, res) => (answers ? res.end("{}") : req.socket.destroy()));
     await failed(http.request("DELETE", `${at}/notes/7`));
+    // One that was answered after that is the one to look at.
+    const other = new HttpClient();
+    await failed(other.request("DELETE", `${at}/notes/8`));
+    answers = true;
+    await other.request("POST", `${at}/report?key=1`);
     await new Promise((ok) => open.splice(0)[0]!.close(ok));
     const gone = await failed(http.request("GET", `${at}/me`));
     expect(gone.down).toBe(true);
     expect(gone.message).toBe(`GET /me got no answer: nothing listens at ${at} any more, and the last request before that was DELETE /notes/7, where the app closed the connection without answering. That one may have stopped the app. Look at what the app printed, and at the code of that route. Then run this again.`);
+    expect((await failed(other.request("GET", `${at}/me`))).why).toBe(`nothing listens at ${at} any more, and the last request before that was POST /report, which it answered with 200`);
     expect((await failed(new HttpClient().request("GET", `${at}/me`))).message).toContain(`nothing listens at ${at}. Check that the app is running there`);
   });
 
@@ -76,6 +86,69 @@ describe("a request that gets no answer", () => {
       await failed(http.request(method, `${at}/x`, method === "GET" ? {} : { body: { a: 1 } }));
       expect(sent).toBe(i + 1);
     }
+  });
+});
+
+describe("Supabase and Firebase's emulator", () => {
+  const schema = { roles: [], buckets: [{ id: "receipts", public: false }], tables: [] } as unknown as Schema;
+  const who = (n: number): SupabaseCaller => ({ label: `customer ${n}`, role: "customer", userId: `id-${n}`, token: `t${n}` });
+
+  it("a file that got no answer isn't sent again, and is removed all the same", async () => {
+    const [sent, log, tracked]: [string[], string[], Set<string>] = [[], [], new Set()];
+    const files = new Map<string, string>();
+    const apiUrl = await serve(async (req, res) => {
+      let body = "";
+      for await (const c of req) body += String(c);
+      const line = `${req.method} ${req.url}`;
+      sent.push(line);
+      const path = req.url!.split("/receipts/")[1] ?? "";
+      if (req.method === "POST" && req.url!.includes("/list/")) return void res.end(JSON.stringify([...files.keys()].filter((f) => f.startsWith(JSON.parse(body).prefix)).map((f) => ({ name: f.split("/")[1] }))));
+      if (req.method === "DELETE") return void (JSON.parse(body).prefixes.forEach((f: string) => files.delete(f)), res.end("[]"));
+      if (req.method === "POST") files.set(path, body);
+      // The first one's file is kept, and the answer never comes. Reading the other's gets none either.
+      if (path.startsWith("id-1/") || (req.method === "GET" && req.headers.authorization === "Bearer t1")) return void req.socket.destroy();
+      res.end(files.get(path));
+    });
+    const input = { status: { apiUrl, anonKey: "a", serviceKey: "s", dbUrl: "" }, callers: [who(1), who(2)], owners: [who(1), who(2)], runId: "r1", functions: [], log: (l: string) => void log.push(l), track: { add: (i: { path?: string }) => tracked.add(i.path!), remove: (i: { path?: string }) => tracked.delete(i.path!) } } as unknown as CheckInput;
+    const tries = await storageChecks(input, schema);
+    expect(sent.filter((l) => l.startsWith("POST /storage/v1/object/receipts/id-1/"))).toHaveLength(1);
+    expect(log.join("\n")).toMatch(/putting a file in receipts as customer 1 got no answer: Supabase closed the connection without answering\. It wasn't sent again/);
+    expect(files.size).toBe(0);
+    expect(tracked.size).toBe(0);
+    expect(tries.find((t) => t.role === "customer" && t.result === "error")).toMatchObject({ reason: "Supabase closed the connection without answering" });
+    expect(tries.some((t) => t.result === "allowed")).toBe(true);
+  });
+
+  it("an edge function is called once, unless its worker never started", async () => {
+    let calls: string[] = [];
+    let answers: Array<[number, string] | undefined> = [];
+    const url = await serve((req, res) => {
+      calls.push(req.method!);
+      const next = answers.shift();
+      if (!next) return void req.socket.destroy();
+      res.writeHead(next[0]);
+      res.end(next[1]);
+    });
+    const called = async (...list: typeof answers) => ((calls = []), (answers = list), callFunction(url, {}, { id: 1 }));
+    // It may have done half its work: an error of its own, or no answer.
+    expect(await called([500, "boom"])).toMatchObject({ status: 500 });
+    expect(calls).toEqual(["POST"]);
+    expect(await called(undefined)).toMatchObject({ why: "Supabase closed the connection without answering" });
+    expect(calls).toEqual(["POST"]);
+    expect(await called([503, "closed for today"], [200, "x"])).toMatchObject({ status: 503 });
+    expect(calls).toEqual(["POST"]);
+    expect(await called([503, '{"code":"BOOT_ERROR","message":"Worker failed to boot"}'], [200, "ok"])).toMatchObject({ status: 200 });
+    expect(calls).toEqual(["POST", "POST"]);
+    // Starting it isn't a call that does its work, and an error of its own means it's up.
+    [calls, answers] = [[], [undefined, [503, "BOOT_ERROR"], [500, "no body"]]];
+    await wakeFunction(url, {}, 1);
+    expect(calls).toEqual(["OPTIONS", "OPTIONS", "OPTIONS"]);
+  });
+
+  it("the emulator says it's the emulator", async () => {
+    const at = await serve((req) => req.socket.destroy());
+    const err = await failed(new Emulator(at, "demo-x").write([{ remove: "notes/1" }], "admin"));
+    expect(err.message).toMatch(/^POST \/v1\/projects\/demo-x\/.*:commit got no answer: Firebase's emulator closed the connection without answering\. Sentinly didn't send it a second time.* Firebase's emulator may have crashed on it\./);
   });
 });
 
