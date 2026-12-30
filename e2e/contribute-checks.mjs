@@ -317,6 +317,12 @@ if (groups.includes("fixes")) {
     const empty = await fix(dir, "server.js", read, [[invoice, `app.get("/api/invoices/:id", signedIn, (req, res) => res.json(${answer}));\n`]]);
     check(`nor does a read that answers everybody with ${answer}`, empty.code === 1 && /could read their own invoice [^\n]*answers 200 with nothing of theirs in it/.test(empty.out) && !/everybody can still/.test(empty.out) && empty.pr.code === 2, empty.all);
   }
+  const own = (answer) => [[invoice, `app.get("/api/invoices/:id", signedIn, mine("invoices"), (req, res) => res.json(${answer}));\n`]];
+  const all = (table) => `db.prepare("SELECT * FROM ${table} WHERE user_id = ?").all(req.user.id)`;
+  for (const [what, answer] of [["the owner's profile", "profile(req.user)"], ["their profile, dressed as an invoice", "{ id: req.params.id, user_id: req.user.id, customer: req.user.name, amount: 1 }"], ["their notes", all("notes")], ["one of their notes", `${all("notes")}[0]`], ["all of their invoices", all("invoices")]]) {
+    const other = await fix(dir, "server.js", read, own(answer));
+    check(`nor does one that answers with ${what}`, other.code === 1 && /could read their own invoice [^\n]*answers 200 with (something else in|only some of) /.test(other.out) && !/everybody can still/.test(other.out) && other.pr.code === 2, other.all);
+  }
   const shut = await fix(dir, "server.js", read, [[invoice, 'app.get("/api/invoices/:id", signedIn, mine("invoices"), (req, res) => res.json(req.row));\n']]);
   check("one that still shows the owner theirs does", shut.code === 0 && shut.pr.code === 0, shut.all);
   const hides = await fix(dir, "server.js", me, [["name: u.name, role: u.role })", "name: u.name })"]]);

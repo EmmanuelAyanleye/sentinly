@@ -78,13 +78,13 @@ export async function runVerify(n: string, options: ContributeOptions = {}): Pro
     const first = beside(await test(input, { log: detail, detail, ...(hooks.ask ? { ask: hooks.ask } : {}) }), 0);
     let judged: Judged;
     let latest = first;
-    if (holeIn(found, as(first), sent, gone) === "open") judged = { hole: "open", opened: [], broken: [], smaller: [] };
+    if (holeIn(found, as(first), sent, gone) === "open") judged = { hole: "open", opened: [], broken: [], unsure: [], smaller: [] };
     else {
       log("Trying it all again on a fresh copy, to be sure");
       latest = beside(await test(input, { log: detail, detail }), 1);
       judged = judge(found, entries, [as(first), as(latest)], proofOf(first, latest), sent, gone);
     }
-    const passed = judged.hole === "closed" && !judged.opened.length && !judged.broken.length;
+    const passed = judged.hole === "closed" && !judged.opened.length && !judged.broken.length && !judged.unsure.length;
     const outcome: VerifyOutcome = {
       n: report.n,
       repo: plain(repo.name),
@@ -95,7 +95,7 @@ export async function runVerify(n: string, options: ContributeOptions = {}): Pro
       tried: { actions: latest.result.actions.length, tries: latest.result.tries.filter((t) => t.result !== "skipped").length },
       untracked: left,
       print,
-      exit: passed ? 0 : judged.hole === "untested" && !judged.opened.length && !judged.broken.length ? 2 : 1,
+      exit: passed ? 0 : judged.hole === "untested" && !judged.opened.length && !judged.broken.length && !judged.unsure.length ? 2 : 1,
     };
     saveBeside(folder, savedAs(report.n), JSON.stringify(outcome, null, 2) + "\n");
     return outcome;
@@ -117,6 +117,7 @@ export function formatVerify(o: VerifyOutcome): string {
   if (o.hole === "untested") lines.push("", "The request that showed it couldn't be sent again, or its answer doesn't show any more what it did. A field that's only left out of the answers can still be saved. Check that part yourself.");
   if (o.opened.length) lines.push("", `${o.opened.length === 1 ? "Something" : `${o.opened.length} things`} opened that ${o.opened.length === 1 ? "wasn't" : "weren't"} there before:`, ...o.opened.map((s) => `  - ${s}`));
   if (o.broken.length) lines.push("", `${o.broken.length === 1 ? "Something" : `${o.broken.length} things`} stopped working:`, ...o.broken.map((s) => `  - ${s}`));
+  if (o.unsure.length) lines.push("", "Sentinly can't tell whether this still works, so it doesn't pass your fix:", ...o.unsure.map((s) => `  - ${s}`), "  Try it yourself, as the one it belongs to.");
   if (o.smaller.length) lines.push("", "New, and not a hole by itself:", ...o.smaller.map((s) => `  - ${s}`));
   if (o.passed) lines.push("", `Everything else was tried too, ${o.tried.actions} actions, twice. ${sayOthers(o.removed)}.`, `For the pull request's text: ${ME} contribute pr ${o.n}`);
   else if (o.exit === 1) lines.push("", `Change the fix and run this again: ${ME} contribute verify ${o.n}`);
@@ -143,7 +144,7 @@ export function runPr(n: string, options: Pick<ContributeOptions, "cwd" | "home"
   const verify = `${ME} contribute verify ${report.n}`;
   if (!checked) throw new ContributeError(`Your fix for finding ${report.n} hasn't been checked yet. Run this first: ${verify}`);
   if (checked.print !== lookAt(repo.root).print) throw new ContributeError(`The code has changed since your fix was checked. Check it again: ${verify}`);
-  if (!checked.passed) throw new ContributeError(`The last check of your fix didn't pass. Change it and run this again: ${verify}`);
+  if (!checked.passed) throw new ContributeError(`The last check of your fix didn't pass, or couldn't tell. Change it and run this again: ${verify}`);
 
   const files = changedSince(repo.root, last!.commit);
   const text = clean(pullText({ draft: report.draft, mark: report.mark, rows: checked.rows, ...(files ? { files } : {}), tried: checked.tried, ...(checked.removed ? { removed: checked.removed } : {}), version: version(), commit: last!.commit, firebase: last!.firebase }));

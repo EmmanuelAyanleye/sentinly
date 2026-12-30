@@ -11,6 +11,7 @@ import type { Journal } from "./journal.js";
 import { ANY_PAGE, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
 import { classify, comparedFields, compareRecord, fieldsOf, findLeaks, holdsOf, type Marked, type Try, type TryRequest } from "./results.js";
+import { ACCOUNT, Things } from "./things.js";
 
 export const ANONYMOUS = "anonymous";
 export const SIGNED_OUT = "signed out";
@@ -195,8 +196,9 @@ export class MainPass {
   protected tryable(action: FoundAction): boolean {
     return !this.onlyActions || this.onlyActions.has(action.key);
   }
-  /** For replay: keep the start of each answer on its try. */
+  /** For replay and contribute: keep the start of each answer on its try, and what was in it. */
   keepAnswers = false;
+  private readonly things = new Things();
 
   /** The account whose records an account works on: itself, or the owner of its API key. */
   protected recordOwner(account: TestAccount): TestAccount {
@@ -223,7 +225,8 @@ export class MainPass {
     const { method, path } = splitAction(res.create);
     const params = [...path.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]!);
     const filledPath = fillPath(path, alignFromEnd(params, parentIds));
-    const body = fillValue(res.body, { marker: this.markerFor(owner.label) });
+    // A mark of its own tells this record from everything else of theirs.
+    const body = fillValue(res.body, { marker: this.keepAnswers && !copy ? this.writeMarker(owner.label) : this.markerFor(owner.label) });
     const answer = await this.send(owner, method, filledPath, body);
     if (!answer || answer.status < 200 || answer.status > 299) {
       this.log(`  couldn't create ${resource} as ${owner.label}: ${answer ? answer.status : "no answer"}`);
@@ -238,6 +241,10 @@ export class MainPass {
     this.records.push(ref);
     this.note(ref);
     this.noteMade(answer, owner.label, resource);
+    if (this.keepAnswers) {
+      this.things.note(owner.label, `${resource}/${id}`, answer.json);
+      this.things.note(owner.label, `${resource}/${id}`, body, true);
+    }
     if (!copy) this.main.set(`${resource}|${owner.label}`, ref);
     return ref;
   }
@@ -631,8 +638,12 @@ export class MainPass {
       if (notes.length) entry.notes = [...new Set([...(entry.notes ?? []), ...notes])];
       if (this.keepAnswers) entry.answer = answer.text.slice(0, 4000);
       if (this.keepAnswers && caller && request.method === "GET" && entry.result === "allowed") {
-        const holds = holdsOf(answer, request.path, this.marked.find((m) => m.label === this.recordOwner(caller).label)?.marks ?? [], this.signedUpWith());
+        const who = this.recordOwner(caller).label;
+        const marks = this.marked.find((m) => m.label === who)?.marks ?? [];
+        const holds = holdsOf(answer, request.path, marks, this.signedUpWith());
         if (holds) entry.holds = holds;
+        const it = action.resource ? this.mainRecord(action.resource, who) : undefined;
+        entry.got = this.things.in(answer, request.path, who, target === "own" && it ? `${it.resource}/${it.id}` : undefined, marks);
       }
       this.learn(caller, action, answer);
       this.collectLinks(answer, targetOwner ?? (caller ? this.recordOwner(caller).label : undefined));
@@ -983,6 +994,7 @@ export class MainPass {
       const profile: Record<string, string | number> = {};
       if (scalar(account.userId)) profile.user_id = account.userId;
       if (account.email) profile.email = account.email;
+      if (this.keepAnswers) this.things.note(account.label, ACCOUNT, { ...this.signedUpWith(), email: account.email });
       for (const action of reads) {
         const answer = await this.send(this.sessions.get(account.label), "GET", action.path);
         const json = answer?.json;
@@ -992,6 +1004,7 @@ export class MainPass {
           if (!this.madeFor.has(s.value)) this.foundIn.add(s.value);
         }
         if (!answer || answer.status > 299 || json === null || typeof json !== "object" || Array.isArray(json)) continue;
+        if (this.keepAnswers) this.things.note(account.label, ACCOUNT, json);
         for (const [k, v] of Object.entries(json)) if (scalar(v) && profile[k] === undefined) profile[k] = v;
       }
       this.profiles.set(account.label, profile);

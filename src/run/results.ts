@@ -1,6 +1,7 @@
 // What one try is, and how its answer is read: result class, field names, leaked markers.
 import type { Shown } from "../firebase/backend.js";
 import { namesIn, type TheirField } from "./owned.js";
+import type { GotFields } from "./things.js";
 
 export type ResultClass = "allowed" | "rejected" | "denied" | "error" | "other" | "skipped" | "unclear";
 
@@ -84,6 +85,8 @@ export interface Try {
   readBack?: ReadBack;
   /** With the answer, for a read somebody signed in was allowed: whose things were in it. */
   holds?: Holds;
+  /** And which thing of theirs each of its fields came from. */
+  got?: GotFields;
   /** Extra fields that were sent and then read back with the sent value. */
   stuck?: string[];
   /**
@@ -188,14 +191,17 @@ export interface Marked {
   marks: string[];
 }
 
-const AN_ID = /^_?(id|uuid|guid)$|_(id|uuid|guid)$|[a-z](Id|ID|Uuid|UUID)$/;
+export const AN_ID = /^_?(id|uuid|guid)$|_(id|uuid|guid)$|[a-z](Id|ID|Uuid|UUID)$/;
+
+/** What the address of a request already says. Getting it back proves nothing: { id: req.params.id }. */
+export const askedIn = (path: string): Set<string> => new Set(path.split(/[/?&=]/).filter(Boolean).flatMap((p) => [p, decoded(p)]));
 
 /**
  * Whose things are in this answer? `marks` are strings only the caller's data has, and `said` is what else its
  * account was made with, by field. What the address already says proves nothing: { id: req.params.id }.
  */
 export function holdsOf(answer: { text: string; json?: unknown }, path: string, marks: string[], said: Record<string, unknown> = {}): Holds | undefined {
-  const asked = new Set(path.split(/[/?&=]/).filter(Boolean).flatMap((p) => [p, decoded(p)]));
+  const asked = askedIn(path);
   const mine = (text: string) => marks.some((m) => m.length >= 6 && text.includes(m));
   if (answer.json === undefined) {
     const text = [...asked].filter((a) => a.length >= 6).reduce((all, a) => all.replaceAll(a, ""), answer.text);

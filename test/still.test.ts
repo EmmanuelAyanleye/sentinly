@@ -1,0 +1,136 @@
+// Does an owner still get that same record after a fix, or only something of theirs? By where each field of
+// the answer came from. e2e/contribute-checks.mjs does it with real fixes on a real app.
+import { describe, expect, it } from "vitest";
+import { stillGets, withoutExposed } from "../src/contribute/still.js";
+import { ACCOUNT, gotIn, IT, Things } from "../src/run/things.js";
+import { entry } from "./clone.js";
+
+const mark = (run: string, n: number) => `sn-mark-${run}-user-1-w${n}`;
+const email = (run: string) => `sentinly-user-1-${run}@example.com`;
+/** An account with an invoice, another one, a note and a meter, as a run makes them. */
+function app(run: string) {
+  const things = new Things();
+  const me = { id: "u1", email: email(run), name: "sentinly", role: "member" };
+  things.note("user 1", ACCOUNT, me);
+  const make = <S extends object, M extends object>(kind: string, id: string, sent: S, more: M = {} as M) => {
+    const made = { id, user_id: "u1", ...sent, ...more };
+    things.note("user 1", `${kind}/${id}`, made);
+    things.note("user 1", `${kind}/${id}`, sent, true);
+    return made;
+  };
+  const invoice = make("invoices", `7${run}`, { customer: mark(run, 1), amount: 1 }, { number: `INV-${run}-7` });
+  const second = make("invoices", `8${run}`, { customer: mark(run, 2), amount: 1 }, { number: `INV-${run}-8` });
+  const note = make("notes", `9${run}`, { title: mark(run, 3), text: "sentinly" });
+  const meter = make("meters", "1", { count: 1 });
+  const get = (json: unknown, at = `/api/invoices/${invoice.id}`, it = `invoices/${invoice.id}`) => things.in({ text: JSON.stringify(json), json }, at, "user 1", it, [`sn-mark-${run}-user-1`, email(run)]);
+  return { me, invoice, second, note, meter, get, page: (text: string) => things.in({ text }, `/invoices/${invoice.id}`, "user 1", `invoices/${invoice.id}`) };
+}
+const [a, b, c] = [app("a1"), app("b2"), app("c3")];
+type App = typeof a;
+/** What the owner got in two runs before, and what they get now. */
+const now = (answer: (x: App) => unknown, was: (x: App) => unknown = (x) => x.invoice) => stillGets([a.get(was(a)), b.get(was(b))], c.get(answer(c)));
+
+describe("where a field came from", () => {
+  it("is the record itself, the account, or another kind of record of theirs", () => {
+    expect(a.get(a.invoice)).toMatchObject({ id: { id: true }, user_id: { id: true }, customer: { of: IT, sent: true }, number: { of: IT }, amount: { sent: true } });
+    expect(a.get(a.invoice).amount!.of).toBeUndefined();
+    expect(a.get(a.me)).toMatchObject({ email: { of: ACCOUNT }, name: { of: ACCOUNT } });
+    expect(a.get(a.note)).toMatchObject({ title: { of: "notes" }, text: { of: "notes" } });
+    expect(a.get(a.second)).toMatchObject({ customer: { of: "invoices" }, number: { of: "invoices" } });
+    // Somebody who asks for no record in particular.
+    expect(a.get(a.invoice, "/api/latest", "").customer).toMatchObject({ of: "invoices" });
+  });
+
+  it("is told by the record's own mark, wherever the app puts it", () => {
+    expect(a.get({ data: { label: `Invoice for ${a.invoice.customer}` } })).toMatchObject({ "data.label": { of: IT } });
+    // One mark isn't another that starts the same way.
+    expect(a.get({ customer: `${mark("a1", 1)}2` }).customer!.of).toBeUndefined();
+    expect([a.page(`<h1>${a.invoice.customer}</h1>`).page!.of, a.page("<h1>Hello</h1>").page!.of, a.page(" ").page]).toEqual([IT, undefined, undefined]);
+  });
+
+  it("isn't said when more than one thing has it, or the address does", () => {
+    expect(a.get({ text: "sentinly", name: "sentinly" })).toMatchObject({ text: { of: "notes" }, name: { of: ACCOUNT } });
+    const both = new Things();
+    both.note("user 1", "notes/1", { title: "the same" });
+    both.note("user 1", "tasks/1", { title: "the same" });
+    expect(both.in({ text: "", json: { title: "the same" } }, "/notes/1", "user 1", "notes/1").title!.of).toBeUndefined();
+    expect(a.get({ customer: a.invoice.customer }, `/api/invoices?q=${a.invoice.customer}`).customer).not.toHaveProperty("of");
+    // Somebody else's things aren't this account's.
+    expect(both.in({ text: "", json: { title: "the same" } }, "/x", "user 2", undefined).title!.of).toBeUndefined();
+  });
+
+  it("knows a record's own 1 from its id, and an amount however it's written", () => {
+    const got = a.get(a.meter, "/api/meters/1", "meters/1");
+    expect(got).toMatchObject({ id: { id: true }, count: { sent: true } });
+    const priced = new Things();
+    priced.note("user 1", "orders/1", { total_amount: 1250 }, true);
+    expect(priced.in({ text: "", json: { totalAmount: "1250.00" } }, "/orders/4", "user 1", "orders/1").totalAmount).toMatchObject({ of: IT, sent: true });
+  });
+
+  it("goes by the caller's own items in a list with everybody's", () => {
+    const got = a.get([{ customer: "somebody else's", secret: "x" }, a.invoice], "/api/invoices", "");
+    expect(got["[].customer"]).toEqual({ of: "invoices", sent: true });
+    expect(got["[].secret"]).toBeUndefined();
+  });
+
+  it("never holds a value", () => {
+    expect(JSON.stringify([a.get(a.invoice), a.get(a.me), a.page(a.invoice.customer)])).not.toMatch(/sn-mark|@|INV-|sentinly/);
+  });
+
+  it("adds up over several tries", () => {
+    expect(gotIn([undefined, { x: { of: IT } }, { x: {}, y: {} }])).toEqual({ x: { of: IT }, y: {} });
+    expect(gotIn([undefined])).toBeUndefined();
+  });
+});
+
+describe("the owner's own read, after a fix", () => {
+  it("is the same with the same record in it, whatever else is", () => {
+    expect(now((x) => x.invoice)).toEqual({ how: "same" });
+    expect(now((x) => ({ ...x.invoice, currency: "EUR" }))).toEqual({ how: "same" });
+    // Nothing was in it before either.
+    expect(now(() => ({}), () => ({}))).toEqual({ how: "same" });
+  });
+
+  it.each<[string, (x: App) => unknown]>([
+    ["their profile", (x) => x.me],
+    ["their profile, with the id that was asked for", (x) => ({ ...x.me, id: x.invoice.id })],
+    ["their notes", (x) => [x.note]],
+    ["one note", (x) => x.note],
+    ["a note under the invoice's names", (x) => ({ id: x.invoice.id, user_id: "u1", customer: x.note.title, amount: 1, number: "none" })],
+    ["all their invoices", (x) => [x.invoice, x.second]],
+    ["another invoice of theirs", (x) => ({ ...x.second, id: x.invoice.id })],
+    ["a word", () => ({ ok: true })],
+  ])("isn't, with %s", (_, answer) => {
+    const still = now(answer);
+    expect(still.how === "other" || (still.how === "partly" && still.changed.includes("customer"))).toBe(true);
+  });
+
+  it("names what's gone, and what's something else now", () => {
+    const { customer: _c, ...rest } = c.invoice;
+    expect(now(() => rest)).toEqual({ how: "partly", missing: ["customer"], changed: [] });
+    // Also when that was all that showed which one it is.
+    const plain = (x: App) => ({ id: x.invoice.id, customer: x.invoice.customer, amount: 1 });
+    expect(now((x) => ({ id: x.invoice.id, amount: 1 }), plain)).toEqual({ how: "partly", missing: ["customer"], changed: [] });
+    expect(now((x) => ({ ...x.invoice, amount: 0 }))).toEqual({ how: "partly", missing: [], changed: ["amount"] });
+    expect(now((x) => ({ ...x.invoice, customer: "" }))).toEqual({ how: "partly", missing: ["customer"], changed: [] });
+  });
+
+  it("goes by the same answer as before when no value says whose it is, and is unsure when it isn't", () => {
+    const meter = (count: number, code?: string) => () => ({ id: "x", count, live: true, ...(code ? { code } : {}) });
+    expect(now(meter(40), meter(40))).toEqual({ how: "same" });
+    expect(now(meter(41), meter(40))).toEqual({ how: "unsure" });
+    // Another one every run, before the fix too.
+    expect(now(() => ({ id: "x", code: "three" }), (x) => ({ id: "x", code: `code ${x.invoice.id}` }))).toEqual({ how: "unsure" });
+    expect(now(() => ({ id: "y" }), () => ({ id: "x" }))).toEqual({ how: "unsure" });
+    expect(now((x) => x.me, meter(40))).toEqual({ how: "other" });
+  });
+
+  it("only counts what was there every time", () => {
+    const once = { ...a.get(a.invoice), seen: { print: "1" } };
+    expect(stillGets([once, b.get(b.invoice)], c.get(c.invoice))).toEqual({ how: "same" });
+  });
+
+  it("may lose a key nobody should get", () => {
+    expect(withoutExposed(["password_hash", "user.api_token", "amount"], [entry({ exposed: ["password_hash", "api_token"] })])).toEqual(["amount"]);
+  });
+});

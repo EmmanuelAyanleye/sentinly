@@ -7,6 +7,7 @@ import type { Config } from "../config/schema.js";
 import { ANY_PAGE } from "../run/answers.js";
 import { sameField } from "../run/owned.js";
 import type { Checked, Holds, ReadBack, ResultClass, RuleRef, Try } from "../run/results.js";
+import { gotIn, type GotFields } from "../run/things.js";
 
 export type Colour = "red" | "yellow" | "expected" | "green" | "grey";
 export type Verdict = "unreviewed" | "expected" | "wrong";
@@ -42,6 +43,8 @@ export interface LockEntry {
   readBack?: ReadBack;
   /** Kept by contribute only: whose things were in what a read answered. */
   holds?: Holds;
+  /** The same: which thing of theirs each field came from. */
+  got?: GotFields;
   flaky?: boolean;
   colour: Colour;
   /** Why it has its colour, in a few words. */
@@ -306,6 +309,7 @@ export function buildEntries(tries: Try[], config: Config, context: EntryContext
       ...(list.some((t) => t.stuck?.length) ? { stuck: union(list.map((t) => t.stuck)) } : {}),
       ...(rep.readBack ? { readBack: rep.readBack } : {}),
       ...(holdsMost(list) ? { holds: holdsMost(list)! } : {}),
+      ...(gotIn(list.map((t) => t.got)) ? { got: gotIn(list.map((t) => t.got))! } : {}),
       ...(rep.op ? { op: rep.op } : {}),
       ...(rep.unowned ? { unowned: true as const } : {}),
       ...(rep.granted ? { granted: true as const } : {}),

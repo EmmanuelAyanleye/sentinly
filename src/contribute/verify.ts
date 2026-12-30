@@ -2,10 +2,12 @@
 // does everybody still get to their own things. Only what the tests showed counts.
 import { splitAction } from "../auth/template.js";
 import { entryKey, tryKey, type LockEntry } from "../lock/entries.js";
-import { partsOf, ruleSentence, sentence } from "../report/hints.js";
+import { partsOf, ruleSentence, sentence, thingOf } from "../report/hints.js";
 import type { RunResult } from "../run/engine.js";
 import type { Sent, Try } from "../run/results.js";
+import type { GotFields } from "../run/things.js";
 import type { Finding, Proof } from "./prove.js";
+import { stillGets, withoutExposed, type Still } from "./still.js";
 
 export interface Judged {
   /** untested: nothing answered whether it's closed. */
@@ -14,6 +16,8 @@ export interface Judged {
   opened: string[];
   /** What people could do with their own things before, and can't now. */
   broken: string[];
+  /** Whether they still get to something of their own that the finding is about, where the runs don't tell. */
+  unsure: string[];
   /** Smaller things that weren't there before. */
   smaller: string[];
   /** What the finding is about, where the fix took the whole route out of the code. */
@@ -90,6 +94,8 @@ export function judge(found: Finding, before: LockEntry[][], after: After[], pro
   const news = (list: Finding[]) => [...new Set(list.filter((f) => f.entries.some(isNew)).map((f) => f.sentence))];
 
   const broken = new Set<string>();
+  const unsure = new Set<string>();
+  const less = new Set<string>();
   for (const [key, list] of was) {
     const e = list[0]!;
     // Their own things, or nobody's in particular, asked for the ordinary way.
@@ -100,26 +106,72 @@ export function judge(found: Finding, before: LockEntry[][], after: After[], pro
     const did = list.every((x) => x.readBack === "gone" || x.readBack === "changed");
     // The same for a read that had their own things in it. What the finding is about may show less of them, not nothing.
     const [had, about] = [list.every((x) => x.holds === "own"), own.has(key) || (e.target === "none" && found.entries.some((f) => f.action === e.action))];
-    const empty = (x: LockEntry) => x.result === "allowed" && (had ? (about ? x.holds === "nothing" : x.holds !== "own") : e.target === "own" && list.every((b) => b.holds === "other") && x.holds === "nothing");
-    const lost = (x: LockEntry) => empty(x) || (!own.has(key) && (!["allowed", "unclear", "skipped"].includes(x.result) || (did && doesNothing(x))));
-    if (!then.every(lost)) continue;
-    // Taking the route out closes the hole, and takes it away from everybody it was made for.
-    if (gone(e.action)) broken.add(sayBroken(then[0] ?? { ...e, status: undefined }, true));
-    else if (then.length >= after.length) broken.add(sayBroken(then[0]!));
+    const nothing = (x: LockEntry) => x.result === "allowed" && (had ? (about ? x.holds === "nothing" : x.holds !== "own") : e.target === "own" && list.every((b) => b.holds === "other") && x.holds === "nothing");
+    // Something of theirs isn't always the same thing of theirs. A read that never said whose it is says nothing now.
+    const says = e.target === "own" || list.some((b) => Object.values(b.got ?? {}).some((g) => g.of));
+    const each = new Map(then.map((x) => [x, says && x.result === "allowed" && x.holds !== "nothing" ? readAgain(list, x) : undefined]));
+    const empty = (x: LockEntry) => (each.get(x)?.how ?? "unsure") === "unsure" && nothing(x);
+    const isAbout = found.entries.some((f) => f.action === e.action);
+    for (const still of each.values()) {
+      if (still?.how !== "partly") continue;
+      // A list that gave too much may give less of each, or have fewer kinds of things in it.
+      const left = still.missing.filter((f) => !about && !(e.target === "none" && f.includes("[]")));
+      for (const f of still.missing) if (!left.includes(f)) less.add(`${e.action}: its answer has no ${f.replace(/\[\]/g, "")} any more`);
+      still.missing = left;
+    }
+    const worse = (x: LockEntry) => {
+      const still = each.get(x);
+      return still?.how === "other" || (still?.how === "partly" && still.missing.length + still.changed.length > 0);
+    };
+    const lost = (x: LockEntry) => empty(x) || worse(x) || (!own.has(key) && (!["allowed", "unclear", "skipped"].includes(x.result) || (did && doesNothing(x))));
+    if (then.every(lost) && (gone(e.action) || then.length >= after.length)) {
+      // Taking the route out closes the hole, and takes it away from everybody it was made for.
+      broken.add(gone(e.action) ? sayBroken(then[0] ?? { ...e, status: undefined }, true) : sayBroken(then[0]!, false, each.get(then[0]!)));
+      continue;
+    }
+    // Rules are only tried where they let something through.
+    if (!isAbout || e.op || own.has(key)) continue;
+    const why = then.length < after.length || then.some((x) => x.result === "skipped" || (x.result === "unclear" && !doesNothing(x))) ? "it couldn't be tried again every time"
+      : then.some(lost) ? "it went differently each time"
+      : e.target === "own" && [...each.values()].some((s) => s?.how === "unsure") ? "nothing in its answer says which one it is"
+      : did && then.some((x) => !["gone", "changed"].includes(x.readBack ?? "")) ? "reading it back didn't show what it did"
+      : undefined;
+    if (why) unsure.add(`${whoIs(e)} could ${couldDo(e)} before. Whether they still can, Sentinly can't tell: ${why}.`);
   }
   const removed = [...new Set(found.entries.map((e) => e.action))].filter(gone);
-  return { ...(removed.length ? { removed } : {}), hole, opened: news([...proof.holes, ...proof.unsettled]), broken: [...broken], smaller: [...new Set(proof.looks.flatMap((f) => f.entries.filter(isNew)).map((e) => `${e.action}: ${e.why}`))] };
+  return { ...(removed.length ? { removed } : {}), hole, opened: news([...proof.holes, ...proof.unsettled]), broken: [...broken], unsure: [...unsure], smaller: [...new Set([...proof.looks.flatMap((f) => f.entries.filter(isNew)).map((e) => `${e.action}: ${e.why}`), ...less])] };
+}
+
+/** What somebody gets from a read now, beside what they got before. Undefined when that wasn't kept. */
+function readAgain(before: LockEntry[], now: Pick<LockEntry, "got">): Still | undefined {
+  const all = before.flatMap((b): GotFields[] => (b.got ? [b.got] : []));
+  if (!now.got || all.length < before.length) return undefined;
+  const still = stillGets(all, now.got);
+  if (still.how !== "partly") return still;
+  const missing = withoutExposed(still.missing, before);
+  return missing.length || still.changed.length ? { ...still, missing } : { how: "same" };
 }
 
 /** It said yes to the owner, and the record is as it was. */
 const doesNothing = (e: Pick<LockEntry, "result" | "readBack">): boolean => (e.result === "unclear" || e.result === "allowed") && e.readBack === "unchanged";
 
 const DO: Record<string, string> = { GET: "read", HEAD: "read", POST: "use", PUT: "replace", PATCH: "edit", DELETE: "delete" };
-function sayBroken(e: Omit<LockEntry, "status"> & { status?: number | undefined }, removed = false): string {
+type Said = Omit<LockEntry, "status"> & { status?: number | undefined };
+const whoIs = (e: Said): string => `${/^[aeiou]/i.test(e.role) && !/^(us|uni)/i.test(e.role) ? "An" : "A"} ${e.role.replace(/_/g, " ")}`;
+/** "read their own invoice with GET /invoices/{id}" */
+function couldDo(e: Said): string {
   const { method } = splitAction(e.action);
   const { noun, tail } = partsOf(e.action);
-  const who = `${/^[aeiou]/i.test(e.role) && !/^(us|uni)/i.test(e.role) ? "An" : "A"} ${e.role.replace(/_/g, " ")}`;
-  const what = e.op ? `${e.op === "get" ? "read" : e.op} their own document with ${e.action}` : e.target === "own" && !tail ? `${DO[method] ?? "use"} their own ${noun} with ${e.action}` : `use ${e.action}`;
+  return e.op ? `${e.op === "get" ? "read" : e.op} their own document with ${e.action}` : e.target === "own" && !tail ? `${DO[method] ?? "use"} their own ${noun} with ${e.action}` : `use ${e.action}`;
+}
+/** What the answer they get now lacks, or has instead. */
+const sayStill = (still: Still, e: Pick<LockEntry, "action" | "target">): string =>
+  still.how === "other" ? `something else in it${e.target === "own" ? `, and not that ${thingOf(e.action)}` : ""}`
+  : "only some of it as it was";
+
+function sayBroken(e: Said, removed = false, still?: Still): string {
+  const [who, what] = [whoIs(e), couldDo(e)];
+  if (!removed && (still?.how === "other" || still?.how === "partly")) return `${who} could ${what} before, and now it answers${e.status ? ` ${e.status}` : ""} with ${sayStill(still, e)}.`;
   if (!removed && e.result === "allowed" && !e.readBack) return `${who} could ${what} before, and now it answers${e.status ? ` ${e.status}` : ""} with nothing of theirs in it.`;
   if (!removed && doesNothing(e)) return `${who} could ${what} before, and now it answers${e.status ? ` ${e.status}` : ""} and nothing changes.`;
   return `${who} could ${what} before, and now can't${removed ? ": it isn't in the code any more" : e.status ? ` (${e.status})` : ""}.`;
@@ -174,7 +226,11 @@ export function rowsFor(found: Finding, before: RunResult, after: RunResult, aga
   if (e.target !== "none") row(`The owner, \`${e.action}\`${e.op ? "" : ` on their own ${noun}`}`, theirs);
   // A 200 says little about a read: was it still theirs?
   const [had, has] = [pick(before, theirs, "allowed"), pick(after, theirs, "allowed")];
-  if (e.target !== "none" && has?.result === "allowed" && (had?.holds === "own" ? has.holds !== "own" : had?.holds === "other" && has.holds === "nothing")) rows.at(-1)!.after += ", with nothing of theirs in it";
+  if (e.target !== "none" && has?.result === "allowed") {
+    const still = had?.got && has.got && has.holds !== "nothing" ? readAgain(before.tries.filter((t) => theirs(t) && t.got && t.result === "allowed") as unknown as LockEntry[], { got: has.got }) : undefined;
+    if (still?.how === "other" || still?.how === "partly") rows.at(-1)!.after += `, with ${sayStill(still, e.target === "own" ? e : { ...e, target: "own" })}`;
+    else if (!still && (had?.holds === "own" ? has.holds !== "own" : had?.holds === "other" && has.holds === "nothing")) rows.at(-1)!.after += ", with nothing of theirs in it";
+  }
   return rows;
 }
 const listOf = (all: string[]): string => all.map((f) => `\`${f}\``).join(" and ");

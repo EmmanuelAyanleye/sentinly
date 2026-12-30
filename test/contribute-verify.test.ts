@@ -12,6 +12,7 @@ import { holeIn, judge, sentOf, type After } from "../src/contribute/verify.js";
 import type { LockEntry } from "../src/lock/entries.js";
 import type { RunResult } from "../src/run/engine.js";
 import { holdsOf, type Try } from "../src/run/results.js";
+import { ACCOUNT, IT, type GotFields } from "../src/run/things.js";
 import { clone, entry, git } from "./clone.js";
 import { tempDir } from "./helpers.js";
 
@@ -30,7 +31,7 @@ const swap = (list: LockEntry[], ...by: LockEntry[]) => list.map((e) => by.find(
 
 describe("a fix", () => {
   it("passes when the hole is refused and everything else is as it was", () => {
-    expect(judged(closed)).toEqual({ hole: "closed", opened: [], broken: [], smaller: [] });
+    expect(judged(closed)).toEqual({ hole: "closed", opened: [], broken: [], unsure: [], smaller: [] });
   });
 
   it("doesn't when the hole is still there, even once", () => {
@@ -104,6 +105,60 @@ describe("a fix", () => {
     expect(by(listed("other"), undefined, [list, owner], list)).toEqual([]);
     expect(by(listed(undefined), undefined, [list, owner], list)).toEqual([]);
     expect(by(listed("nothing"), undefined, [list, owner], list)).toHaveLength(1);
+  });
+
+  describe("goes by whether the owner still gets that same record", () => {
+    const at = { action: "GET /invoices/{id}" };
+    const invoice: GotFields = { id: { id: true }, customer: { of: IT, sent: true }, amount: { sent: true, print: "a" } };
+    const found = entry(at);
+    const mine = (got: GotFields, holds: LockEntry["holds"] = "own") => fine({ ...at, got, ...(holds ? { holds } : {}) });
+    const was = [found, mine(invoice), owner];
+    const by = (first: LockEntry, second = first, from = was, f = found) => judge(finding(f), [from, from], [run([refused(at), first, owner]), run([refused(at), second, owner])], prove([refused(at), first, owner], [refused(at), second, owner]));
+    const profile: GotFields = { id: { id: true }, email: { of: ACCOUNT }, name: { of: ACCOUNT, print: "b" } };
+    const lost = (how: string) => [`A user could read their own invoice with GET /invoices/{id} before, and now it answers 200 with ${how}.`];
+
+    it("fails their profile, their notes, or nothing at all", () => {
+      const other = lost("something else in it, and not that invoice");
+      expect(by(mine(profile))).toMatchObject({ broken: other, unsure: [] });
+      expect(by(mine({ "[].title": { of: "notes" } }))).toMatchObject({ broken: other, unsure: [] });
+      // It has nothing Sentinly wrote in it, and is something else all the same.
+      expect(by(mine({ ok: { print: "c" } }, "other"))).toMatchObject({ broken: other });
+      expect(by(mine({ id: { id: true } }, "nothing"))).toMatchObject({ broken: lost("nothing of theirs in it") });
+      expect(by(mine(invoice))).toMatchObject({ broken: [], unsure: [] });
+    });
+
+    it("says so when it can't tell, and only about what the finding is about", () => {
+      const tag = (print: string): GotFields => ({ id: { id: true }, code: { print } });
+      const from = (print: string) => [[found, mine(tag(print), "other"), owner], [found, mine(tag(`${print}2`), "other"), owner]];
+      const unsure = ["A user could read their own invoice with GET /invoices/{id} before. Whether they still can, Sentinly can't tell: nothing in its answer says which one it is."];
+      const after = [refused(at), mine(tag("z"), "other"), owner];
+      expect(judge(finding(found), from("x"), [run(after), run(after)], prove(after, after))).toMatchObject({ broken: [], unsure });
+      expect(judge(finding(hole), from("x"), [run(after), run(after)], prove(after, after))).toMatchObject({ broken: [], unsure: [] });
+      // The very same answer as before, every time.
+      const same = [found, mine(tag("x"), "other"), owner];
+      expect(judge(finding(found), [same, same], [run([refused(at), same[1]!]), run([refused(at), same[1]!])], prove([], []))).toMatchObject({ broken: [], unsure: [] });
+    });
+
+    it("can't tell from a read that wasn't tried, or went another way each time", () => {
+      const sure = (why: string) => [expect.stringContaining(`Sentinly can't tell: ${why}.`)];
+      expect(by(mine(invoice), mine(profile))).toMatchObject({ broken: [], unsure: sure("it went differently each time") });
+      expect(by(fine({ ...at, result: "skipped" }))).toMatchObject({ broken: [], unsure: sure("it couldn't be tried again every time") });
+      const none = [refused(at), owner];
+      expect(judge(finding(found), [was, was], [run(none), run(none)], prove(none, none))).toMatchObject({ broken: [], unsure: sure("it couldn't be tried again every time") });
+      // An edit or a delete goes by reading it back.
+      const does = [{ ...hole, readBack: "gone" as const }, { ...owner, readBack: "gone" as const }];
+      const blind = [refused({ action: hole.action }), { ...owner, readBack: "unknown" as const }];
+      expect(judge(finding(hole), [does, does], [run(blind), run(blind)], prove(blind, blind))).toMatchObject({ broken: [], unsure: sure("reading it back didn't show what it did") });
+    });
+
+    it("also for another read of theirs that the fix broke on the way", () => {
+      const list = (got: GotFields) => fine({ action: "GET /me", target: "none", holds: "own", got });
+      const after = [...closed, list({ "[].title": { of: "notes" } })];
+      expect(judge(finding(hole), [[...before, list(profile)], [...before, list(profile)]], [run(after), run(after)], prove(after, after)).broken).toEqual(["A user could use GET /me before, and now it answers 200 with something else in it."]);
+      // One that never said whose it is says nothing now.
+      const [quote, other] = [list({ text: { print: "1" } }), list({ words: { print: "2" } })];
+      expect(judge(finding(hole), [[...before, quote], [...before, quote]], [run([...closed, other]), run([...closed, other])], prove(closed, closed))).toMatchObject({ broken: [], unsure: [] });
+    });
   });
 
   it("goes by what's in the answer, and not by what was asked for", () => {
@@ -198,7 +253,7 @@ describe("the words for it", () => {
 });
 
 describe("sentinly contribute verify and pr", () => {
-  const t = (e: LockEntry): Try => ({ action: e.action, role: e.role, target: e.target, pass: e.pass, caller: "user 1", ...(e.target === "other" ? { targetOwner: "user 2" } : {}), request: { method: "DELETE", path: "/notes/7" }, status: e.status!, result: e.result, fields: [], leaks: [], ...(e.holds ? { holds: e.holds } : {}), readBack: e.result === "allowed" ? "gone" : "unchanged" });
+  const t = (e: LockEntry): Try => ({ action: e.action, role: e.role, target: e.target, pass: e.pass, caller: "user 1", ...(e.target === "other" ? { targetOwner: "user 2" } : {}), request: { method: "DELETE", path: "/notes/7" }, status: e.status!, result: e.result, fields: [], leaks: [], ...(e.holds ? { holds: e.holds } : {}), ...(e.got ? { got: e.got } : {}), readBack: e.result === "allowed" ? "gone" : "unchanged" });
   const tested = (entries: LockEntry[]): Tested => ({ config: "version: 1\n", lock: { entries } as Tested["lock"], result: { roles: ["anonymous", "user"], accounts: [], records: [], actions: ["DELETE /notes/{id}"], tries: entries.map(t), skipped: [], leftovers: [] } as unknown as Tested["result"], assumptions: [], firebase: false });
   const setUp = async (files: Record<string, string> = {}) => {
     const cwd = clone(tempDir({ "package.json": JSON.stringify({ scripts: { start: "node server.js" }, dependencies: { express: "5" } }), "server.js": 'app.delete("/notes/:id", (req, res) => res.json({}));\napp.post("/login", login);\napp.post("/signup", signup);\n', ...files }), "https://github.com/some-one/notes");
@@ -295,6 +350,27 @@ describe("sentinly contribute verify and pr", () => {
     expect(formatVerify(o)).toMatch(/stopped working:\n.*now it answers 200 with nothing of theirs in it\./);
     expect(formatVerify(o)).not.toMatch(/everybody can still/);
     expect(() => s.pr()).toThrow(/didn't pass/);
+  });
+
+  it("fails a fix that gives the owner something else of theirs, and one it can't tell about", async () => {
+    const s = await setUp();
+    const at = { action: "GET /notes/{id}" };
+    const read = fine({ ...at, holds: "own", got: { id: { id: true }, title: { of: IT, sent: true } } });
+    s.now.entries = [entry(at), read, owner];
+    await runContribute(s.options);
+    s.change();
+    s.now.entries = [refused(at), { ...read, got: { email: { of: ACCOUNT } } }, owner];
+    const o = await s.verify();
+    expect(o).toMatchObject({ exit: 1, hole: "closed", passed: false });
+    expect(formatVerify(o)).toMatch(/on their own note\n +before: allowed \(200\)[^\n]*\n +now: +allowed \(200\)[^\n]*, with something else in it, and not that note\n/);
+    expect(() => s.pr()).toThrow(/didn't pass/);
+
+    s.now.entries = [refused(at), { ...read, result: "skipped" }, owner];
+    const unsure = await s.verify();
+    expect(unsure).toMatchObject({ exit: 1, hole: "closed", passed: false, broken: [] });
+    expect(formatVerify(unsure)).toMatch(/Sentinly can't tell whether this still works, so it doesn't pass your fix:\n.*GET \/notes\/\{id\}.*\n.*Try it yourself/);
+    expect(formatVerify(unsure)).not.toMatch(/everybody can still/);
+    expect(() => s.pr()).toThrow(/didn't pass, or couldn't tell/);
   });
 
   it("fails a fix that opens another hole, and says when nothing could be told", async () => {
