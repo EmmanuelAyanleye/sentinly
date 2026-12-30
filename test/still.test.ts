@@ -140,6 +140,13 @@ describe("the owner's own read, after a fix", () => {
     expect(stillGets([once, b.get(b.invoice)], c.get(c.invoice))).toEqual({ how: "same" });
   });
 
+  it("may lose a password's salt and hash, and not a key of theirs or a file's hash", () => {
+    expect(withoutExposed(["salt", "user.passwordHash", "password_changed_at", "api_key"], [])).toEqual(["password_changed_at", "api_key"]);
+    expect(withoutExposed(["user.hash", "file.hash"], [], ["user.hash", "user.email", "file.hash", "file.size"])).toEqual(["file.hash"]);
+    // The finding is about it.
+    expect(withoutExposed(["reset_token"], [{}, { exposed: ["reset_token"] }])).toEqual([]);
+  });
+
   it("may lose a key nobody should get", () => {
     expect(withoutExposed(["password_hash", "user.api_token", "amount"], [entry({ exposed: ["password_hash", "api_token"] })])).toEqual(["amount"]);
   });

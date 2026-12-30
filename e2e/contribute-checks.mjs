@@ -367,6 +367,19 @@ if (groups.includes("fixes")) {
   await plainly("invoices", "the real fix that mixes up the flags", [...theirs("invoices", "row"), ...theirs("flags", `flag(${another("flags")})`)], /could read their own flag [^\n]*not that flag/);
   for (const [field, value] of [["paid", "1"], ["tax", "99"], ["state", '"void"']]) await plainly("invoices", `another ${field}`, theirs("invoices", `{ ...row, ${field}: ${value} }`), new RegExp(`something else in ${field}\\.`));
 
+  // Everybody's password and salt, in a list and in their own profile. Neither has to stay for the fix to be a good one.
+  const says = "role: u.role })";
+  const members = 'app.get("/api/members", signedIn, (req, res) => res.json(db.prepare("SELECT * FROM users").all().map(profile)));\n';
+  const safe = readFileSync(join(root, "demos/contribute/safe/server.js"), "utf8").replace(says, "role: u.role, password: u.password, salt: u.salt })").replace("app.use((err,", () => `${members}\napp.use((err,`);
+  const salty = clone("contribute/safe", { ".gitignore": "node_modules\n", "server.js": safe }, "fixes-salt");
+  spawnSync("npm", ["ci", "--no-audit", "--no-fund", "--prefer-offline"], { cwd: salty, shell: process.platform === "win32" });
+  const list = number((await here(salty)).out, "A user sent GET /api/members");
+  const unsalted = [["role: u.role, password: u.password, salt: u.salt })", says], [members, members.replace('db.prepare("SELECT * FROM users").all().map(profile)', "[profile(req.user)]")]];
+  const clean = await fix(salty, "server.js", list, unsalted);
+  check("a fix that also takes the password and the salt out of the answers passes", clean.code === 0 && clean.pr.code === 0, clean.all);
+  const short = await fix(salty, "server.js", list, [...unsalted, ["email: u.email, ", ""]]);
+  check("one that takes the email out as well doesn't", short.code === 1 && /GET \/api\/me before, and now it answers 200 with no email in it/.test(short.out) && short.pr.code === 2, short.all);
+
   const rules = clone("firebase-jobs", {}, "fix-rules");
   await here(rules);
   const only = "&& (!('suspended' in request.resource.data) || request.resource.data.suspended == resource.data.suspended)";

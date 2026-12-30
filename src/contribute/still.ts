@@ -1,6 +1,7 @@
 // Does somebody still get the same thing of theirs from a read, after the fix? Not only something of
 // theirs: an invoice that now answers with their profile, or with another invoice, is lost to them.
 import type { LockEntry } from "../lock/entries.js";
+import { isNobodys } from "../run/owned.js";
 import { IT, type Got, type GotFields } from "../run/things.js";
 
 export type Still =
@@ -79,7 +80,7 @@ function oddIn(before: Reads[], now: Reads[]): string[] {
 }
 
 /** What somebody gets from a read in each run now, beside what they got in the runs before. Undefined where that wasn't kept. */
-export function compareReads(before: Reads[], now: Reads[], sure: (missing: string[]) => string[] = (m) => m): Array<Still | undefined> {
+export function compareReads(before: Reads[], now: Reads[], sure: (missing: string[], all: string[]) => string[] = (m) => m): Array<Still | undefined> {
   const odd = oddIn(before, now);
   return now.map((n) => {
     const all: Still[] = [];
@@ -88,7 +89,7 @@ export function compareReads(before: Reads[], now: Reads[], sure: (missing: stri
       if (is === null) return void all.push({ how: "some" });
       const still = stillGets(was as GotFields[], is, odds);
       if (still.how !== "partly") return void all.push(still);
-      const missing = sure(still.missing);
+      const missing = sure(still.missing, was.flatMap((g) => Object.keys(g!)));
       all.push(missing.length || still.changed.length ? { ...still, missing } : { how: "same" });
     };
     add(before.map((b) => b.got), n.got);
@@ -105,11 +106,14 @@ export function compareReads(before: Reads[], now: Reads[], sure: (missing: stri
   });
 }
 
-/** What the finding says was exposed. Leaving that out is the fix. */
-export const withoutExposed = (missing: string[], runs: Array<Pick<LockEntry, "exposed">>): string[] => {
+/**
+ * What nobody should get anyway: a password or its salt, or what the finding says was exposed. Leaving that out is
+ * the fix. A key that's the owner's own is another matter: they may need it.
+ */
+export const withoutExposed = (missing: string[], runs: Array<Pick<LockEntry, "exposed">>, all: string[] = missing): string[] => {
   const secret = runs.flatMap((e) => e.exposed ?? []);
   return missing.filter((f) => {
     const flat = f.replace(/\[\]/g, "");
-    return !secret.some((s) => flat === s || flat.endsWith(`.${s}`));
+    return !secret.some((s) => flat === s || flat.endsWith(`.${s}`)) && !isNobodys(flat, all.map((x) => x.replace(/\[\]/g, "")));
   });
 };

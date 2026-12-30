@@ -118,7 +118,7 @@ export function judge(found: Finding, before: LockEntry[][], after: After[], pro
     const says = e.target === "own" || list.some((b) => Object.values(b.got ?? {}).some((g) => g.of));
     // Nothing but ids then and now: those say which one it is all the same.
     const bare = list.every((b) => b.holds === "nothing");
-    const reads = compareReads(list, then, (missing) => withoutExposed(missing, [...list, ...found.entries]));
+    const reads = compareReads(list, then, (missing, all) => withoutExposed(missing, [...list, ...found.entries], all));
     const each = new Map(then.map((x, i) => [x, says && x.result === "allowed" && (bare || x.holds !== "nothing") ? reads[i] : undefined]));
     const empty = (x: LockEntry) => (each.get(x)?.how ?? "unsure") === "unsure" && nothing(x);
     const isAbout = found.entries.some((f) => f.action === e.action);
