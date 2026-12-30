@@ -10,14 +10,18 @@ import { settingsFor, writeSettings } from "./settings.js";
 /** Finding nothing after the app stopped means nothing. */
 export const sayGone = (gone: string): string => `The app stopped answering before Sentinly was done, so what came after that wasn't tested: ${gone}. Look at that first, then run this again.`;
 
+/** What the lock file had about those. */
+export const sayKept = (n: number): string => (n === 1 ? "Because of that, 1 entry in sentinly.lock wasn't tried again. It stays as it was, and isn't in the changes." : `Because of that, ${n} entries in sentinly.lock weren't tried again. They stay as they were, and aren't in the changes.`);
+
 /** One request without an answer, and what's known of what it did. */
 export const sayUnanswered = (u: Unanswered): string =>
   `${u.action} as ${u.who === "signed out" ? "someone signed out" : u.who}${u.whose ? `, on a record of ${u.whose}` : ""}: ${u.why}${u.readBack ? `. Reading that record again as its owner, it was ${u.readBack}${u.whose ? ", so there may be a hole in it" : ""}` : ""}`;
 
 /** What a run on the copy left untested, and what Sentinly couldn't watch, in sentences. */
-export function copyLimits(run: { refused?: string[]; blocked?: string[]; unwatched?: string[]; rolesNotTried?: string[]; notTested?: string[]; warnings?: string[]; gone?: string; unanswered?: Unanswered[]; partly?: Array<{ action: string }>; tries?: Array<{ op?: string; result?: string; status?: number }> }): string[] {
+export function copyLimits(run: { refused?: string[]; blocked?: string[]; unwatched?: string[]; rolesNotTried?: string[]; notTested?: string[]; warnings?: string[]; gone?: string; kept?: number; unanswered?: Unanswered[]; partly?: Array<{ action: string }>; tries?: Array<{ op?: string; result?: string; status?: number }> }): string[] {
   const lines: string[] = (run.notTested ?? []).map((s) => `Not tested: ${s}${/[.]$/.test(s) ? "" : "."}`);
   if (run.unanswered?.length) lines.unshift(`${run.unanswered.length === 1 ? "One request" : `${run.unanswered.length} requests`} got no answer, so Sentinly can't tell what ${run.unanswered.length === 1 ? "it" : "they"} did:`, ...run.unanswered.slice(0, 5).map((u) => `  - ${sayUnanswered(u)}`), ...(run.unanswered.length > 5 ? [`  - and ${run.unanswered.length - 5} more, in the report`] : []));
+  if (run.kept) lines.unshift(sayKept(run.kept));
   if (run.gone) lines.unshift(sayGone(run.gone));
   if (run.warnings?.length) lines.unshift(`Firebase warns about your rules: ${run.warnings.slice(0, 5).join("; ")}.`);
   // For an API this is a detail. In rules it can mean the rule never works, or that Sentinly missed what it asks for.

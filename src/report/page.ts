@@ -1,6 +1,6 @@
 // report.html: one self-contained page with the results built in. No server,
 // no outside scripts or fonts, readable on a phone (build spec, "Report page").
-import { sayGone, sayUnanswered } from "../copy/run.js";
+import { sayGone, sayKept, sayUnanswered } from "../copy/run.js";
 import { isUnplaced } from "../actions/types.js";
 import type { ProjectName } from "./project.js";
 import type { Assumption } from "../config/assumptions.js";
@@ -127,6 +127,7 @@ export function renderReport({ run, lock, project, command = ME, review, framewo
       why: e.why,
       result: e.result,
       status: e.status ?? null,
+      readBack: e.readBack ?? "",
       fields: e.fields,
       leaks: e.leaks,
       notes: e.notes ?? [],
@@ -198,6 +199,7 @@ export function renderReport({ run, lock, project, command = ME, review, framewo
   const notTried = [
     ...(run.rolesNotTried ?? []).map((r) => `<li>Everything as <code>${esc(r)}</code>: your code names this kind of user, but Sentinly couldn't make one</li>`),
     ...(run.gone ? [`<li>${esc(sayGone(run.gone))}</li>`] : []),
+    ...(run.kept ? [`<li>${esc(sayKept(run.kept))}</li>`] : []),
     ...(run.unanswered ?? []).map((u) => `<li>No answer to ${esc(sayUnanswered(u))}</li>`),
     ...(run.warnings ?? []).map((s) => `<li>Firebase warns about your rules, ${esc(s)}</li>`),
     ...(run.notTested ?? []).map((s) => `<li>${esc(s)}</li>`),
@@ -598,7 +600,7 @@ ${review ? `<script type="application/json" id="review">${scriptJson({ token: re
     if (d.rule) kv(dl, "Rule", d.rule);
     if (d.checked) kv(dl, "Before and after", d.checked);
     kv(dl, "Target", d.target + (d.pass !== "main" ? " (" + d.pass.replace(/_/g, " ") + ")" : ""));
-    kv(dl, "Answer", d.status === null ? d.result : d.status + " (" + d.result + ")");
+    kv(dl, "Answer", d.status === null ? (d.result === "allowed" && d.readBack ? "none, and reading the record back showed it was " + d.readBack : d.result) : d.status + " (" + d.result + ")");
     if (d.fields.length) kv(dl, "Fields returned", d.fields.join(", "));
     if (d.theirs.length || d.leaks.length) kv(dl, "Others' data in it", (d.theirs.length ? d.theirs : d.leaks).join(", "));
     if (d.notes.length) kv(dl, "Notes", d.notes.join(", ").replace(/_/g, " "));

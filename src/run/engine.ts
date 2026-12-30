@@ -72,6 +72,8 @@ export interface RunResult {
   gone?: string;
   /** Requests it gave no answer to, while it did answer others. What those did, nobody can tell. */
   unanswered?: Unanswered[];
+  /** With a lock file, once the app stopped: how many of its entries weren't tried again, and stay as they were. */
+  kept?: number;
   /** What Firebase says is wrong in the rules, though it takes them. */
   warnings?: string[];
   /** Other services the throwaway copy tried to reach, and was kept from. */

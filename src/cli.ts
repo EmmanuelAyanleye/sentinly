@@ -57,7 +57,7 @@ program
         opts.json
           ? JSON.stringify(
               check
-                ? { copy: outcome.copy, assumptions: outcome.assumptions, ...(outcome.saved ? { saved: outcome.saved } : {}), changes: check.changes, open: check.open, fixed: check.fixed, untried: check.untried, exit: check.exit, ...(check.result.gone ? { gone: check.result.gone } : {}), ...(check.result.unanswered ? { unanswered: check.result.unanswered } : {}), report: check.report, leftovers: check.result.leftovers }
+                ? { copy: outcome.copy, assumptions: outcome.assumptions, ...(outcome.saved ? { saved: outcome.saved } : {}), changes: check.changes, open: check.open, fixed: check.fixed, untried: check.untried, exit: check.exit, ...(check.result.gone ? { gone: check.result.gone } : {}), ...(check.result.kept ? { kept: check.result.kept } : {}), ...(check.result.unanswered ? { unanswered: check.result.unanswered } : {}), report: check.report, leftovers: check.result.leftovers }
                 : { copy: outcome.copy, assumptions: outcome.assumptions, lock: map!.written.path, report: map!.report, entries: map!.written.lock.entries, ...map!.result },
               null,
               2,
@@ -181,6 +181,7 @@ program
     const json = {
       ...rest,
       ...(run.gone ? { gone: run.gone } : {}),
+      ...(run.kept ? { kept: run.kept } : {}),
       ...(run.unanswered ? { unanswered: run.unanswered } : {}),
       changes: rest.changes.map((c) => ({ ...c, sentence: sentence(c.entry) })),
       open: rest.open.map((e) => ({ ...e, sentence: sentence(e) })),
