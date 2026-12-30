@@ -59,6 +59,13 @@ describe("where a field came from", () => {
     expect(both.in({ text: "", json: { title: "the same" } }, "/x", "user 2", undefined).title!.of).toBeUndefined();
   });
 
+  it("is the record's, also when the account's own page lists it", () => {
+    const things = new Things();
+    things.note("user 1", ACCOUNT, { email: "a@example.com", plan: "yearly", orders: [{ reference: "ORD-1001" }] });
+    things.note("user 1", "orders/1", { reference: "ORD-1001" });
+    expect(things.in({ text: "", json: { reference: "ORD-1001", plan: "yearly" } }, "/orders/1", "user 1", "orders/1")).toMatchObject({ reference: { of: IT }, plan: { of: ACCOUNT } });
+  });
+
   it("knows a record's own 1 from its id, and an amount however it's written", () => {
     const got = a.get(a.meter, "/api/meters/1", "meters/1");
     expect(got).toMatchObject({ id: { id: true }, count: { sent: true } });
@@ -123,6 +130,9 @@ describe("the owner's own read, after a fix", () => {
     expect(now(() => ({ id: "x", code: "three" }), (x) => ({ id: "x", code: `code ${x.invoice.id}` }))).toEqual({ how: "unsure" });
     expect(now(() => ({ id: "y" }), () => ({ id: "x" }))).toEqual({ how: "unsure" });
     expect(now((x) => x.me, meter(40))).toEqual({ how: "other" });
+    // One word that's the same doesn't make it the same thing, with somebody's email beside it.
+    expect(now((x) => ({ live: true, email: x.me.email }), meter(40))).toEqual({ how: "other" });
+    expect(now(() => ({ id: "x", live: true }), meter(40))).toEqual({ how: "partly", missing: ["count"], changed: [] });
   });
 
   it("only counts what was there every time", () => {

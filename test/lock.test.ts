@@ -134,6 +134,11 @@ describe("the lock file", () => {
     expect(entries[0]!.id).toMatch(/^e[0-9a-f]{8}$/);
   });
 
+  it("keeps the most that any of several tries had in it", () => {
+    const tried = (...holds: Array<Try["holds"]>) => buildEntries(holds.map((h) => t({ result: "allowed", status: 200, target: "own", ...(h ? { holds: h } : {}) })), config())[0]!.holds;
+    expect([tried("nothing", "own", "other"), tried("nothing", "other"), tried("nothing", undefined), tried(undefined)]).toEqual(["own", "other", "nothing", undefined]);
+  });
+
   it("has stable ids, a fixed order and one entry per line", () => {
     const lock = makeLock(config(), buildEntries(tries, config()));
     const text = formatLock(lock);

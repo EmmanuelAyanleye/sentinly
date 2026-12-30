@@ -105,6 +105,20 @@ describe("a fix", () => {
     expect(by(listed("other"), undefined, [list, owner], list)).toEqual([]);
     expect(by(listed(undefined), undefined, [list, owner], list)).toEqual([]);
     expect(by(listed("nothing"), undefined, [list, owner], list)).toHaveLength(1);
+    // The same goes for that list as another role gets it.
+    const staff = (holds: LockEntry["holds"]) => fine({ action: "GET /members", role: "staff", target: "none", ...(holds ? { holds } : {}) });
+    expect(by([...listed("own"), staff("other")], undefined, [list, owner, staff("own")], list)).toEqual([]);
+    expect(by([...listed("own"), staff("nothing")], undefined, [list, owner, staff("own")], list)).toEqual(["A staff could use GET /members before, and now it answers 200 with nothing of theirs in it."]);
+  });
+
+  it("isn't told off for refusing the very thing the finding is about", () => {
+    const stats = entry({ action: "GET /admin/stats", target: "none", why: "allowed for an ordinary user" });
+    const [was, after] = [[stats, owner], [refused({ action: "GET /admin/stats", target: "none", status: 403 }), owner]];
+    expect(judge(finding(stats), [was, was], [run(after), run(after)], prove(after, after))).toMatchObject({ hole: "closed", broken: [], unsure: [] });
+    // Another role's own use of it is something else.
+    const staff = fine({ action: "GET /admin/stats", role: "staff", target: "none" });
+    const both = [...after, refused({ action: staff.action, role: "staff", target: "none", status: 403 })];
+    expect(judge(finding(stats), [[...was, staff], [...was, staff]], [run(both), run(both)], prove(both, both)).broken).toEqual(["A staff could use GET /admin/stats before, and now can't (403)."]);
   });
 
   describe("goes by whether the owner still gets that same record", () => {
@@ -155,6 +169,12 @@ describe("a fix", () => {
       const judgedList = (after: LockEntry) => judge(finding(list), [[list, owner], [list, owner]], [run([after, owner]), run([after, owner])], prove([after, owner], [after, owner]));
       expect(judgedList(less)).toMatchObject({ broken: [], unsure: [], smaller: ["GET /members: its answer has no email any more"] });
       expect(judgedList(fine({ ...members, holds: "own", got: { "[].title": { of: "notes" } } })).broken).toHaveLength(1);
+      // So may another list that the same fix went through. Their own record on its own may not.
+      const other = (got: GotFields, target = "none") => fine({ action: "GET /people", target, holds: "own", got });
+      const beside = (then: LockEntry, after: LockEntry) => judge(finding(hole), [[...before, then], [...before, then]], [run([...closed, after]), run([...closed, after])], prove(closed, closed));
+      expect(beside(other(list.got!), other(less.got!))).toMatchObject({ broken: [], smaller: ["GET /people: its answer has no email any more"] });
+      const one: GotFields = { name: { of: ACCOUNT }, email: { of: ACCOUNT } };
+      expect(beside(other(one), other({ name: one.name! })).broken).toEqual(["A user could use GET /people before, and now it answers 200 with no email in it."]);
     });
 
     it("says so when it can't tell, and only about what the finding is about", () => {
@@ -203,6 +223,9 @@ describe("a fix", () => {
     expect(of({ amount: 5 })).toBe("other");
     expect(of({ status: "ok" })).toBe("other");
     expect(of([{ title: "somebody else's" }])).toBeUndefined();
+    // Two letters turn up anywhere.
+    const short = (json: unknown) => holdsOf({ text: JSON.stringify(json), json }, "/api/notes/1", ["jo"]);
+    expect([short({ title: "a major job" }), short({ title: "x" })]).toEqual(["other", "other"]);
     const page = (text: string, path = "/notes/1") => holdsOf({ text }, path, [mark]);
     expect([page(`<p>${mark}</p>`), page("<p></p>"), page(""), page(`<p>${mark}</p>`, `/n/${mark}`)]).toEqual(["own", "other", "nothing", "other"]);
   });
