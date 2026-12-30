@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { findingOf, placesIn } from "../contribute/report.js";
-import { sayGone } from "../copy/run.js";
+import { sayGone, sayUnanswered } from "../copy/run.js";
 import { pullText, pullTitle } from "../contribute/pull.js";
 import { lookAt, withTests, type ContributeOptions } from "../contribute/run.js";
 import { changedSince, ContributeError, printOf, repoAt, untracked } from "../contribute/source.js";
@@ -13,7 +13,7 @@ import type { Tested } from "../contribute/test.js";
 import { clean } from "../contribute/text.js";
 import { holeIn, judge, rowsFor, sayOthers, sentOf, type After, type Judged, type Row } from "../contribute/verify.js";
 import { againOn, withJobs, type SavedJob } from "../contribute/jobs.js";
-import { entryKey, type LockEntry } from "../lock/entries.js";
+import { entryKey, gaveNoAnswer, type LockEntry } from "../lock/entries.js";
 import { listed } from "../report/hints.js";
 import type { RunResult } from "../run/engine.js";
 import { plain } from "../said.js";
@@ -88,6 +88,10 @@ export async function runVerify(n: string, options: ContributeOptions = {}): Pro
     // Whatever else opened or broke, nobody saw it.
     const stopped = first.result.gone ?? latest.result.gone;
     if (stopped) judged.unsure.push(sayGone(stopped));
+    // Those that got none before the fix either aren't the fix's doing.
+    const silent = new Set([...(before.unanswered ?? []).map((u) => u.action), ...entries.flat().filter(gaveNoAnswer).map((e) => e.action)]);
+    const unanswered = [...(first.result.unanswered ?? []), ...(latest.result.unanswered ?? [])].filter((u) => !silent.has(u.action) && !(judged.hole !== "closed" && found.entries.some((e) => e.action === u.action)));
+    judged.unsure.push(...new Set(unanswered.map((u) => `A request got no answer: ${sayUnanswered(u)}.`)));
     const passed = judged.hole === "closed" && !judged.opened.length && !judged.broken.length && !judged.unsure.length;
     const outcome: VerifyOutcome = {
       n: report.n,

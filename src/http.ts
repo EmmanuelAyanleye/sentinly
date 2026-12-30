@@ -54,6 +54,8 @@ export interface RequestOptions {
   /** Sent as application/x-www-form-urlencoded instead of JSON. */
   form?: Record<string, string>;
   timeoutMs?: number;
+  /** The app may still be starting: no answer yet doesn't mean it stopped. */
+  starting?: boolean;
 }
 
 /** A request of Sentinly's own that got no answer: which one, what happened, and what to do about it. */
@@ -61,6 +63,8 @@ export class RequestError extends Error {
   override readonly name = "RequestError";
   /** What it was for, like "Signing up user 1". */
   what?: string;
+  /** It waited, and no answer came in time. */
+  late?: true;
   /** What the app printed, when it's Sentinly's own copy and nobody else can see that. */
   printed?: string;
 
@@ -112,7 +116,7 @@ function noAnswer(err: unknown, method: string, url: string, ms: number, status:
       ? new RequestError(request, `nothing listens at ${origin} any more, and the last request before that was ${before}`, `That one may have stopped ${it}. ${look}. Then run this again`, true, err)
       : new RequestError(request, `nothing listens at ${origin}`, `${start}. Then run this again`, true, err);
   }
-  if (e.name === "TimeoutError") return new RequestError(request, `no ${status === undefined ? "answer" : "end to its answer"} within ${seconds(ms)}`, `${once}If ${it} is only slow, run this again. If it's always this one, look at what it waits for`, false, err);
+  if (e.name === "TimeoutError") return Object.assign(new RequestError(request, `no ${status === undefined ? "answer" : "end to its answer"} within ${seconds(ms)}`, `${once}If ${it} is only slow, run this again. If it's always this one, look at what it waits for`, false, err), { late: true as const });
   if (/^(ECONNRESET|EPIPE|UND_ERR_SOCKET)$/.test(code) || (e.message === "terminated" && !code)) {
     const how = status === undefined ? `${it} closed the connection without answering` : `${it} answered ${status} and closed the connection before the end`;
     return new RequestError(request, how, `${once}${it[0]!.toUpperCase()}${it.slice(1)} may have crashed on it. ${look}. Then run this again`, false, err);
@@ -140,6 +144,35 @@ export async function ask(
 export class HttpClient {
   constructor(private readonly fetchImpl: FetchLike = fetch) {}
 
+  /** By address: the last read that was answered. Asked again to see whether the app still answers anything. */
+  private readonly answered = new Map<string, { url: string; headers: Record<string, string> }>();
+  /** By address: which request the app stopped answering at. */
+  private readonly silent = new Map<string, string>();
+
+  /** Ask again whether it answers, though it stopped before. */
+  tryAgain(): void {
+    this.silent.clear();
+  }
+
+  /**
+   * One slow request isn't an app that's stuck. So something it answered before is asked again, more than once:
+   * waiting out every request there is, on an app that answers none, takes a quarter of an hour and shows nothing.
+   */
+  private async stillAnswers(origin: string, ms: number): Promise<boolean> {
+    const front = { url: `${origin}/`, headers: {} };
+    const last = this.answered.get(origin) ?? front;
+    for (const { url, headers } of [last, front, last]) {
+      try {
+        await ask(url, { headers }, { ms, fetchImpl: this.fetchImpl });
+        return true;
+      } catch (err) {
+        // Closing the connection is something too. Whether anything still listens there, the next request finds out.
+        if (!(err instanceof RequestError && err.late)) return true;
+      }
+    }
+    return false;
+  }
+
   /** The last request, and what came of it: the one to look at when the app is gone after. */
   private before: string | undefined;
 
@@ -156,11 +189,20 @@ export class HttpClient {
       body = JSON.stringify(options.body);
       headers["Content-Type"] ??= "application/json";
     }
-    const { status, headers: got, text } = await ask(url, { method, headers, body }, { ms: options.timeoutMs ?? 10_000, before: this.before, fetchImpl: this.fetchImpl }).catch((err: unknown) => {
+    const { origin, pathname } = new URL(url);
+    const stopped = (cause: unknown) => Object.assign(new RequestError(`${method} ${pathname}`, this.silent.get(origin)!, `That one may have stopped the app. ${APP.look}. Then run this again`, true, cause), { late: true as const });
+    if (this.silent.has(origin)) throw stopped(undefined);
+    const ms = options.timeoutMs ?? 10_000;
+    const { status, headers: got, text } = await ask(url, { method, headers, body }, { ms, before: this.before, fetchImpl: this.fetchImpl }).catch(async (err: unknown) => {
       if (err instanceof RequestError && !err.down) this.before = `${err.request}, where ${err.why}`;
+      if (err instanceof RequestError && err.late && !options.starting && !(await this.stillAnswers(origin, ms))) {
+        this.silent.set(origin, `${err.request} got ${err.why}, and nothing after it got an answer either`);
+        throw stopped(err);
+      }
       throw err;
     });
-    this.before = `${method} ${new URL(url).pathname}, which it answered with ${status}`;
+    if (method === "GET") this.answered.set(origin, { url, headers });
+    this.before = `${method} ${pathname}, which it answered with ${status}`;
     const { json, tooDeep } = readJson(text);
     return { status, headers: got, text, json, ...(tooDeep ? { tooDeep } : {}) };
   }

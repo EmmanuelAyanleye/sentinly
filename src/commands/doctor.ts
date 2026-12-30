@@ -43,7 +43,7 @@ export interface DoctorResult {
 }
 
 function describeError(err: unknown): string {
-  if (err instanceof RequestError) return err.down ? "nothing is listening there" : err.why;
+  if (err instanceof RequestError) return err.down && !err.late ? "nothing is listening there" : err.why;
   return (err as Error).message ?? String(err);
 }
 

@@ -67,6 +67,38 @@ describe("a request that gets no answer", () => {
     expect((await failed(new HttpClient().request("GET", `${at}/me`))).message).toContain(`nothing listens at ${at}. Check that the app is running there`);
   });
 
+  it("is followed by asking for something the app answered before, to tell a slow route from a stuck app", async () => {
+    const asked: string[] = [];
+    let stuck = false;
+    const at = await serve((req, res) => {
+      asked.push(`${req.method} ${req.url}`);
+      if (!stuck && req.url !== "/slow") res.end("{}");
+    });
+    const http = new HttpClient();
+    await http.request("GET", `${at}/me`, { headers: { "X-Who": "user 1" } });
+    const slow = await failed(http.request("GET", `${at}/slow`, { timeoutMs: 150 }));
+    expect([slow.down, slow.why]).toEqual([false, "no answer within 0.15 seconds"]);
+    expect(asked).toEqual(["GET /me", "GET /slow", "GET /me"]);
+    expect((await http.request("POST", `${at}/notes`)).status).toBe(200);
+    stuck = true;
+    // Not sent again itself: it's a write.
+    asked.length = 0;
+    const last = await failed(http.request("POST", `${at}/notes`, { timeoutMs: 150 }));
+    expect([last.down, last.why]).toEqual([true, "POST /notes got no answer within 0.15 seconds, and nothing after it got an answer either"]);
+    expect(asked).toEqual(["POST /notes", "GET /me", "GET /", "GET /me"]);
+    // Nothing more is sent, and nobody waits for it.
+    const next = await failed(http.request("GET", `${at}/me`));
+    expect([next.down, next.why, asked.length]).toEqual([true, last.why, 4]);
+    expect(next.message).toMatch(/^GET \/me got no answer: POST \/notes got no answer within 0\.15 seconds, and nothing after it got an answer either\. That one may have stopped the app\./);
+    // Until it's worth another try.
+    stuck = false;
+    http.tryAgain();
+    expect((await http.request("GET", `${at}/me`)).status).toBe(200);
+    // One that's still starting isn't stuck.
+    stuck = true;
+    expect((await failed(new HttpClient().request("GET", `${at}/me`, { timeoutMs: 50, starting: true }))).down).toBe(false);
+  });
+
   it("says what it was for, and what the copy printed", async () => {
     const at = await serve((req) => req.socket.destroy());
     const err = await failed(during("Signing up user 1", during("Asking for a token", new HttpClient().request("GET", `${at}/csrf`))));
@@ -174,6 +206,24 @@ server.listen`)), env: {}, yes: true, keepAnswers: true, detail: (l) => void ask
     expect(o.map!.written.lock.entries.find((e) => e.action === "DELETE /tasks/{id}" && e.target === "other")).toMatchObject({ colour: "red" });
   }, 60_000);
 
+  it("is never called clean, and says what became of the record", async () => {
+    const at = "const at = tasks.findIndex((t) => t && t.id === Number(req.params.id));";
+    const main = TASKS().replace("res.json(200, { deleted: true });", "return task.owner === req.user.id ? res.json(200, { deleted: true }) : req.socket.destroy();").replace("tasks[at] = undefined;", "const task = tasks[at]; tasks[at] = undefined;");
+    expect(main).toContain(at);
+    const dir = smallApp(main);
+    const o = await runAuto({ cwd: dir, env: {}, yes: true, keepAnswers: true });
+    const { result, written } = o.map!;
+    expect(result.unanswered).toContainEqual({ action: "DELETE /tasks/{id}", who: "member 1", whose: "member 2", why: "the app closed the connection without answering", readBack: "gone" });
+    expect(result.gone).toBeUndefined();
+    const entry = written.lock.entries.find((e) => e.action === "DELETE /tasks/{id}" && e.target === "other" && e.pass === "main")!;
+    // It isn't a server error: there was no answer at all.
+    expect(entry).toMatchObject({ result: "error", readBack: "gone", colour: "yellow", why: "no answer, and the record was gone after it" });
+    const text = formatAuto(o);
+    expect(text).toContain("Nothing looks risky so far, but not every request got an answer.");
+    expect(text).toMatch(/got no answer, so Sentinly can't tell what (it|they) did:\n {2}- DELETE \/tasks\/\{id\} as member 1, on a record of member 2: the app closed the connection without answering\. Reading that record again as its owner, it was gone, so there may be a hole in it/);
+    expect(readFileSync(join(dir, "sentinly", "report.html"), "utf8")).toContain("No answer to DELETE /tasks/{id} as member 1");
+  }, 60_000);
+
   it("and is gone while it's worked out stops there, and names the request before that", async () => {
     // Making the first kind of record takes the app with it. Without that, nothing else can be made either.
     const reports = `app.post("/reports", (req, res) => { if (!req.user) return res.json(401, {}); const { word } = req.body; if (!word) return res.json(400, { error: "word is needed" }); process.exit(1); });
@@ -198,7 +248,7 @@ app.get("/reports/:id", (req, res) => res.json(404, {}));\n`;
     expect(written.lock.entries.filter((e) => e.colour === "red")).toEqual([]);
     const text = formatAuto(o);
     expect(text).toContain("Nothing looks risky so far, but Sentinly didn't get to everything.");
-    expect(text).toMatch(/The app was gone before Sentinly was done, so what came after that wasn't tested: nothing listens/);
-    expect(readFileSync(join(dir, "sentinly", "report.html"), "utf8")).toContain("The app was gone before Sentinly was done");
+    expect(text).toMatch(/The app stopped answering before Sentinly was done, so what came after that wasn't tested: nothing listens/);
+    expect(readFileSync(join(dir, "sentinly", "report.html"), "utf8")).toContain("The app stopped answering before Sentinly was done");
   }, 60_000);
 });

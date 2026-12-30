@@ -11,7 +11,7 @@ import type { Tested } from "../src/contribute/test.js";
 import { holeIn, judge, sentOf, type After } from "../src/contribute/verify.js";
 import type { LockEntry } from "../src/lock/entries.js";
 import type { RunResult } from "../src/run/engine.js";
-import { holdsOf, type Try } from "../src/run/results.js";
+import { holdsOf, type Try, type Unanswered } from "../src/run/results.js";
 import { ACCOUNT, IT, type GotFields } from "../src/run/things.js";
 import { clone, entry, git } from "./clone.js";
 import { tempDir } from "./helpers.js";
@@ -307,13 +307,13 @@ describe("the words for it", () => {
 
 describe("sentinly contribute verify and pr", () => {
   const t = (e: LockEntry): Try => ({ action: e.action, role: e.role, target: e.target, pass: e.pass, caller: "user 1", ...(e.target === "other" ? { targetOwner: "user 2" } : {}), request: { method: "DELETE", path: "/notes/7" }, status: e.status!, result: e.result, fields: [], leaks: [], ...(e.holds ? { holds: e.holds } : {}), ...(e.got ? { got: e.got } : {}), readBack: e.result === "allowed" ? "gone" : "unchanged" });
-  const tested = (entries: LockEntry[], gone?: string): Tested => ({ config: "version: 1\n", lock: { entries } as Tested["lock"], result: { roles: ["anonymous", "user"], accounts: [], records: [], actions: ["DELETE /notes/{id}"], tries: entries.map(t), skipped: [], leftovers: [], ...(gone ? { gone } : {}) } as unknown as Tested["result"], assumptions: [], firebase: false });
+  const tested = (entries: LockEntry[], gone?: string, unanswered?: Unanswered[]): Tested => ({ config: "version: 1\n", lock: { entries } as Tested["lock"], result: { roles: ["anonymous", "user"], accounts: [], records: [], actions: ["DELETE /notes/{id}"], tries: entries.map(t), skipped: [], leftovers: [], ...(gone ? { gone } : {}), ...(unanswered ? { unanswered } : {}) } as unknown as Tested["result"], assumptions: [], firebase: false });
   const setUp = async (files: Record<string, string> = {}) => {
     const cwd = clone(tempDir({ "package.json": JSON.stringify({ scripts: { start: "node server.js" }, dependencies: { express: "5" } }), "server.js": 'app.delete("/notes/:id", (req, res) => res.json({}));\napp.post("/login", login);\napp.post("/signup", signup);\n', ...files }), "https://github.com/some-one/notes");
     const home = tempDir();
     const said: string[] = [];
-    const now: { entries: LockEntry[]; runs: number; gone?: string } = { entries: before, runs: 0 };
-    const options: ContributeOptions = { cwd, home, yes: true, log: (l) => said.push(l), docker: async () => undefined, github: { fetch: (async () => new Response("[]")) as unknown as typeof fetch }, runs: (_repo, use) => use(async () => (now.runs++, tested(now.entries, now.gone))) };
+    const now: { entries: LockEntry[]; runs: number; gone?: string; unanswered?: Unanswered[] } = { entries: before, runs: 0 };
+    const options: ContributeOptions = { cwd, home, yes: true, log: (l) => said.push(l), docker: async () => undefined, github: { fetch: (async () => new Response("[]")) as unknown as typeof fetch }, runs: (_repo, use) => use(async () => (now.runs++, tested(now.entries, now.gone, now.unanswered))) };
     await runContribute(options);
     now.runs = 0;
     const change = (text = "// fixed\n") => writeFileSync(join(cwd, "server.js"), readFileSync(join(cwd, "server.js"), "utf8") + text);
@@ -457,9 +457,29 @@ describe("sentinly contribute verify and pr", () => {
     s.now.gone = "nothing listens at http://localhost:3000 any more";
     const o = await s.verify();
     expect(o).toMatchObject({ exit: 1, hole: "closed", passed: false });
-    expect(formatVerify(o)).toMatch(/can't tell whether this still works[^\n]*\n {2}- The app was gone before Sentinly was done, so what came after that wasn't tested: nothing listens/);
+    expect(formatVerify(o)).toMatch(/can't tell whether this still works[^\n]*\n {2}- The app stopped answering before Sentinly was done, so what came after that wasn't tested: nothing listens/);
     expect(formatVerify(o)).not.toMatch(/Everything else was tried/);
     expect(() => s.pr()).toThrow(/couldn't tell/);
+    // One request without an answer is enough, unless it never got one.
+    delete s.now.gone;
+    s.now.unanswered = [{ action: "GET /notes/{id}", who: "user 1", why: "no answer within 10 seconds" }];
+    const one = await s.verify();
+    expect(one).toMatchObject({ exit: 1, hole: "closed", passed: false, unsure: ["A request got no answer: GET /notes/{id} as user 1: no answer within 10 seconds."] });
+    delete s.now.unanswered;
+    s.now.entries = closed;
+    expect(await s.verify()).toMatchObject({ exit: 0 });
+    // The same delete, with no answer this time, and the note is gone all the same.
+    s.now.entries = swap(before, { ...hole, readBack: "gone" });
+    await runContribute(s.options);
+    s.change();
+    s.now.entries = [entry({ ...hole, result: "error", status: undefined as never, readBack: "gone", colour: "yellow", why: "no answer, and the record was gone after it" }), owner];
+    expect(await s.verify()).toMatchObject({ exit: 1, hole: "open" });
+    s.now.entries = closed;
+    s.now.unanswered = [{ action: "DELETE /notes/{id}", who: "user 1", whose: "user 2", why: "the app closed the connection without answering", readBack: "gone" }];
+    const said = formatContribute(await runContribute(s.options));
+    expect(said).toMatch(/Unsure: no hole proved for sure\n\n1 request got no answer, so Sentinly can't tell what it did\n {2}- DELETE \/notes\/\{id\} as user 1, on a record of user 2: the app closed the connection without answering\. Reading that record again as its owner, it was gone, so there may be a hole in it\n/);
+    delete s.now.unanswered;
+    s.now.gone = "nothing listens at http://localhost:3000 any more";
     // A repo with nothing found isn't clean then.
     const again = await runContribute(s.options);
     expect(formatContribute(again)).toMatch(/Unsure: no hole proved for sure/);

@@ -10,7 +10,7 @@ import { HttpClient, joinUrl, RequestError, sayDepth, whyUnread, type HttpRespon
 import type { Journal } from "./journal.js";
 import { ANY_PAGE, TOO_DEEP, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
-import { AN_ID, classify, comparedFields, compareRecord, fieldsOf, findLeaks, holdsOf, isObject, type Marked, type Try, type TryRequest } from "./results.js";
+import { AN_ID, classify, comparedFields, compareRecord, fieldsOf, findLeaks, holdsOf, isObject, type Marked, type Try, type TryRequest, type Unanswered } from "./results.js";
 import { ACCOUNT, Things, type GotFields } from "./things.js";
 
 export const ANONYMOUS = "anonymous";
@@ -331,7 +331,11 @@ export class MainPass {
         });
       } catch (err) {
         // Never sent again: whatever it was meant to change may have changed.
-        failed?.(err instanceof RequestError ? err.why : `it couldn't be sent (${(err as Error).message})`, err instanceof RequestError && err.down);
+        const why = err instanceof RequestError ? err.why : `it couldn't be sent (${(err as Error).message})`;
+        const down = err instanceof RequestError && err.down;
+        if (down && !this.cleaning) this.gone ??= why;
+        if (!down && !this.cleaning) this.unanswered.push({ action: this.actionAt(method, path), who: labelOf(caller), why });
+        failed?.(why, down);
         return undefined;
       }
       // Rate limited: wait as asked and try again, within the run's waiting budget.
@@ -342,8 +346,33 @@ export class MainPass {
     }
   }
 
-  /** Why nothing answered any more, once the app was gone. */
+  /** At which request the app stopped answering, once it has. */
   gone: string | undefined;
+
+  /** Every request that got no answer, whatever it was for, and the try it was, if it was one. */
+  private readonly unanswered: Array<Unanswered & { entry?: Try }> = [];
+
+  /** The requests that got no answer, each once. */
+  withoutAnswer(): Unanswered[] {
+    const all = this.unanswered.map(({ entry, ...u }): Unanswered => ({
+      ...u,
+      // Sent another way, like with another method, it's still about that action.
+      ...(entry ? { action: `${entry.action}${entry.pass === "main" ? "" : ` (${entry.pass.replace(/^\w+:/, "").replace(/_/g, " ")})`}` } : {}),
+      ...(entry?.targetOwner && entry.targetOwner !== entry.caller ? { whose: entry.targetOwner } : {}),
+      ...(entry?.readBack === "gone" || entry?.readBack === "changed" ? { readBack: entry.readBack } : {}),
+    }));
+    return [...new Map(all.map((u) => [JSON.stringify(u), u])).values()].filter((u) => u.readBack || !all.some((o) => o.readBack && o.action === u.action && o.who === u.who && o.whose === u.whose));
+  }
+
+  /** The action a request belongs to: DELETE /notes/{id} for DELETE /notes/7. */
+  private actionAt(method: string, path: string): string {
+    const bare = path.split("?")[0]!;
+    const known = [...this.actions.map((a) => a.key), ...Object.values(this.config.resources).map((r) => r.create)];
+    return known.find((key) => {
+      const at = splitAction(key);
+      return at.method === method && new RegExp(`^${at.path.split("?")[0]!.split(/\{[^}]*\}/).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[^/]+")}$`).test(bare);
+    }) ?? `${method} ${bare}`;
+  }
 
   /** What's left of the run's time for waiting on 429s. */
   protected waitBudgetMs = WAIT_BUDGET_MS;
@@ -660,10 +689,8 @@ export class MainPass {
     if (!answer) {
       entry.reason = unanswered;
       // With no app there, nothing was tried.
-      if (down) {
-        entry.result = "skipped";
-        this.gone ??= unanswered;
-      }
+      if (down) entry.result = "skipped";
+      else Object.assign(this.unanswered.at(-1)!, { entry });
     } else {
       entry.status = answer.status;
       entry.result = classifyAnswer(answer, this.config.denied_when);
@@ -911,9 +938,11 @@ export class MainPass {
 
   /** After a write, read the record back and correct the result: a 2xx that changed nothing is unclear, a refusal that changed it got through. */
   protected async readBack(entry: Try, rec: RecordRef, before: { status: number; json: unknown } | undefined, body: unknown, action: FoundAction): Promise<void> {
-    if (entry.result === "skipped" || entry.status === undefined) return;
+    if (entry.result === "skipped") return;
     const after = await this.lookAt(rec);
     entry.readBack = compareRecord(before, after, body);
+    // Without an answer there's no yes or no, and what it did to the record is all there is to say.
+    if (entry.status === undefined) return;
     const reader = this.readerFor(rec.resource);
     // A list often leaves fields out. What was sent may have been saved in one of those.
     if (!reader && entry.readBack === "unchanged" && comparedFields(before?.json, body).unseen.length) entry.readBack = "unknown";
@@ -1182,6 +1211,8 @@ export class MainPass {
 
   async cleanUp(): Promise<string[]> {
     this.cleaning = true;
+    // It may have been stuck for a while. What's left in it is worth another try.
+    this.http.tryAgain();
     const failed: Array<{ rec: RecordRef; why: string }> = [];
     // Children before parents, newest first.
     const order = resourceOrder(this.config).reverse();

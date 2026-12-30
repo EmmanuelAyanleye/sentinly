@@ -189,7 +189,7 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
   const nothingShown = showedNothing(e);
   if (e.result === "unclear" && !nothingToSee && !nothingShown) yellows.push("unclear: answered 2xx but nothing changed");
   if (e.result === "rejected" && CROSS.test(e.target)) yellows.push("unclear: rejected the owner's own valid body");
-  if (e.result === "error") yellows.push("server error");
+  if (e.result === "error") yellows.push(e.status !== undefined ? "server error" : e.readBack === "gone" || e.readBack === "changed" ? `no answer, and the record was ${e.readBack} after it` : NO_ANSWER);
   for (const n of e.notes ?? []) if (YELLOW_NOTES.has(n)) yellows.push(n === "private_field" && e.exposed?.length ? `private field: ${e.exposed.join(", ")}` : n.replace(/_/g, " "));
   if (yellows.length) return { colour: "yellow", why: [...new Set(yellows)].join("; ") };
   if (nothingShown) return { colour: "grey", why: NOTHING_SHOWN };
@@ -202,6 +202,10 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
 
 /** Words that say a record is meant to be seen by others while it's set that way. */
 export const SHARED_WORD = /^(is_?|visible_?|show_?)?(public|published|publish|visibility|shared|listed|visible|open|live|active|status|state|approved|draft|private|hidden|access|publicly_?visible|published_?at|publish_?date)$/i;
+
+/** The app gave none, so nobody can say whether it would have been a yes or a no. */
+export const NO_ANSWER = "no answer";
+export const gaveNoAnswer = (e: Pick<LockEntry, "result" | "status">): boolean => e.result === "error" && e.status === undefined;
 
 /** Why a write that had nothing to change isn't judged. */
 export const NO_EFFECT = "no effect to check";

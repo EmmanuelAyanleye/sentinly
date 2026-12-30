@@ -1,6 +1,6 @@
 // report.html: one self-contained page with the results built in. No server,
 // no outside scripts or fonts, readable on a phone (build spec, "Report page").
-import { sayGone } from "../copy/run.js";
+import { sayGone, sayUnanswered } from "../copy/run.js";
 import { isUnplaced } from "../actions/types.js";
 import type { ProjectName } from "./project.js";
 import type { Assumption } from "../config/assumptions.js";
@@ -192,6 +192,7 @@ export function renderReport({ run, lock, project, command = ME, review, framewo
   const notTried = [
     ...(run.rolesNotTried ?? []).map((r) => `<li>Everything as <code>${esc(r)}</code>: your code names this kind of user, but Sentinly couldn't make one</li>`),
     ...(run.gone ? [`<li>${esc(sayGone(run.gone))}</li>`] : []),
+    ...(run.unanswered ?? []).map((u) => `<li>No answer to ${esc(sayUnanswered(u))}</li>`),
     ...(run.warnings ?? []).map((s) => `<li>Firebase warns about your rules, ${esc(s)}</li>`),
     ...(run.notTested ?? []).map((s) => `<li>${esc(s)}</li>`),
     ...run.skipped.map((s) => `<li><code>${esc(s.action)}</code>: ${esc(s.reason)}</li>`),

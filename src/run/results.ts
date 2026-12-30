@@ -46,6 +46,18 @@ export interface RuleRef {
   fix: string;
 }
 
+/** A request without an answer, by its action. */
+export interface Unanswered {
+  action: string;
+  /** Who sent it, and on whose record. */
+  who: string;
+  /** Whose record it was, when it wasn't their own. */
+  whose?: string;
+  why: string;
+  /** What had become of the record, read again as its owner. */
+  readBack?: "gone" | "changed";
+}
+
 export interface Try {
   /** "PATCH /api/bookings/{booking_id}" */
   action: string;

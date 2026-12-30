@@ -9,7 +9,7 @@ import { aiFrom } from "../ai/settings.js";
 import { adviceOn, howToStart } from "../ai/setup.js";
 import { shareable } from "../ai/share.js";
 import { clearer } from "../ai/write.js";
-import { copyLimits } from "../copy/run.js";
+import { copyLimits, sayUnanswered } from "../copy/run.js";
 import { prove, type Proof } from "../contribute/prove.js";
 import { lookOnGitHub, sayReport, isTaken, type GitHubOptions, type Looked } from "../contribute/github.js";
 import { tryIdeas, type Further, type Tried } from "../contribute/ideas.js";
@@ -41,8 +41,10 @@ export interface ContributeOutcome extends Proof {
   tried: { actions: number; roles: string[]; tries: number };
   /** What nobody got through, and why. There may be a hole in it. */
   untried: Untried[];
-  /** The app was gone before a run was over, and why. */
+  /** The app stopped answering before a run was over, and at which request. */
   gone?: string;
+  /** Requests that got no answer, in sentences. */
+  unanswered: string[];
   /** What wasn't tested, in sentences. */
   limits: string[];
   /** What the project asks of contributors. */
@@ -158,7 +160,10 @@ async function finish(repo: Repo, files: string, folder: string, docker: boolean
   }
   const unchecked = !findings.length ? undefined : repo.github ? looked?.problem : "This clone isn't from GitHub";
   const reports = clean(reportOn({ repo, proof, config: first.config, result, firebase: second.firebase, ...(also ? { also: { config: also.tested.config, result: also.tested.result, keys: also.keys } } : {}), ...(ideaKeys && tested.ideas ? { ideas: { by: tested.ideas.by, keys: ideaKeys } } : {}), ...(looked ? { looked } : {}), ...known, ...(jobs[0] ? { install: installFor(stepsFor(files, jobs[0].folder)) } : {}) }));
+  const unanswered = clean([...new Set([...(first.result.unanswered ?? []), ...(result.unanswered ?? [])].map(sayUnanswered))]);
+  const silent = new Set([...(first.result.unanswered ?? []), ...(result.unanswered ?? [])].map((u) => `${u.action}: ${u.why}`));
   const outcome: ContributeOutcome = {
+    unanswered,
     repo: plain(repo.name),
     commit: repo.commit,
     changed: repo.changed,
@@ -168,8 +173,8 @@ async function finish(repo: Repo, files: string, folder: string, docker: boolean
     tried: { actions: result.actions.length, roles: clean(result.roles), tries: result.tries.filter((t) => t.result !== "skipped").length },
     ...(first.result.gone || result.gone ? { gone: clean((first.result.gone ?? result.gone)!) } : {}),
     // An AI's body that got nothing isn't a sign that the action is safe: there may be others.
-    untried: clean(untriedIn(result).map((u) => (tested.ideas?.tried.some((t) => t.result === "nothing" && t.action === u.action) ? { ...u, why: "only a body from the AI was tried, and nothing came of that one" } : u))),
-    limits: [...clean(sayNothingShown(second.lock.entries, false)), ...copyLimits({ ...result, ...(first.result.gone ? { gone: first.result.gone } : {}) }).map(forContribute)],
+    untried: clean(untriedIn(result).filter((u) => !silent.has(`${u.action}: ${u.why}`)).map((u) => (tested.ideas?.tried.some((t) => t.result === "nothing" && t.action === u.action) ? { ...u, why: "only a body from the AI was tried, and nothing came of that one" } : u))),
+    limits: [...clean(sayNothingShown(second.lock.entries, false)), ...copyLimits({ ...result, unanswered: [], ...(first.result.gone ? { gone: first.result.gone } : {}) }).map(forContribute)],
     rules: clean(known.rules),
     reports,
     ...(unchecked ? { unchecked } : {}),
@@ -200,7 +205,7 @@ export function formatContribute(o: ContributeOutcome): string {
     for (const r of o.reports.filter((x) => x.level === "hole")) lines.push(`  ${r.n}. ${r.sentence}${r.place ? `\n     ${r.place.file}:${r.place.line}` : ""}`);
     lines.push("", ...sayMarks(o.reports.filter((x) => x.level === "hole")), "");
     lines.push("Sentinly can't know what a project shares on purpose. Check each one against its README and docs first.");
-  } else lines.push(o.unsettled.length || o.untried.length || unsure.length || o.gone ? "Unsure: no hole proved for sure" : "No holes found");
+  } else lines.push(o.unsettled.length || o.untried.length || unsure.length || o.gone || o.unanswered.length ? "Unsure: no hole proved for sure" : "No holes found");
   if (o.unsettled.length) {
     lines.push("", `${many(o.unsettled.length, "result")} you'd have to judge: it works, both times, and it could be on purpose`);
     for (const u of o.unsettled) lines.push(`  ${u.n}. ${u.sentence} ${u.kind === "role" ? `Fine if ${u.about} is staff.` : u.kind === "field" ? `Fine if anybody may choose ${u.about}.` : u.kind === "public" ? "Fine if that's meant to be public." : u.kind === "shared" ? "The app's own list shows it to everyone signed in. Fine if that's meant." : "Fine if that's meant for everyone signed in."}`);
@@ -209,6 +214,11 @@ export function formatContribute(o: ContributeOutcome): string {
     lines.push("", `${many(o.untried.length, "action")} Sentinly is unsure about, because it saw nobody it signed in as get through. There may be a hole in ${o.untried.length === 1 ? "it" : "them"}`);
     for (const u of o.untried.slice(0, 10)) lines.push(`  - ${u.action}: ${u.why}`);
     if (o.untried.length > 10) lines.push(`  - and ${o.untried.length - 10} more, in the results`);
+  }
+  if (o.unanswered.length) {
+    lines.push("", `${many(o.unanswered.length, "request")} got no answer, so Sentinly can't tell what ${o.unanswered.length === 1 ? "it" : "they"} did`);
+    for (const u of o.unanswered.slice(0, 10)) lines.push(`  - ${u}`);
+    if (o.unanswered.length > 10) lines.push(`  - and ${o.unanswered.length - 10} more, in the results`);
   }
   if (unsure.length) {
     lines.push("", `${many(unsure.length, "result")} Sentinly is unsure about: the rules let it through, and whether that's a hole depends on the code that reads it`);

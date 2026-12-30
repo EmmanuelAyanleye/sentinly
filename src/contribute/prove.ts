@@ -1,6 +1,6 @@
 // From two runs, each on a fresh copy, to what counts: something only does when it happened both times.
 import type { Assumption } from "../config/assumptions.js";
-import { ANY_WEBSITE, type LockEntry } from "../lock/entries.js";
+import { ANY_WEBSITE, gaveNoAnswer, type LockEntry } from "../lock/entries.js";
 import { groupFindings } from "../report/findings.js";
 import { hint, ruleSentence, sentence } from "../report/hints.js";
 import { PRIVATE_FIELD } from "../firebase/guess.js";
@@ -92,7 +92,7 @@ export function prove(first: LockEntry[], second: LockEntry[], assumptions: Assu
   }
   // What the rules alone couldn't tell, like whether a field nobody named does harm, one of the project's functions has shown.
   const told = new Set(red.flatMap((e) => (e.pass.startsWith("fakes:") ? [`${sameThing(e)}\nextras`] : /^(stops|breaks):/.test(e.pass) ? [`${sameThing(e)}\nhalf`] : [])));
-  proof.looks = groups(second.filter((e) => e.colour === "yellow" && again(e) && !told.has(`${sameThing(e)}\n${e.pass}`))).map(finding);
+  proof.looks = groups(second.filter((e) => e.colour === "yellow" && !gaveNoAnswer(e) && again(e) && !told.has(`${sameThing(e)}\n${e.pass}`))).map(finding);
 
   [...proof.holes, ...proof.unsettled, ...proof.looks].forEach((f, i) => (f.n = i + 1));
 

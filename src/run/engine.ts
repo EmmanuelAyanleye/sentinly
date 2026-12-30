@@ -21,7 +21,7 @@ import { prepareSupabase, supabaseActions } from "../helpers/supabase-run.js";
 
 export { ANONYMOUS, type RecordRef, type StopFlag };
 import { signupPassword } from "./keys.js";
-import type { Try } from "./results.js";
+import type { Try, Unanswered } from "./results.js";
 import { ME } from "../version.js";
 
 export class RunError extends Error {}
@@ -68,8 +68,10 @@ export interface RunResult {
   partly?: Array<{ action: string; reason: string }>;
   /** Parts of the project this kind of run doesn't test, in sentences. */
   notTested?: string[];
-  /** The app was gone before the run was over, and why. What came after wasn't tried. */
+  /** The app stopped answering before the run was over, and at which request. What came after wasn't tried. */
   gone?: string;
+  /** Requests it gave no answer to, while it did answer others. What those did, nobody can tell. */
+  unanswered?: Unanswered[];
   /** What Firebase says is wrong in the rules, though it takes them. */
   warnings?: string[];
   /** Other services the throwaway copy tried to reach, and was kept from. */
@@ -90,7 +92,7 @@ async function waitReady(config: Config, http: HttpClient, timeoutMs: number): P
   const deadline = Date.now() + timeoutMs;
   for (;;) {
     try {
-      const res = await http.request("GET", url, { timeoutMs: 2_000 });
+      const res = await http.request("GET", url, { timeoutMs: 2_000, starting: true });
       if (res.status >= 200 && res.status <= 299) return;
     } catch {
       // not up yet
@@ -383,6 +385,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
       a.action < b.action ? -1 : a.action > b.action ? 1 : 0,
     ),
     ...(pass.gone ? { gone: pass.gone } : {}),
+    ...(((all) => (all.length ? { unanswered: all } : {}))(pass.withoutAnswer())),
     ...(pass.partly.length ? { partly: [...pass.partly] } : {}),
     ...(((fresh) => (fresh.length ? { fresh } : {}))(found.fresh.filter((a) => actionInScope(scope, a)))),
     ...(config.roles_not_tried.length ? { rolesNotTried: config.roles_not_tried } : {}),

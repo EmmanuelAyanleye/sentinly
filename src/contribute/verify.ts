@@ -1,7 +1,7 @@
 // Did a fix work? From the runs before it and after it: is the hole closed, did anything else open, and
 // does everybody still get to their own things. Only what the tests showed counts.
 import { splitAction } from "../auth/template.js";
-import { entryKey, tryKey, type LockEntry } from "../lock/entries.js";
+import { entryKey, gaveNoAnswer, tryKey, type LockEntry } from "../lock/entries.js";
 import { partsOf, ruleSentence, sentence, listed, thingOf } from "../report/hints.js";
 import type { RunResult } from "../run/engine.js";
 import type { Sent, Try } from "../run/results.js";
@@ -74,8 +74,9 @@ export function holeIn(found: Finding, run: After, sent: Array<{ key: string }> 
       const plain = now.get(entryKey({ ...was, pass: "main" }));
       return gone(was.action) || (was.pass.startsWith("variant:") && plain && plain.result !== "skipped") ? "closed" : "untested";
     }
-    // An app that stops, or never answers, doesn't refuse anybody.
-    if (e.result === "skipped" || (e.result === "error" && e.status === undefined) || (e.result === "unclear" && e.readBack !== "unchanged" && !e.noEffect)) return "untested";
+    // An app that stops, or never answers, doesn't refuse anybody. It may have done it all the same.
+    if (gaveNoAnswer(e) && was.readBack && e.readBack === was.readBack && e.readBack !== "unchanged") return "open";
+    if (e.result === "skipped" || gaveNoAnswer(e) || (e.result === "unclear" && e.readBack !== "unchanged" && !e.noEffect)) return "untested";
     // Leaving the field out of the answers hides it. That doesn't mean it isn't saved.
     if (was.pass === "extra_fields" && was.stuck?.length && e.result === "allowed") {
       const shows = run.tries.filter((t) => tryKey(t) === entryKey(was)).flatMap((t) => t.shows ?? []);

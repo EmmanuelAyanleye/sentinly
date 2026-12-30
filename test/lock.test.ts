@@ -80,6 +80,7 @@ describe("colours", () => {
     expect(one({ target: "own", result: "unclear", status: 200 }).colour).toBe("yellow");
     expect(one({ result: "rejected", status: 422, ownerStatus: 200 }).why).toBe("unclear: rejected the owner's own valid body");
     expect(one({ target: "own", result: "error", status: 500 }).why).toBe("server error");
+    expect(one({ target: "own", result: "error", status: undefined })).toMatchObject({ colour: "yellow", why: "no answer" });
     expect(one({ target: "none", action: "GET /api/me", result: "allowed", status: 200, notes: ["private_field"] }).why).toBe("private field");
     expect(one({ result: "skipped", status: undefined }).colour).toBe("grey");
   });

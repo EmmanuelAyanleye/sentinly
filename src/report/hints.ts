@@ -242,6 +242,7 @@ function hintFor(e: LockEntry, why: string): string {
   if (/unclear/.test(why)) return "Look at this by hand: the answer and what actually happened don't agree.";
   if (/no effect to check/.test(why)) return setupFor(e);
   if (/needs review/.test(why)) return "Set can_access_others in sentinly.yml so Sentinly knows which roles may act on others' records.";
+  if (/no answer/.test(why)) return "Look at what the app does with this request, and why it never answers. Until it does, nobody can tell whether it would refuse the wrong user.";
   if (/server error/.test(why)) return "Find out what fails here; a crash can hide or cause a permission problem.";
   return "";
 }
