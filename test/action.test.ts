@@ -33,6 +33,12 @@ describe("the Action's pull request comment", () => {
     expect(commentBody({ ok: false, error: "sentinly.lock has a merge conflict" }, "2")).toContain("sentinly.lock has a merge conflict");
     expect(commentBody(undefined, "2")).toContain("couldn't check this pull request");
   });
+
+  it("says that the app stopped, with changes and without", () => {
+    const gone = "GET /me got no answer within 10 seconds, and nothing after it got an answer either";
+    expect(commentBody({ changes: [], open: [], fixed: [], gone }, "2")).toContain(`The app stopped answering before the end, so not everything was checked: ${gone}.`);
+    expect(commentBody({ changes: [], open: [{ id: "e1", action: "GET /me" }], fixed: [], gone }, "1")).toContain(`so not everything was checked: ${gone}.`);
+  });
 });
 
 describe("--url", () => {

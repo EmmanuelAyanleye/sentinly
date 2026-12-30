@@ -8,7 +8,7 @@ const env = process.env;
 
 export function commentBody(result, exit) {
   if (exit !== "0" && exit !== "1") {
-    const error = result?.error ?? "Sentinly couldn't run. See the job's log.";
+    const error = result?.gone ? `The app stopped answering before the end, so not everything was checked: ${escape(result.gone)}.` : result?.error ?? "Sentinly couldn't run. See the job's log.";
     return `${MARK}\n### Sentinly couldn't check this pull request\n\n${error}\n`;
   }
   const changes = result?.changes ?? [];
@@ -40,6 +40,7 @@ export function commentBody(result, exit) {
   if (open.length) {
     lines.push("", `**Still marked wrong (${open.length}):**`, ...open.slice(0, 20).map((e) => `- \`${e.id}\` ${escape(e.sentence ?? e.action)}`));
   }
+  if (result?.gone) lines.push("", `**The app stopped answering before the end**, so not everything was checked: ${escape(result.gone)}.`);
   lines.push(
     "",
     "If a change is expected, approve it and commit the lock file: `npx sentinly approve <id>` (or `--all`).",
