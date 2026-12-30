@@ -16,6 +16,7 @@
 - When your app answers "too many requests", the summary says how many tries that cost.
 - When Firebase's emulator loses its port to another program right as it starts, Sentinly tries again on another one. If it stops for some other reason, you see what the emulator itself said.
 - When an app doesn't start, you see the error itself and not the lines of code around it.
+- On a very busy computer, Sentinly no longer stops a safe app and says part of it ran without protection, when Node.js was only slow to start.
 
 ## 0.1.3 (2026-12-28)
 
