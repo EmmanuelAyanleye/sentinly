@@ -61,6 +61,13 @@ describe("where a field came from", () => {
     const zone = (path: string) => parcel.in({ text: "", json: { zone: "north-7" } }, path, "user 1", "parcels/7").zone;
     expect(zone("/parcels/7")).toMatchObject({ of: IT, sent: true });
     expect(zone("/zones/north-7/parcels/7")).not.toHaveProperty("of");
+    // Something the app gave it, that it's then asked for by: that's an id, whatever it's called.
+    const code = new Things();
+    code.note("user 1", "parcels/7", { code: "pcl-88120" });
+    const by = (path: string) => code.in({ text: "", json: { code: "pcl-88120" } }, path, "user 1", "parcels/7").code;
+    expect(by("/parcels/pcl-88120")).toMatchObject({ id: true, asked: true });
+    expect(by("/parcels/7")).toMatchObject({ of: IT });
+    expect(by("/parcels/7")).not.toHaveProperty("id");
     // Somebody else's things aren't this account's.
     expect(both.in({ text: "", json: { title: "the same" } }, "/x", "user 2", undefined).title!.of).toBeUndefined();
   });
