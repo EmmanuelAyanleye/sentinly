@@ -42,6 +42,8 @@ If your app has several kinds of user and keeps them in SQLite, Sentinly needs N
 
 If your app starts in an unusual way, say how: `npx sentinly --start "node server.js"`.
 
+When your app answers "too many requests" (429), Sentinly waits and sends that request again, up to three times. It takes a 429 to mean the app did nothing with it. If yours saves something first and answers 429 after that, the same thing is saved more than once. A request that gets no answer at all is never sent again.
+
 ## Firebase projects
 
 If your project has `firestore.rules`, the same command tests those rules:
