@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { LoadedConfig } from "../config/load.js";
 import { signupGivesRole, signupRoleOf, type Config } from "../config/schema.js";
-import { HttpClient, joinUrl } from "../http.js";
+import { HttpClient, joinUrl, whyUnread } from "../http.js";
 import { signupPassword } from "../run/keys.js";
 import { rememberSecret, snippet } from "../secrets.js";
 import { makeDjangoAccounts, removeDjangoAccounts } from "../helpers/django.js";
@@ -149,7 +149,7 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
       }
       const id = readId(res.json, t.id_field, ["org", "organisation", "organization", "team", "workspace", "tenant", "company"]);
       if (typeof id !== "string" && typeof id !== "number") {
-        throw new AccountsError(`${t.create} answered without a "${t.id_field}" field. Set tenants.id_field`);
+        throw new AccountsError(`${t.create} answered without a "${t.id_field}" field${whyUnread(res) || ". Set tenants.id_field"}`);
       }
       orgIds[tenant] = id;
     }
@@ -188,7 +188,7 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
       const roleBody = acc.role_bodies[role];
       if (acc.role_column) await setInDatabase(email, role);
       else if (userId === undefined && !byBody && (role !== signedUp || roleBody)) {
-        throw new AccountsError(`${acc.signup} answered without a "${acc.user_id_field}" field. Set accounts.user_id_field`);
+        throw new AccountsError(`${acc.signup} answered without a "${acc.user_id_field}" field${whyUnread(res) || ". Set accounts.user_id_field"}`);
       }
 
       if (!acc.role_column && !byBody && (role !== signedUp || roleBody)) {
@@ -234,7 +234,7 @@ async function makeKeys(loaded: LoadedConfig, http: HttpClient, accounts: TestAc
       }
       const token = readField(res.json, key.key_field);
       if (typeof token !== "string" || token === "") {
-        throw new AccountsError(`${key.create} answered without a "${key.key_field}" field. Set api_keys.${role}.key_field`);
+        throw new AccountsError(`${key.create} answered without a "${key.key_field}" field${whyUnread(res) || `. Set api_keys.${role}.key_field`}`);
       }
       rememberSecret(token);
       keys.push({

@@ -8,7 +8,44 @@ export interface HttpResponse {
   text: string;
   /** Parsed body when it's JSON, otherwise undefined. */
   json: unknown;
+  /** How many levels deep the JSON goes, when that's more than Sentinly reads. `json` isn't set then. */
+  tooDeep?: number;
 }
+
+/** Levels of lists and objects inside each other that Sentinly reads. What walks through them would run out of room far below what an app can send. */
+export const DEEPEST = 500;
+
+/** How deep JSON goes, counted without going into it. */
+function levelsOf(text: string): number {
+  let [now, most] = [0, 0];
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c === 0x22) {
+      // Past a string, whatever is in it.
+      for (i++; i < text.length && text.charCodeAt(i) !== 0x22; i++) if (text.charCodeAt(i) === 0x5c) i++;
+    } else if (c === 0x5b || c === 0x7b) most = Math.max(most, ++now);
+    else if (c === 0x5d || c === 0x7d) now--;
+  }
+  return most;
+}
+
+/** Text as JSON: nothing when it isn't, and how deep it goes when that's too deep to read. */
+export function readJson(text: string): { json?: unknown; tooDeep?: number } {
+  if (!text) return {};
+  try {
+    const json: unknown = JSON.parse(text);
+    const levels = json !== null && typeof json === "object" ? levelsOf(text) : 0;
+    return levels > DEEPEST ? { tooDeep: levels } : { json };
+  } catch {
+    return {};
+  }
+}
+
+const levels = (n: number): string => n.toLocaleString("en-US");
+/** "nested 3,200 levels deep, and Sentinly reads 500" */
+export const sayDepth = (deep: number): string => `nested ${levels(deep)} levels deep, and Sentinly reads ${levels(DEEPEST)}`;
+/** For after a message about something that wasn't in an answer. */
+export const whyUnread = (res: Pick<HttpResponse, "tooDeep">): string => (res.tooDeep ? `. The answer is ${sayDepth(res.tooDeep)}, so nothing in it could be read` : "");
 
 export interface RequestOptions {
   headers?: Record<string, string>;
@@ -43,13 +80,8 @@ export class HttpClient {
       signal: AbortSignal.timeout(options.timeoutMs ?? 10_000),
     });
     const text = await res.text();
-    let json: unknown;
-    try {
-      json = text ? JSON.parse(text) : undefined;
-    } catch {
-      json = undefined;
-    }
-    return { status: res.status, headers: res.headers, text, json };
+    const { json, tooDeep } = readJson(text);
+    return { status: res.status, headers: res.headers, text, json, ...(tooDeep ? { tooDeep } : {}) };
   }
 }
 

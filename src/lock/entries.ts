@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { compareActions, shapeOf } from "../actions/types.js";
 import { splitAction } from "../auth/template.js";
 import type { Config } from "../config/schema.js";
-import { ANY_PAGE } from "../run/answers.js";
+import { ANY_PAGE, TOO_DEEP } from "../run/answers.js";
 import { sameField } from "../run/owned.js";
 import type { Checked, Holds, ReadBack, ResultClass, RuleRef, Try } from "../run/results.js";
 import { gotIn, type GotFields } from "../run/things.js";
@@ -120,6 +120,10 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
   if (e.result === "unclear" && e.readBack !== "unchanged" && e.notes?.includes(ANY_PAGE)) {
     const { colour } = colourOf({ ...e, result: "allowed" }, ctx);
     return colour === "red" || colour === "yellow" ? { colour: "yellow", why: "unclear: answered with a page that any address may get" } : { colour: "grey", why: "not tried" };
+  }
+  if (e.result === "unclear" && e.readBack !== "unchanged" && e.notes?.includes(TOO_DEEP)) {
+    const { colour } = colourOf({ ...e, result: "allowed" }, ctx);
+    return colour === "red" || colour === "yellow" ? { colour: "yellow", why: "unclear: answered with JSON too deep to read" } : { colour: "grey", why: "answered with JSON too deep to read" };
   }
   const through = e.result === "allowed";
   const isPublic = matches(config, config.public, e.action);

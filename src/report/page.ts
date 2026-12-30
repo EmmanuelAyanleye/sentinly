@@ -7,7 +7,7 @@ import { NO_EFFECT, showedNothing, type LockEntry } from "../lock/entries.js";
 import type { Lock } from "../lock/file.js";
 import type { RunResult } from "../run/engine.js";
 import type { Try } from "../run/results.js";
-import { groupFindings, together, withNothingShown, withoutEffect } from "./findings.js";
+import { groupFindings, together, withNothingShown, withoutEffect, withTooDeep } from "./findings.js";
 import { checkedText, hint, ruleAt, ruleSentence, sentence } from "./hints.js";
 import { ME } from "../version.js";
 
@@ -197,6 +197,7 @@ export function renderReport({ run, lock, project, command = ME, review, framewo
     ...(run.blocked ?? []).map((s) => `<li>Anything that needs <code>${esc(s)}</code>: it's outside Sentinly's copy of the app, so the copy was kept from it</li>`),
     ...(run.unwatched ?? []).map((s) => `<li>What <code>${esc(s)}</code> does: your app ran it, and Sentinly only watches Node.js code</li>`),
     ...(run.partly ?? []).map((s) => `<li><code>${esc(s.action)}</code>, only in part: ${esc(s.reason)}</li>`),
+    ...withTooDeep(entries).map((e) => `<li><code>${esc(e.action)}</code>: the JSON it answers with is nested too deep to read, so who else gets something from it couldn't be told. Try it by hand.</li>`),
     ...withNothingShown(entries).map((e) => `<li><code>${esc(e.action)}</code>: a new record had nothing in it to see, not even for its owner, so who else can read it wasn't checked. Try it by hand on a record that has some.</li>`),
     ...withoutEffect(entries).map((e) => `<li><code>${esc(e.action)}</code>: no effect to check. ${esc(checkedText(e))} ${esc(hint(e, framework))}</li>`),
     ...[...new Map(run.tries.filter((t) => t.result === "skipped").map((t) => [`${t.action}|${t.reason}`, t])).values()].map(

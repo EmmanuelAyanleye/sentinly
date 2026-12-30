@@ -166,7 +166,7 @@ async function finish(repo: Repo, files: string, folder: string, docker: boolean
     tried: { actions: result.actions.length, roles: clean(result.roles), tries: result.tries.filter((t) => t.result !== "skipped").length },
     // An AI's body that got nothing isn't a sign that the action is safe: there may be others.
     untried: clean(untriedIn(result).map((u) => (tested.ideas?.tried.some((t) => t.result === "nothing" && t.action === u.action) ? { ...u, why: "only a body from the AI was tried, and nothing came of that one" } : u))),
-    limits: [...clean(sayNothingShown(second.lock.entries)), ...copyLimits(result).map(forContribute)],
+    limits: [...clean(sayNothingShown(second.lock.entries, false)), ...copyLimits(result).map(forContribute)],
     rules: clean(known.rules),
     reports,
     ...(unchecked ? { unchecked } : {}),
@@ -203,7 +203,7 @@ export function formatContribute(o: ContributeOutcome): string {
     for (const u of o.unsettled) lines.push(`  ${u.n}. ${u.sentence} ${u.kind === "role" ? `Fine if ${u.about} is staff.` : u.kind === "field" ? `Fine if anybody may choose ${u.about}.` : u.kind === "public" ? "Fine if that's meant to be public." : u.kind === "shared" ? "The app's own list shows it to everyone signed in. Fine if that's meant." : "Fine if that's meant for everyone signed in."}`);
   }
   if (o.untried.length) {
-    lines.push("", `${many(o.untried.length, "action")} Sentinly is unsure about, because nobody it signed in as got through. There may be a hole in ${o.untried.length === 1 ? "it" : "them"}`);
+    lines.push("", `${many(o.untried.length, "action")} Sentinly is unsure about, because it saw nobody it signed in as get through. There may be a hole in ${o.untried.length === 1 ? "it" : "them"}`);
     for (const u of o.untried.slice(0, 10)) lines.push(`  - ${u.action}: ${u.why}`);
     if (o.untried.length > 10) lines.push(`  - and ${o.untried.length - 10} more, in the results`);
   }

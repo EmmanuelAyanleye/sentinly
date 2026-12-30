@@ -10,7 +10,7 @@ import { TEST_EMAIL_DOMAIN, usernameOf } from "../auth/test-email.js";
 import { guessResources, isHealth, nameApart, readRoles, thingOf, type Route } from "../commands/init.js";
 import type { Decision } from "../config/assumptions.js";
 import type { AuthConfig, Config } from "../config/schema.js";
-import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
+import { HttpClient, joinUrl, sayDepth, whyUnread, type HttpResponse } from "../http.js";
 import { rememberSecret, snippet } from "../secrets.js";
 import type { RouteBody } from "./bodies.js";
 import type { Copy } from "./copy.js";
@@ -141,7 +141,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
     else if (cookie) csrf = { from, cookie, header: d.csrf.header };
   }
   const guard = async (): Promise<Record<string, string>> => (csrf ? csrfHeaders(csrf, await fetchCsrf(http, base, csrf)) : {});
-  const answerOf = (res: HttpResponse) => ({ status: res.status, text: res.text, json: res.json });
+  const answerOf = (res: HttpResponse) => ({ status: res.status, text: res.text, json: res.json, ...(res.tooDeep ? { tooDeep: res.tooDeep } : {}) });
 
   // 3. Sign up. The values are placeholders, so each account gets its own.
   let n = 0;
@@ -201,7 +201,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   if (res.status < 200 || res.status > 399) throw new ExploreError(`signing in with ${loginRoute} answered ${res.status} ${snippet(res.text)}`.trim());
   const tokenField = tokenFieldOf(res.json);
   const session = setCookies(res.headers).split("; ").filter((c) => c && !/^[^=]*(csrf|xsrf)/i.test(c));
-  if (!tokenField && !session.length) throw new ExploreError(`${loginRoute} worked, but gave back no cookie or token to stay signed in with`);
+  if (!tokenField && !session.length) throw new ExploreError(`${loginRoute} worked, but gave back no cookie or token to stay signed in with${whyUnread(res)}`);
   const shared = { login: loginRoute, body: loginBody, encoding: "json" as const, ...(csrf ? { csrf } : {}) };
   const auth: Found["auth"] = session.length || !tokenField ? { type: "cookie", ...shared } : { type: "token", ...shared, token_field: tokenField, header: "Authorization", scheme: "Bearer" };
   let me = await signIn(http, base, auth, first);
@@ -284,7 +284,10 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
       const v = idField ? readField(made.json, idField) : undefined;
       if (typeof v === "string" || typeof v === "number") id = v;
     }
-    if (id === undefined) continue;
+    if (id === undefined) {
+      if (made.tooDeep) log(`${route} made something, but its answer is ${sayDepth(made.tooDeep)}. So there's no id to try the rest of its routes with`);
+      continue;
+    }
     own.set(type.name, [...parentIds, id]);
     used.add(route);
     found.resources[type.name] = {

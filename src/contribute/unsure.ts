@@ -1,6 +1,6 @@
 // What a run can't vouch for. Finding nothing in what couldn't be tried isn't the same as finding it clean.
 import { thingOf } from "../report/hints.js";
-import { ANY_PAGE, SAME_PAGE } from "../run/answers.js";
+import { ANY_PAGE, SAME_PAGE, TOO_DEEP } from "../run/answers.js";
 import type { RunResult } from "../run/engine.js";
 import type { Finding } from "./prove.js";
 
@@ -30,6 +30,8 @@ function whyNobody(action: string, tries: Tried[]): string {
   const status = statuses(tries);
   if (all("skipped") || !status) return withoutAdvice(tries.find((t) => t.reason)?.reason ?? "");
   if (all("denied")) return `everybody was refused (${status})${theirs}`;
+  const deep = tries.find((t) => t.notes?.includes(TOO_DEEP));
+  if (deep) return deep.reason!;
   if (all("unclear")) return tries.some((t) => t.notes?.includes(ANY_PAGE)) ? `everybody got a page (${status}), and it may be the one any address gets` : `the app answered ${status} to everybody and nothing changed${own && `, not even ${own}`}`;
   return `the app answered ${status} to everybody${theirs}, so Sentinly may not know what it expects`;
 }

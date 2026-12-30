@@ -68,6 +68,8 @@ export function classifyAnswer(answer: HttpResponse, rules: DeniedRule[]): Resul
 
 /** The note on a try that got a page, when the app didn't say whether any address gets that one. */
 export const ANY_PAGE = "any_page";
+/** The note on a try that got JSON too deep to read. It got something, and there's no telling whose. */
+export const TOO_DEEP = "too_deep";
 /** Why a try that got a page counts as refused: any address gets that one. */
 export const SAME_PAGE = "answered with the page any address gets";
 

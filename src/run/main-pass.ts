@@ -6,9 +6,9 @@ import type { Session, TestAccount } from "../auth/accounts.js";
 import { fillPath, fillValue, readField, splitAction, readId, withFreshUnique, type Vars } from "../auth/template.js";
 import type { LoadedConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
-import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
+import { HttpClient, joinUrl, sayDepth, whyUnread, type HttpResponse } from "../http.js";
 import type { Journal } from "./journal.js";
-import { ANY_PAGE, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
+import { ANY_PAGE, TOO_DEEP, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
 import { classify, comparedFields, compareRecord, fieldsOf, findLeaks, holdsOf, type Marked, type Try, type TryRequest } from "./results.js";
 import { ACCOUNT, Things } from "./things.js";
@@ -234,7 +234,7 @@ export class MainPass {
     }
     const id = readId(answer.json, res.id_field, [resource]);
     if (!scalar(id)) {
-      this.log(`  ${res.create} answered without "${res.id_field}"; set resources.${resource}.id_field to where its id is`);
+      this.log(`  ${res.create} answered without "${res.id_field}"${whyUnread(answer) || `; set resources.${resource}.id_field to where its id is`}`);
       return undefined;
     }
     const ref: RecordRef = { resource, id, owner: owner.label, parentIds, copy };
@@ -605,7 +605,11 @@ export class MainPass {
       entry.fields = fieldsOf(answer.json);
       entry.leaks = findLeaks(`${answer.text}\n${headersText(answer.headers)}`, this.marked, exclude);
       if (entry.leaks.length) entry.theirs = theirFields(answer, this.marked, exclude);
-      if (entry.result === "allowed" && !entry.leaks.length) {
+      if (answer.tooDeep && entry.result === "allowed") {
+        entry.result = "unclear";
+        entry.notes = [TOO_DEEP];
+        entry.reason = `the answer (${answer.status}) is ${sayDepth(answer.tooDeep)}`;
+      } else if (entry.result === "allowed" && !entry.leaks.length) {
         const unknown = await this.isUnknownPage(action, options.as ?? caller, request, options.headers, answer);
         if (unknown) {
           entry.result = classify(404);
@@ -636,7 +640,7 @@ export class MainPass {
       if (caller && read && !action.public && isCacheable(answer) && !isLoginAnswer(answer) && !this.sameForEveryone(action.key, answer)) notes.push("cacheable");
       // A key can turn out to be nobody's own while it's being looked at.
       if (notes.length) entry.notes = [...new Set([...(entry.notes ?? []), ...notes])];
-      if (this.keepAnswers) entry.answer = answer.text.slice(0, 4000);
+      if (this.keepAnswers && !answer.tooDeep) entry.answer = answer.text.slice(0, 4000);
       if (this.keepAnswers && caller && request.method === "GET" && entry.result === "allowed") {
         const who = this.recordOwner(caller).label;
         const marks = this.marked.find((m) => m.label === who)?.marks ?? [];
@@ -809,7 +813,7 @@ export class MainPass {
     const who = as ?? this.sessions.get(rec.owner);
     if (!reader || !who) return undefined;
     const answer = await this.send(who, "GET", this.recordPath(reader, rec));
-    return answer ? { status: answer.status, json: answer.json } : undefined;
+    return answer && !answer.tooDeep ? { status: answer.status, json: answer.json } : undefined;
   }
 
   /**

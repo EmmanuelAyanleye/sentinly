@@ -3,6 +3,7 @@
 // a verdict: nothing here can call something a hole.
 import { randomBytes } from "node:crypto";
 import type { ZodType } from "zod";
+import { readJson } from "../http.js";
 import { plain } from "../said.js";
 import { redact } from "../secrets.js";
 import type { AiSettings } from "./settings.js";
@@ -154,11 +155,8 @@ function contentOf(text: string): string {
 export function jsonIn(text: string): unknown {
   // As a whole first: there may be a block of code inside the JSON too.
   for (const t of [text, text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1), /```(?:json)?\s*([\s\S]*?)```/.exec(text)?.[1] ?? ""]) {
-    try {
-      return JSON.parse(t);
-    } catch {
-      // the next way
-    }
+    const { json } = readJson(t);
+    if (json !== undefined) return json;
   }
   return undefined;
 }

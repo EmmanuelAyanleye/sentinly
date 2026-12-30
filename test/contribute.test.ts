@@ -177,7 +177,7 @@ describe("sentinly contribute", () => {
     expect(o).toMatchObject({ exit: 0, untried: [{ action: "POST /notes/{id}/sticker", why: "Sentinly couldn't work out what it expects" }] });
     const text = formatContribute(o);
     expect(text).not.toContain("No holes found");
-    expect(text).toMatch(/Unsure: no hole proved for sure\n\n1 action Sentinly is unsure about, because nobody it signed in as got through\. There may be a hole in it\n {2}- POST \/notes\/\{id\}\/sticker: Sentinly couldn't work out what it expects\n/);
+    expect(text).toMatch(/Unsure: no hole proved for sure\n\n1 action Sentinly is unsure about, because it saw nobody it signed in as get through\. There may be a hole in it\n {2}- POST \/notes\/\{id\}\/sticker: Sentinly couldn't work out what it expects\n/);
   });
 
   it("nor when nobody got through an action, its owner included", async () => {
