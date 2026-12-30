@@ -174,6 +174,13 @@ server.listen`)), env: {}, yes: true, keepAnswers: true, detail: (l) => void ask
     expect(o.map!.written.lock.entries.find((e) => e.action === "DELETE /tasks/{id}" && e.target === "other")).toMatchObject({ colour: "red" });
   }, 60_000);
 
+  it("and is gone while it's worked out stops there, and names the request before that", async () => {
+    // The first of two routes it has to work out takes the app with it.
+    const route = (path: string, then: string) => `app.post("${path}", (req, res) => { if (!req.user) return res.json(401, {}); const { word } = req.body; if (!word) return res.json(400, { error: "word is needed" }); ${then} });\n`;
+    const dir = smallApp(TASKS().replace("server.listen", `${route("/reports", "process.exit(1);")}${route("/summaries", "res.json(200, {});")}server.listen`));
+    await expect(runAuto({ cwd: dir, env: {}, yes: true })).rejects.toThrow(/couldn't work your app out by itself: [^\n]*nothing listens at \S+ any more, and the last request before that was POST \/reports, where the app closed the connection without answering/);
+  }, 60_000);
+
   it("and is gone after it says what wasn't tested, and is never called clean", async () => {
     // No hole in it, and it falls over when a task is printed.
     const main = TASKS().replace("const at = tasks.findIndex((t) => t && t.id === Number(req.params.id));", "const at = tasks.findIndex((t) => t && t.id === Number(req.params.id) && t.owner === req.user.id);");
