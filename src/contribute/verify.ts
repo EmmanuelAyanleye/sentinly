@@ -6,6 +6,7 @@ import { partsOf, ruleSentence, sentence, listed, thingOf } from "../report/hint
 import type { RunResult } from "../run/engine.js";
 import type { Sent, Try } from "../run/results.js";
 import type { GotFields } from "../run/things.js";
+import { inline } from "./markdown.js";
 import type { Finding, Proof } from "./prove.js";
 import { stillGets, withoutExposed, type Still } from "./still.js";
 
@@ -206,7 +207,7 @@ function sayTry(t: Try | undefined, stuck: string[] = []): string {
   if (t.result === "skipped") return "not tried";
   if (t.did) return t.did;
   const what = t.result === "allowed" ? "allowed" : ["denied", "rejected", "other"].includes(t.result) ? "refused" : t.result === "error" ? "failed" : "no clear answer";
-  const fields = t.result === "allowed" && stuck.length ? `, and ${stuck.map((f) => `\`${f}\``).join(" and ")} ${stuck.every((f) => t.stuck?.includes(f)) ? "stuck" : t.shows && !stuck.every((f) => t.shows!.includes(f)) ? "can't be seen in the answers any more" : "didn't stick"}` : "";
+  const fields = t.result === "allowed" && stuck.length ? `, and ${listOf(stuck)} ${stuck.every((f) => t.stuck?.includes(f)) ? "stuck" : t.shows && !stuck.every((f) => t.shows!.includes(f)) ? "can't be seen in the answers any more" : "didn't stick"}` : "";
   const after = !fields && t.readBack && CHANGED[t.readBack] ? `, and ${CHANGED[t.readBack]}` : "";
   return `${what}${t.status ? ` (${t.status})` : ""}${fields}${after}`;
 }
@@ -225,14 +226,14 @@ export function rowsFor(found: Finding, before: RunResult, after: RunResult, aga
   const caller = !the || the.role === "anonymous" ? "Signed out" : `As ${the.caller}`;
   const whose = the?.targetOwner && the.targetOwner !== the.caller ? ` on ${e.op ? "a document" : `the ${noun}`} of ${the.targetOwner}` : "";
   const extra = e.stuck?.length ? (/^(removes$|half$|stops:)/.test(e.pass) ? ` without ${listOf(e.stuck)}` : ` with ${listOf(e.stuck)}${e.op ? "" : " added"}`) : e.pass === "extras" ? " with fields nobody named" : "";
-  row(`${caller}, \`${e.action}\`${whose}${extra}`, (t) => tryKey(t) === entryKey(e), e.op ? [] : (e.stuck ?? []), e.result);
+  row(`${caller}, ${inline(e.action)}${whose}${extra}`, (t) => tryKey(t) === entryKey(e), e.op ? [] : (e.stuck ?? []), e.result);
   // The very same request, where there was one.
   const at = sentOf(found, before).findIndex((s) => s.key === entryKey(e));
   const status = again?.[at];
   if (rows[0] && status !== undefined) rows[0].after = `${status === 200 ? "allowed" : status === 403 ? "refused" : "no clear answer"} (${status})`;
   // The person it's meant for still has to get through.
   const theirs = (t: Try) => t.action === e.action && t.target === "own" && t.pass === "main" && t.role !== "anonymous";
-  if (e.target !== "none") row(`The owner, \`${e.action}\`${e.op ? "" : ` on their own ${noun}`}`, theirs);
+  if (e.target !== "none") row(`The owner, ${inline(e.action)}${e.op ? "" : ` on their own ${noun}`}`, theirs);
   // A 200 says little about a read: was it still theirs?
   const [had, has] = [pick(before, theirs, "allowed"), pick(after, theirs, "allowed")];
   if (e.target !== "none" && has?.result === "allowed") {
@@ -242,4 +243,4 @@ export function rowsFor(found: Finding, before: RunResult, after: RunResult, aga
   }
   return rows;
 }
-const listOf = (all: string[]): string => all.map((f) => `\`${f}\``).join(" and ");
+const listOf = (all: string[]): string => all.map(inline).join(" and ");

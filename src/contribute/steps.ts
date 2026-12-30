@@ -9,6 +9,7 @@ import type { LockEntry } from "../lock/entries.js";
 import { article, partsOf } from "../report/hints.js";
 import type { RunResult } from "../run/engine.js";
 import type { Try } from "../run/results.js";
+import { block } from "./markdown.js";
 
 export interface StepLine {
   /** In words. */
@@ -350,4 +351,4 @@ export function ruleSteps({ entry, found, install = [] }: Pick<StepsInput, "entr
 }
 
 export const stepsToText = (steps: Steps): string =>
-  steps.lines.map((l, i) => `${i + 1}. ${l.say}${l.code ? `\n\n   \`\`\`bash\n${l.code.split("\n").map((c) => `   ${c}`).join("\n")}\n   \`\`\`\n` : ""}`).join("\n");
+  steps.lines.map((l, i) => `${i + 1}. ${l.say}${l.code ? `\n\n${block(l.code, "bash").split("\n").map((c) => `   ${c}`).join("\n")}\n` : ""}`).join("\n");

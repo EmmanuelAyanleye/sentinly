@@ -6,6 +6,7 @@ import { article, listed, partsOf, ruleSentence, sentence, thingOf } from "../re
 import type { Shown } from "../firebase/backend.js";
 import type { Try } from "../run/results.js";
 import type { Finding } from "./prove.js";
+import { block, closed, inline } from "./markdown.js";
 import { readable, shownAnswer, stepsToText, type Steps } from "./steps.js";
 
 export interface Draft {
@@ -94,7 +95,7 @@ export function whatsWrong(f: Finding, roles: string[]): string {
   const { noun, tail } = partsOf(e.action);
   if (e.role === "broken_token") return `${e.action} accepts a sign-in token that was changed (${role(e.pass.split(":")[1] ?? "tampered")}).`;
   const stuck = [...new Set(f.entries.flatMap((x) => x.stuck ?? []))].sort();
-  if (stuck.length) return `${who} can set ${listed(stuck.map((x) => `\`${x}\``))} by adding ${stuck.length > 1 ? "them" : "it"} to ${e.action}.`;
+  if (stuck.length) return `${who} can set ${listed(stuck.map(inline))} by adding ${stuck.length > 1 ? "them" : "it"} to ${e.action}.`;
   if (!/\{/.test(path) || e.target === "none") {
     if (!e.leaks.length) return /any website/.test(e.why) ? `Any website can call ${e.action} as the user who's visiting it.` : `${who} can use ${e.action}.`;
     const fields = fieldsOf(e);
@@ -118,14 +119,14 @@ function whyItMatters(f: Finding, input: DraftInput): string {
   const [kind, fn] = [e.pass.split(":")[0]!, e.pass.slice(e.pass.indexOf(":") + 1)];
   if (kind === "fakes") return `Whoever reads it sees it as from somebody who never wrote it, and the rules don't let anybody write that there themselves.${input.found?.shown?.open ? " It can be read without an account." : ""} Anyone who can sign up can do this.`;
   if (kind === "stops" || kind === "breaks") return `One such ${noun} is enough. It stays where it is, so ${fn} fails on it again the next time it runs, and does nothing for anybody until somebody finds it and takes it out. Anyone who can sign up can do this.`;
-  if (stuck.length && !e.op) out.push(`The app is meant to decide ${stuck.length > 1 ? "those fields" : `\`${stuck[0]}\``}, and here whoever sends the request does. Whatever it goes by ${stuck.length > 1 ? "them" : "it"} for is open to anyone who can send this.`);
+  if (stuck.length && !e.op) out.push(`The app is meant to decide ${stuck.length > 1 ? "those fields" : inline(stuck[0]!)}, and here whoever sends the request does. Whatever it goes by ${stuck.length > 1 ? "them" : "it"} for is open to anyone who can send this.`);
   else if (e.pass.startsWith("new_role:")) out.push(`Whatever the app lets ${article(role(e.pass.slice(9)))} ${role(e.pass.slice(9))} do, anybody with an account can do too.`);
-  else if (e.pass === "removes") out.push(`The rules are there to keep ${stuck.length > 1 ? "those fields" : `\`${stuck[0]}\``} as ${stuck.length > 1 ? "they are" : "it is"}. Without ${stuck.length > 1 ? "them" : "it"}, whatever the app goes by ${stuck.length > 1 ? "them" : "it"} for no longer happens for that record.`);
+  else if (e.pass === "removes") out.push(`The rules are there to keep ${stuck.length > 1 ? "those fields" : inline(stuck[0]!)} as ${stuck.length > 1 ? "they are" : "it is"}. Without ${stuck.length > 1 ? "them" : "it"}, whatever the app goes by ${stuck.length > 1 ? "them" : "it"} for no longer happens for that record.`);
   else if (e.target === "own" && writes) out.push("The person sending it decides something that the rules mean to decide.");
   else if (writes) out.push(`Somebody else can change or remove what isn't theirs, and nothing tells the owner.`);
   else {
     const fields = fieldsOf(e);
-    out.push(`${fields.length && fields.length < 6 ? `What comes back includes ${listed(fields.map((x) => `\`${x}\``))}, which` : "What comes back"} belongs to somebody else.`);
+    out.push(`${fields.length && fields.length < 6 ? `What comes back includes ${listed(fields.map(inline))}, which` : "What comes back"} belongs to somebody else.`);
   }
   // How hard it is to get to: only from the ids this run saw.
   const id = !e.op && /\{/.test(e.action) && e.target.startsWith("other") ? input.found?.request.path.split("?")[0]!.split("/").at(splitAction(e.action).path.split("/").map((s) => s.startsWith("{")).lastIndexOf(true)) : undefined;
@@ -141,12 +142,12 @@ function theFix(input: DraftInput): string {
   const rule = f.rule;
   const [kind, fn] = [f.entries[0]!.pass.split(":")[0]!, f.entries[0]!.pass.slice(f.entries[0]!.pass.indexOf(":") + 1)];
   const at = input.found?.shown?.at;
-  const inFile = at ? ` (\`${at.file}\` line ${at.line})` : "";
-  const inCode = kind === "fakes" ? `\n\nAnd in \`${fn}\`${inFile}, write the fields it needs one by one, and not all that's in the record.` : kind === "stops" || kind === "breaks" ? `\n\nAnd have \`${fn}\`${inFile} go on with the next one when it can't use a record, so one of them can't hold up the rest.` : "";
-  if (rule) return `In \`${rule.file}\` line ${rule.line}, which now says \`${rule.allow}\`:${rule.fix.includes("\n") || /^allow\b/.test(rule.fix) ? `\n\n\`\`\`\n${rule.fix}\n\`\`\`` : ` ${rule.fix}`}${inCode}`;
+  const inFile = at ? ` (${inline(at.file)} line ${at.line})` : "";
+  const inCode = kind === "fakes" ? `\n\nAnd in ${inline(fn)}${inFile}, write the fields it needs one by one, and not all that's in the record.` : kind === "stops" || kind === "breaks" ? `\n\nAnd have ${inline(fn)}${inFile} go on with the next one when it can't use a record, so one of them can't hold up the rest.` : "";
+  if (rule) return `In ${inline(rule.file)} line ${rule.line}, which now says ${inline(rule.allow)}:${rule.fix.includes("\n") || /^allow\b/.test(rule.fix) ? `\n\n${block(rule.fix)}` : ` ${rule.fix}`}${inCode}`;
   // What's for somebody's own sentinly.yml is no use to a maintainer.
   const hint = f.hint.split(/(?<=\.)\s+/).filter((s) => !/sentinly/i.test(s)).join(" ") || "Check who's asking before answering.";
-  return `${hint}${place ? ` The route is in \`${place.file}\` line ${place.line}.` : ""}`;
+  return `${hint}${place ? ` The route is in ${inline(place.file)} line ${place.line}.` : ""}`;
 }
 
 export function makeDraft(input: DraftInput): Draft {
@@ -158,7 +159,7 @@ export function makeDraft(input: DraftInput): Draft {
   const caller = !found || found.role === "anonymous" ? "someone signed out" : found.caller;
   const after = found?.readBack === "gone" ? " Reading it again as its owner, it's gone." : found?.readBack === "changed" ? " Reading it again as its owner, it's changed." : "";
   const status = found?.status ?? e.status;
-  const proof = found?.shown ? shownBy(found.shown) : [`The request, as ${caller}${found?.targetOwner && found.targetOwner !== found.caller ? `, for a record of ${found.targetOwner}` : ""}:`, "", "```", request, "```", "", `The answer was ${status ?? "a yes"}${answer ? ":" : ", with nothing in it."}${answer ? "" : after}`, ...(answer ? ["", "```", answer, "```", ...(after ? ["", after.trim()] : [])] : []), "", `It went the same way twice, each time ${e.op ? "in a fresh copy of Firebase's local emulator" : "on a fresh copy of the app"} with test accounts.`].join("\n");
+  const proof = found?.shown ? shownBy(found.shown) : [`The request, as ${caller}${found?.targetOwner && found.targetOwner !== found.caller ? `, for a record of ${found.targetOwner}` : ""}:`, "", block(request), "", `The answer was ${status ?? "a yes"}${answer ? ":" : ", with nothing in it."}${answer ? "" : after}`, ...(answer ? ["", block(answer), ...(after ? ["", after.trim()] : [])] : []), "", `It went the same way twice, each time ${e.op ? "in a fresh copy of Firebase's local emulator" : "on a fresh copy of the app"} with test accounts.`].join("\n");
   return {
     title: (wrong.length > 110 ? `${wrong.slice(0, 107).trimEnd()}...` : wrong).replace(/(?<!\.)\.$/, ""),
     wrong,
@@ -171,17 +172,17 @@ export function makeDraft(input: DraftInput): Draft {
   };
 }
 
-const code = (o: unknown): string => `\`\`\`\n${readable(JSON.stringify(o, null, 2))}\n\`\`\``;
+const code = (o: unknown): string => block(readable(JSON.stringify(o, null, 2)));
 
 /** What a function did with a record, from beginning to end. */
 function shownBy(s: Shown): string {
   const place = (path: string) => path.split("/").slice(0, -1).join("/");
   return [
-    `Somebody signed in as \`${s.bad.path.split("/").at(-1)}\` added this to \`${place(s.bad.path)}\`, and the rules took it:`,
+    `Somebody signed in as ${inline(s.bad.path.split("/").at(-1)!)} added this to ${inline(place(s.bad.path))}, and the rules took it:`,
     code(s.bad.fields),
     ...(s.wrote
-      ? [`Then \`${s.run}\` ran, and wrote \`${s.wrote.path}\`${s.open ? ", which anybody can read" : ", which other people can read"}:`, code(s.wrote.fields), `${listed((s.names ?? []).map((n) => `\`${n}\``))} ${(s.names ?? []).length > 1 ? "have" : "has"} the ID of somebody who had nothing to do with it. Writing the same there directly, the rules refused.`]
-      : [`Somebody else added an ordinary one, \`${s.good!.path}\`:`, code(s.good!.fields), `Then \`${s.run}\` ran, and failed: \`${(s.error ?? "").replace(/`/g, "'")}\``, "It did nothing with the ordinary one, and nothing the next time it ran either. Without the first record, it handles it."]),
+      ? [`Then ${inline(s.run)} ran, and wrote ${inline(s.wrote.path)}${s.open ? ", which anybody can read" : ", which other people can read"}:`, code(s.wrote.fields), `${listed((s.names ?? []).map(inline))} ${(s.names ?? []).length > 1 ? "have" : "has"} the ID of somebody who had nothing to do with it. Writing the same there directly, the rules refused.`]
+      : [`Somebody else added an ordinary one, ${inline(s.good!.path)}:`, code(s.good!.fields), `Then ${inline(s.run)} ran, and failed: ${inline(s.error ?? "")}`, "It did nothing with the ordinary one, and nothing the next time it ran either. Without the first record, it handles it."]),
     "It went the same way twice, each time with the project's own functions and rules in a fresh copy of Firebase's local emulator, and test accounts.",
   ].join("\n\n");
 }
@@ -190,12 +191,12 @@ function shownBy(s: Shown): string {
 export const inWords = (d: Draft, words: Pick<Draft, "wrong" | "matters" | "fix">, ai: string): Draft => ({ ...d, wrong: words.wrong, matters: words.matters, fix: words.fix, credit: `${d.credit} An AI (${ai}) helped with the wording and the suggested fix.`, ai });
 
 /** The draft in one piece, for an issue or an email. */
-export const draftText = (d: Draft): string => [d.wrong, "## Steps to see it", stepsToText(d.steps).trimEnd(), "## The request and the answer", d.proof, "## Why it matters", d.matters, "## Suggested fix", d.fix, d.credit].join("\n\n");
+export const draftText = (d: Draft): string => [d.wrong, "## Steps to see it", stepsToText(d.steps).trimEnd(), "## The request and the answer", d.proof, "## Why it matters", closed(d.matters), "## Suggested fix", closed(d.fix), d.credit].join("\n\n");
 
 /** For the four boxes of GitHub's private form. */
 export const draftBoxes = (d: Draft): Array<{ box: string; text: string }> => [
   { box: "Summary", text: d.wrong },
-  { box: "Details", text: `${d.fix}\n\n${d.credit}` },
+  { box: "Details", text: `${closed(d.fix)}\n\n${d.credit}` },
   { box: "Proof of concept", text: `${stepsToText(d.steps).trimEnd()}\n\n${d.proof}` },
   { box: "Impact", text: d.matters },
 ];
