@@ -55,6 +55,12 @@ describe("where a field came from", () => {
     both.note("user 1", "tasks/1", { title: "the same" });
     expect(both.in({ text: "", json: { title: "the same" } }, "/notes/1", "user 1", "notes/1").title!.of).toBeUndefined();
     expect(a.get({ customer: a.invoice.customer }, `/api/invoices?q=${a.invoice.customer}`).customer).not.toHaveProperty("of");
+    // Nor one without a mark.
+    const parcel = new Things();
+    parcel.note("user 1", "parcels/7", { zone: "north-7" }, true);
+    const zone = (path: string) => parcel.in({ text: "", json: { zone: "north-7" } }, path, "user 1", "parcels/7").zone;
+    expect(zone("/parcels/7")).toMatchObject({ of: IT, sent: true });
+    expect(zone("/zones/north-7/parcels/7")).not.toHaveProperty("of");
     // Somebody else's things aren't this account's.
     expect(both.in({ text: "", json: { title: "the same" } }, "/x", "user 2", undefined).title!.of).toBeUndefined();
   });
@@ -78,6 +84,12 @@ describe("where a field came from", () => {
     const got = a.get([{ customer: "somebody else's", secret: "x" }, a.invoice], "/api/invoices", "");
     expect(got["[].customer"]).toEqual({ of: "invoices", sent: true });
     expect(got["[].secret"]).toBeUndefined();
+  });
+
+  it("only goes so far into an answer with a great many fields", () => {
+    const many = a.get(Object.fromEntries(Array.from({ length: 3000 }, (_, i) => [`field_${String.fromCharCode(97 + (i % 26))}${i}`, i])));
+    expect(Object.keys(many).length).toBeLessThanOrEqual(400);
+    expect(Object.keys(many).length).toBeGreaterThan(0);
   });
 
   it("never holds a value", () => {
@@ -135,6 +147,12 @@ describe("the owner's own read, after a fix", () => {
     expect(now(() => ({ id: "x", live: true }), meter(40))).toEqual({ how: "partly", missing: ["count"], changed: [] });
   });
 
+  it("doesn't take the same words for the same thing beside a field that was never there", () => {
+    const [was, status] = [() => ({ id: "x", count: 40, live: true }), () => ({ id: "x", live: true, status: "on hold" })];
+    expect(now(status, was)).toEqual({ how: "other" });
+    expect(now(() => ({ ...was(), status: "on hold" }), was)).toEqual({ how: "unsure" });
+  });
+
   it("only counts what was there every time", () => {
     const once = { ...a.get(a.invoice), seen: { print: "1" } };
     expect(stillGets([once, b.get(b.invoice)], c.get(c.invoice))).toEqual({ how: "same" });
@@ -186,6 +204,7 @@ describe("each of the owner's records, read as soon as it was made", () => {
     ["another one of theirs", (_r, i, all) => all[(i + 1) % 3], { how: "other" }],
     ["another one, under the id that was asked for", (r, i, all) => ({ ...all[(i + 1) % 3], id: r.id }), partly([], ["done", "level"])],
     ["an id nobody has", (r) => ({ ...r, id: "0000" }), partly([], ["id"])],
+    ["another one's id on it", (r, i, all) => ({ ...r, id: all[(i + 1) % 3]!.id }), partly([], ["id"])],
     ["somebody else's id on it", (r) => ({ ...r, user_id: "0000" }), partly([], ["user_id"])],
     ["an id it links to that isn't theirs", (r) => ({ ...r, note_id: "0000" }), partly([], ["note_id"])],
     ["another value in what the app sets", (r) => ({ ...r, paid: 1 }), partly([], ["paid"])],
@@ -214,12 +233,17 @@ describe("each of the owner's records, read as soon as it was made", () => {
 
   it("doesn't take the date, or what the app picks by itself, for a changed value", () => {
     expect(after((r) => ({ ...r, made_at: "2027-01-02" }))[0]).toEqual({ how: "same" });
+    // Tested today and yesterday, and fixed tomorrow.
+    const on = (day: string): Show => (r) => ({ ...r, made_at: undefined, day, shown: `on ${day}` });
+    expect(after(on("2026-12-31"), on("2026-12-30"))[0]).toEqual({ how: "same" });
     // It came out the same twice, by chance. Now it doesn't, not even from one run to the next.
     let n = 0;
     expect(after((r) => ({ ...r, state: `pick ${n++}` }))[0]).toEqual({ how: "same" });
     const runs = [three("a", make("a"), sent, real), three("b", make("b"), sent, real)];
     // One run isn't enough to say so either.
     expect(compareReads(runs, [three("c", make("c"), sent, (r) => ({ ...r, paid: 1 }))])).toEqual([{ how: "same" }]);
+    // For what Sentinly saved there itself, it is.
+    expect(compareReads(runs, [three("c", make("c"), sent, (r, i, all) => ({ ...r, level: all[(i + 1) % 3]!.level }))])).toEqual([partly([], ["level"])]);
     expect(compareReads([{}, {}], [{}])).toEqual([undefined]);
   });
 });

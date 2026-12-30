@@ -49,7 +49,7 @@ describe("three of everybody's own records", () => {
   it("are each read before anything else is tried, and aren't all alike", async () => {
     const task = entriesOf(await run(true)).find((e) => e.action === "GET /tasks/{id}" && e.target === "own" && e.role === "member" && e.pass === "main")!;
     expect(task.fresh).toHaveLength(3);
-    for (const one of task.fresh!) expect(one).toMatchObject({ "task.id": { id: true, asked: true }, "task.title": { of: IT }, "task.hours": { kept: true } });
+    for (const one of task.fresh!) expect(one).toMatchObject({ "task.id": { id: true, asked: true }, "task.title": { of: IT, tells: true }, "task.hours": { kept: true } });
     expect(new Set(task.fresh!.map((one) => one!["task.hours"]!.print)).size).toBe(3);
   }, 60_000);
 
