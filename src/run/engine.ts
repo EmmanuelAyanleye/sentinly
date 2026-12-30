@@ -68,6 +68,8 @@ export interface RunResult {
   partly?: Array<{ action: string; reason: string }>;
   /** Parts of the project this kind of run doesn't test, in sentences. */
   notTested?: string[];
+  /** The app was gone before the run was over, and why. What came after wasn't tried. */
+  gone?: string;
   /** What Firebase says is wrong in the rules, though it takes them. */
   warnings?: string[];
   /** Other services the throwaway copy tried to reach, and was kept from. */
@@ -379,6 +381,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
     skipped: [...map.skipped.map((s) => ({ action: s.key, reason: s.reason })), ...pass.skipped].sort((a, b) =>
       a.action < b.action ? -1 : a.action > b.action ? 1 : 0,
     ),
+    ...(pass.gone ? { gone: pass.gone } : {}),
     ...(pass.partly.length ? { partly: [...pass.partly] } : {}),
     ...(((fresh) => (fresh.length ? { fresh } : {}))(found.fresh.filter((a) => actionInScope(scope, a)))),
     ...(config.roles_not_tried.length ? { rolesNotTried: config.roles_not_tried } : {}),

@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { LoadedConfig } from "../config/load.js";
 import { signupGivesRole, signupRoleOf, type Config } from "../config/schema.js";
-import { HttpClient, joinUrl, whyUnread } from "../http.js";
+import { during, HttpClient, joinUrl, whyUnread } from "../http.js";
 import { signupPassword } from "../run/keys.js";
 import { rememberSecret, snippet } from "../secrets.js";
 import { makeDjangoAccounts, removeDjangoAccounts } from "../helpers/django.js";
@@ -140,10 +140,10 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
     const create = splitAction(t.create!);
     for (const tenant of [1, 2] as const) {
       const vars = { marker: `sentinly-org-${tenant}-${runId}`, tenant };
-      const res = await http.request(create.method, joinUrl(base, fillPath(create.path, vars)), {
+      const res = await during(`Creating test organisation ${tenant}`, http.request(create.method, joinUrl(base, fillPath(create.path, vars)), {
         headers: await asAdmin(),
         body: fillValue(t.body, vars),
-      });
+      }));
       if (!ok(res.status)) {
         throw new AccountsError(`Creating test organisation ${tenant} with ${t.create} answered ${res.status} ${snippet(res.text)}`);
       }
@@ -175,10 +175,10 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
           throw err;
         }
       }
-      const res = await http.request(signup.method, joinUrl(base, fillPath(signup.path, vars)), {
+      const res = await during(`Signing up ${who}`, http.request(signup.method, joinUrl(base, fillPath(signup.path, vars)), {
         body: fillValue(acc.signup_body, vars),
         ...(own ? { headers: own } : {}),
-      });
+      }));
       if (!ok(res.status)) {
         throw new AccountsError(`Signing up ${who} with ${acc.signup} answered ${res.status} ${snippet(res.text)}`);
       }
@@ -195,10 +195,10 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
         if (!acc.set_role) throw new AccountsError(`accounts.set_role is needed to give ${who} its role`);
         const setRole = splitAction(acc.set_role);
         const roleVars = { ...vars, user_id: userId };
-        const roleRes = await http.request(setRole.method, joinUrl(base, fillPath(setRole.path, roleVars)), {
+        const roleRes = await during(`Giving ${who} its role`, http.request(setRole.method, joinUrl(base, fillPath(setRole.path, roleVars)), {
           headers: await asAdmin(),
           body: fillValue(roleBody ?? acc.set_role_body ?? {}, roleVars),
-        });
+        }));
         if (!ok(roleRes.status)) {
           throw new AccountsError(`Giving ${who} its role with ${acc.set_role} answered ${roleRes.status}`);
         }
@@ -225,10 +225,10 @@ async function makeKeys(loaded: LoadedConfig, http: HttpClient, accounts: TestAc
         throw new AccountsError(`${owner.label} couldn't sign in to make a ${role} key: ${(err as Error).message}`);
       }
       const vars = { role, user_id: owner.userId ?? "", email: owner.email ?? "" };
-      const res = await http.request(create.method, joinUrl(config.app.url, fillPath(create.path, vars)), {
+      const res = await during(`Making a ${role} key for ${owner.label}`, http.request(create.method, joinUrl(config.app.url, fillPath(create.path, vars)), {
         headers,
         body: fillValue(key.body, vars),
-      });
+      }));
       if (!ok(res.status)) {
         throw new AccountsError(`Making a ${role} key for ${owner.label} with ${key.create} answered ${res.status} ${snippet(res.text)}`);
       }
@@ -348,7 +348,7 @@ export async function signInAll(
   for (const account of accounts) {
     try {
       const headers =
-        keyHeaders(loaded.config, account) ?? (await signIn(http, loaded.config.app.url, loaded.config.auth, account));
+        keyHeaders(loaded.config, account) ?? (await during(`Signing in ${account.label}`, signIn(http, loaded.config.app.url, loaded.config.auth, account)));
       sessions.push({ ...account, headers });
     } catch (err) {
       if (!(err instanceof SignInError)) throw err;

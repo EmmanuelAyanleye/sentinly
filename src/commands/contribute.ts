@@ -41,6 +41,8 @@ export interface ContributeOutcome extends Proof {
   tried: { actions: number; roles: string[]; tries: number };
   /** What nobody got through, and why. There may be a hole in it. */
   untried: Untried[];
+  /** The app was gone before a run was over, and why. */
+  gone?: string;
   /** What wasn't tested, in sentences. */
   limits: string[];
   /** What the project asks of contributors. */
@@ -164,9 +166,10 @@ async function finish(repo: Repo, files: string, folder: string, docker: boolean
     firebase: second.firebase,
     ...proof,
     tried: { actions: result.actions.length, roles: clean(result.roles), tries: result.tries.filter((t) => t.result !== "skipped").length },
+    ...(first.result.gone || result.gone ? { gone: clean((first.result.gone ?? result.gone)!) } : {}),
     // An AI's body that got nothing isn't a sign that the action is safe: there may be others.
     untried: clean(untriedIn(result).map((u) => (tested.ideas?.tried.some((t) => t.result === "nothing" && t.action === u.action) ? { ...u, why: "only a body from the AI was tried, and nothing came of that one" } : u))),
-    limits: [...clean(sayNothingShown(second.lock.entries, false)), ...copyLimits(result).map(forContribute)],
+    limits: [...clean(sayNothingShown(second.lock.entries, false)), ...copyLimits({ ...result, ...(first.result.gone ? { gone: first.result.gone } : {}) }).map(forContribute)],
     rules: clean(known.rules),
     reports,
     ...(unchecked ? { unchecked } : {}),
@@ -197,7 +200,7 @@ export function formatContribute(o: ContributeOutcome): string {
     for (const r of o.reports.filter((x) => x.level === "hole")) lines.push(`  ${r.n}. ${r.sentence}${r.place ? `\n     ${r.place.file}:${r.place.line}` : ""}`);
     lines.push("", ...sayMarks(o.reports.filter((x) => x.level === "hole")), "");
     lines.push("Sentinly can't know what a project shares on purpose. Check each one against its README and docs first.");
-  } else lines.push(o.unsettled.length || o.untried.length || unsure.length ? "Unsure: no hole proved for sure" : "No holes found");
+  } else lines.push(o.unsettled.length || o.untried.length || unsure.length || o.gone ? "Unsure: no hole proved for sure" : "No holes found");
   if (o.unsettled.length) {
     lines.push("", `${many(o.unsettled.length, "result")} you'd have to judge: it works, both times, and it could be on purpose`);
     for (const u of o.unsettled) lines.push(`  ${u.n}. ${u.sentence} ${u.kind === "role" ? `Fine if ${u.about} is staff.` : u.kind === "field" ? `Fine if anybody may choose ${u.about}.` : u.kind === "public" ? "Fine if that's meant to be public." : u.kind === "shared" ? "The app's own list shows it to everyone signed in. Fine if that's meant." : "Fine if that's meant for everyone signed in."}`);

@@ -17,7 +17,7 @@ import { ensureTestDatabaseConfirmed, NotConfirmedError, type ConfirmOptions } f
 import { findBlanks } from "./init.js";
 import { ConfigError, loadConfig, type LoadedConfig } from "../config/load.js";
 import { checkLocalAddress, SafetyError } from "../config/safety.js";
-import { HttpClient, joinUrl, type FetchLike } from "../http.js";
+import { HttpClient, joinUrl, RequestError, type FetchLike } from "../http.js";
 
 export interface Check {
   name: string;
@@ -43,10 +43,8 @@ export interface DoctorResult {
 }
 
 function describeError(err: unknown): string {
-  const e = err as { name?: string; message?: string; cause?: { code?: string } };
-  if (e.name === "TimeoutError") return "it didn't answer within 10 seconds";
-  if (e.cause?.code === "ECONNREFUSED") return "nothing is listening there";
-  return e.message ?? String(err);
+  if (err instanceof RequestError) return err.down ? "nothing is listening there" : err.why;
+  return (err as Error).message ?? String(err);
 }
 
 async function checkActions(loaded: LoadedConfig, http: HttpClient, checks: Check[], helperActions: string[] = []): Promise<ActionMap | undefined> {

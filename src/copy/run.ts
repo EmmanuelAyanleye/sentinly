@@ -1,11 +1,18 @@
 // Running anything that needs the app on its own throwaway copy, when the config has `start`.
 import type { LoadedConfig } from "../config/load.js";
 import { checkStart, makeCopy, startCopy, UnguardedError, type Copy } from "./copy.js";
+import { RequestError } from "../http.js";
+import { whatFailed } from "../said.js";
+import { redact } from "../secrets.js";
 import { settingsFor, writeSettings } from "./settings.js";
 
+/** Finding nothing after the app was gone means nothing. */
+export const sayGone = (gone: string): string => `The app was gone before Sentinly was done, so what came after that wasn't tested: ${gone}. Look at that first, then run this again.`;
+
 /** What a run on the copy left untested, and what Sentinly couldn't watch, in sentences. */
-export function copyLimits(run: { refused?: string[]; blocked?: string[]; unwatched?: string[]; rolesNotTried?: string[]; notTested?: string[]; warnings?: string[]; partly?: Array<{ action: string }>; tries?: Array<{ op?: string; result?: string; status?: number }> }): string[] {
+export function copyLimits(run: { refused?: string[]; blocked?: string[]; unwatched?: string[]; rolesNotTried?: string[]; notTested?: string[]; warnings?: string[]; gone?: string; partly?: Array<{ action: string }>; tries?: Array<{ op?: string; result?: string; status?: number }> }): string[] {
   const lines: string[] = (run.notTested ?? []).map((s) => `Not tested: ${s}${/[.]$/.test(s) ? "" : "."}`);
+  if (run.gone) lines.unshift(sayGone(run.gone));
   if (run.warnings?.length) lines.unshift(`Firebase warns about your rules: ${run.warnings.slice(0, 5).join("; ")}.`);
   // For an API this is a detail. In rules it can mean the rule never works, or that Sentinly missed what it asks for.
   if (run.partly?.length && run.tries?.some((t) => t.op)) lines.push(`Nobody got through on ${run.partly.length} ${run.partly.length === 1 ? "action" : "actions"} your rules allow somebody. The report says which, so look at ${run.partly.length === 1 ? "it" : "those"} yourself.`);
@@ -19,6 +26,11 @@ export function copyLimits(run: { refused?: string[]; blocked?: string[]; unwatc
   if (run.blocked?.length) lines.push(`Your app tried to use ${some(run.blocked)}, outside the copy. It was stopped, so whatever needs ${them(run.blocked)} wasn't really tested.`);
   if (run.unwatched?.length) lines.push(`Your app also ran ${some(run.unwatched)}. Sentinly only watches Node.js code, so it can't say what ${them(run.unwatched)} did.`);
   return lines;
+}
+
+/** Nobody sees what the copy prints, so an error about a request it didn't answer brings the end of that. */
+export function withWhatItPrinted(err: unknown, copy: Pick<Copy, "output">): void {
+  if (err instanceof RequestError) err.printed ??= redact(whatFailed(copy.output()));
 }
 
 export async function withCopy<T>(loaded: LoadedConfig, log: (line: string) => void, run: (copy?: Copy) => Promise<T>): Promise<T> {
@@ -42,6 +54,7 @@ export async function withCopy<T>(loaded: LoadedConfig, log: (line: string) => v
   } catch (err) {
     // The run's own error would only be that the app stopped answering.
     if (copy?.problem() && !(err instanceof UnguardedError)) throw new UnguardedError(copy.problem());
+    if (copy) withWhatItPrinted(err, copy);
     throw err;
   } finally {
     // The lock and the report name the address in the file, never the copy's passing one.

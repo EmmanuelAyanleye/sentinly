@@ -1,0 +1,123 @@
+// A request of Sentinly's own that gets no answer: it says which one, what happened and what to do, and
+// it's never sent again without a word.
+import { readFileSync } from "node:fs";
+import { createServer, type RequestListener, type Server } from "node:http";
+import type { AddressInfo } from "node:net";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import { formatAuto, runAuto } from "../src/commands/auto.js";
+import { untriedIn } from "../src/contribute/unsure.js";
+import { during, HttpClient, RequestError } from "../src/http.js";
+import { smallApp, TASKS } from "./small-app.js";
+
+const open: Server[] = [];
+afterEach(() => open.splice(0).forEach((s) => (s.closeAllConnections(), s.close())));
+const serve = (does: RequestListener) =>
+  new Promise<string>((ok) => {
+    const s = createServer(does);
+    open.push(s);
+    s.listen(0, "127.0.0.1", () => ok(`http://127.0.0.1:${(s.address() as AddressInfo).port}`));
+  });
+const failed = async (sent: Promise<unknown>): Promise<RequestError> => {
+  const err = await sent.then(() => undefined, (e: unknown) => e);
+  expect(err).toBeInstanceOf(RequestError);
+  return err as RequestError;
+};
+
+describe("a request that gets no answer", () => {
+  it("says which one, what happened and what to do next", async () => {
+    const http = new HttpClient();
+    const at = await serve((req, res) => {
+      if (req.url === "/hangs") return;
+      if (req.url?.startsWith("/cut")) {
+        res.writeHead(200, { "Content-Length": "100" });
+        res.write("half");
+        setTimeout(() => res.destroy(), 20);
+      } else if (req.url === "/unreadable") {
+        res.writeHead(200, { "Content-Encoding": "gzip" });
+        res.end("not gzip");
+      } else req.socket.destroy();
+    });
+    const crash = await failed(http.request("POST", `${at}/login?token=abc`));
+    expect(crash.message).toBe("POST /login got no answer: the app closed the connection without answering. Sentinly didn't send it a second time, because it may have changed something. The app may have crashed on it. Look at what the app printed, and at the code of that route. Then run this again.");
+    expect((await failed(http.request("GET", `${at}/me`))).message).toMatch(/^GET \/me got no answer: the app closed the connection without answering\. The app may/);
+    expect((await failed(http.request("PUT", `${at}/hangs`, { timeoutMs: 200 }))).message).toMatch(/^PUT \/hangs got no answer: no answer within 0\.2 seconds\. Sentinly didn't send it a second time.* If the app is only slow, run this again\./);
+    expect((await failed(http.request("GET", `${at}/cut`))).why).toBe("the app answered 200 and closed the connection before the end");
+    expect((await failed(http.request("GET", `${at}/unreadable`))).message).toMatch(/^GET \/unreadable got no answer: it failed \(.*\)\. Look at what the app printed, and send that request yourself/);
+  });
+
+  it("names the last request that ended that way, once nothing listens any more", async () => {
+    const http = new HttpClient();
+    const at = await serve((req) => req.socket.destroy());
+    await failed(http.request("DELETE", `${at}/notes/7`));
+    await new Promise((ok) => open.splice(0)[0]!.close(ok));
+    const gone = await failed(http.request("GET", `${at}/me`));
+    expect(gone.down).toBe(true);
+    expect(gone.message).toBe(`GET /me got no answer: nothing listens at ${at} any more, and the last request before that was DELETE /notes/7, where the app closed the connection without answering. That one may have stopped the app. Look at what the app printed, and at the code of that route. Then run this again.`);
+    expect((await failed(new HttpClient().request("GET", `${at}/me`))).message).toContain(`nothing listens at ${at}. Check that the app is running there`);
+  });
+
+  it("says what it was for, and what the copy printed", async () => {
+    const at = await serve((req) => req.socket.destroy());
+    const err = await failed(during("Signing up user 1", during("Asking for a token", new HttpClient().request("GET", `${at}/csrf`))));
+    expect(err.message).toMatch(/^Asking for a token: GET \/csrf got no answer/);
+    err.printed = "Error: no such column";
+    expect(err.message).toMatch(/Then run this again\.\nThe last thing the app printed:\nError: no such column$/);
+    err.printed = "";
+    expect(String(err)).toMatch(/It printed nothing\.$/);
+    await expect(during("x", Promise.reject(new Error("other")))).rejects.toThrow(/^other$/);
+  });
+
+  it("is sent once, whatever it does", async () => {
+    let sent = 0;
+    const at = await serve((req) => (sent++, req.socket.destroy()));
+    const http = new HttpClient();
+    for (const [i, method] of ["POST", "PUT", "PATCH", "DELETE", "GET"].entries()) {
+      await failed(http.request(method, `${at}/x`, method === "GET" ? {} : { body: { a: 1 } }));
+      expect(sent).toBe(i + 1);
+    }
+  });
+});
+
+describe("an app that ends a request without an answer", () => {
+  it.each<[string, (main: string) => string, RegExp]>([
+    ["when signing up", (m) => m.replace('app.post("/signup", (req, res) => {', 'app.post("/signup", (req, res) => { console.error("Error: no mail server"); process.exit(1);'), /Signing a test user up: POST \/signup got no answer: the app closed the connection without answering\. [\s\S]*The last thing the app printed:\nError: no mail server/],
+    ["when signing in", (m) => m.replace('app.post("/login", (req, res) => {', 'app.post("/login", (req, res) => { return req.socket.destroy();'), /Signing in as the test user: POST \/login got no answer: the app closed the connection/],
+  ])("%s says which", async (_, change, says) => {
+    const main = TASKS();
+    expect(change(main)).not.toBe(main);
+    await expect(runAuto({ cwd: smallApp(change(main)), env: {}, yes: true })).rejects.toThrow(says);
+  }, 60_000);
+
+  it("on one route is unsure about that one, with the reason, and tries the rest", async () => {
+    const asked: string[] = [];
+    const o = await runAuto({ cwd: smallApp(TASKS().replace("server.listen", `app.post("/reports", (req, res) => { if (!req.user) return res.json(401, {}); const { word } = req.body; if (!word) return res.json(400, { error: "word is needed" }); req.socket.destroy(); });
+app.get("/tasks/:id/print", (req, res) => { if (!req.user) return res.json(401, {}); req.socket.destroy(); });
+server.listen`)), env: {}, yes: true, keepAnswers: true, detail: (l) => void asked.push(l) });
+    expect(asked.join("\n")).toContain("Working out what POST /reports expects: POST /reports got no answer: the app closed the connection without answering.");
+    const unsure = untriedIn(o.map!.result);
+    expect(unsure).toContainEqual({ action: "GET /tasks/{id}/print", why: "the app closed the connection without answering" });
+    expect(unsure).toContainEqual({ action: "POST /reports", why: "the app closed the connection without answering" });
+    expect(o.map!.written.lock.entries.find((e) => e.action === "DELETE /tasks/{id}" && e.target === "other")).toMatchObject({ colour: "red" });
+  }, 60_000);
+
+  it("and is gone after it says what wasn't tested, and is never called clean", async () => {
+    // No hole in it, and it falls over when a task is printed.
+    const main = TASKS().replace("const at = tasks.findIndex((t) => t && t.id === Number(req.params.id));", "const at = tasks.findIndex((t) => t && t.id === Number(req.params.id) && t.owner === req.user.id);");
+    expect(main).not.toBe(TASKS());
+    const dir = smallApp(main.replace("server.listen", `app.get("/tasks/:id/print", (req, res) => { if (!req.user) return res.json(401, {}); setTimeout(() => { throw new Error("no printer"); }, 1); });\nserver.listen`));
+    const o = await runAuto({ cwd: dir, env: {}, yes: true, keepAnswers: true });
+    const { result, written } = o.map!;
+    const why = /nothing listens at \S+ any more, and the last request before that was GET \/tasks\/\d+\/print, where the app closed the connection without answering/;
+    expect(result.gone).toMatch(why);
+    // What was sent to nobody wasn't tried. It's no server error, and no refusal.
+    const after = result.tries.filter((t) => why.test(t.reason ?? ""));
+    expect(after.length).toBeGreaterThan(0);
+    expect(after.every((t) => t.result === "skipped" && t.status === undefined)).toBe(true);
+    expect(written.lock.entries.filter((e) => e.colour === "red")).toEqual([]);
+    const text = formatAuto(o);
+    expect(text).toContain("Nothing looks risky so far, but Sentinly didn't get to everything.");
+    expect(text).toMatch(/The app was gone before Sentinly was done, so what came after that wasn't tested: nothing listens/);
+    expect(readFileSync(join(dir, "sentinly", "report.html"), "utf8")).toContain("The app was gone before Sentinly was done");
+  }, 60_000);
+});

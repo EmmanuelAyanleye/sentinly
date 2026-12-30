@@ -6,7 +6,7 @@ import type { Session, TestAccount } from "../auth/accounts.js";
 import { fillPath, fillValue, readField, splitAction, readId, withFreshUnique, type Vars } from "../auth/template.js";
 import type { LoadedConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
-import { HttpClient, joinUrl, sayDepth, whyUnread, type HttpResponse } from "../http.js";
+import { HttpClient, joinUrl, RequestError, sayDepth, whyUnread, type HttpResponse } from "../http.js";
 import type { Journal } from "./journal.js";
 import { ANY_PAGE, TOO_DEEP, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
@@ -227,9 +227,10 @@ export class MainPass {
     const filledPath = fillPath(path, alignFromEnd(params, parentIds));
     // A mark of its own tells this record from everything else of theirs.
     const body = fillValue(res.body, { marker: this.keepAnswers && !copy ? this.writeMarker(owner.label) : this.markerFor(owner.label) });
-    const answer = await this.send(owner, method, filledPath, body);
+    let unanswered = "";
+    const answer = await this.send(owner, method, filledPath, body, undefined, (why) => (unanswered = why));
     if (!answer || answer.status < 200 || answer.status > 299) {
-      this.log(`  couldn't create ${resource} as ${owner.label}: ${answer ? answer.status : "no answer"}`);
+      this.log(`  couldn't create ${resource} as ${owner.label}: ${answer ? answer.status : `${res.create} got no answer, ${unanswered}`}`);
       return undefined;
     }
     const id = readId(answer.json, res.id_field, [resource]);
@@ -266,6 +267,7 @@ export class MainPass {
     path: string,
     body?: unknown,
     headers?: Record<string, string>,
+    failed?: (why: string, down: boolean) => void,
   ): Promise<HttpResponse | undefined> {
     if (this.stop.requested && !this.cleaning) throw new RunStopped();
     for (let tries = 0; ; tries++) {
@@ -275,7 +277,9 @@ export class MainPass {
           headers: { ...(caller?.headers ?? {}), ...headers },
           ...(body === undefined ? {} : { body }),
         });
-      } catch {
+      } catch (err) {
+        // Never sent again: whatever it was meant to change may have changed.
+        failed?.(err instanceof RequestError ? err.why : `it couldn't be sent (${(err as Error).message})`, err instanceof RequestError && err.down);
         return undefined;
       }
       // Rate limited: wait as asked and try again, within the run's waiting budget.
@@ -285,6 +289,9 @@ export class MainPass {
       await new Promise((r) => setTimeout(r, wait));
     }
   }
+
+  /** Why nothing answered any more, once the app was gone. */
+  gone: string | undefined;
 
   /** What's left of the run's time for waiting on 429s. */
   protected waitBudgetMs = WAIT_BUDGET_MS;
@@ -580,7 +587,8 @@ export class MainPass {
     ownerStatus?: number,
     options: AttemptOptions = {},
   ): Promise<{ answer: HttpResponse | undefined; entry: Try; created?: RecordRef }> {
-    const answer = await this.send(options.as ?? caller, request.method, request.path, request.body, options.headers);
+    let [unanswered, down] = ["", false];
+    const answer = await this.send(options.as ?? caller, request.method, request.path, request.body, options.headers, (why, gone) => ([unanswered, down] = [why, gone]));
     const exclude = new Set<string>([labelOf(caller)]);
     if (caller?.keyOf) exclude.add(caller.keyOf);
     const entry: Try = {
@@ -598,7 +606,12 @@ export class MainPass {
       leaks: [],
     };
     if (!answer) {
-      entry.reason = "no answer within 10 seconds";
+      entry.reason = unanswered;
+      // With no app there, nothing was tried.
+      if (down) {
+        entry.result = "skipped";
+        this.gone ??= unanswered;
+      }
     } else {
       entry.status = answer.status;
       entry.result = classifyAnswer(answer, this.config.denied_when);
