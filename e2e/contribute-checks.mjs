@@ -329,7 +329,14 @@ if (groups.includes("fixes")) {
     check(`nor does one that gives them their ${what} invoice, whatever id they ask for`, other.code === 1 && /could read their own invoice [^\n]*something else in it, and not that invoice/.test(other.out) && other.pr.code === 2, other.all);
   }
   const wipes = await fix(dir, "server.js", del, [[route, 'app.delete("/api/notes/:id", signedIn, mine("notes"), (req, res) => {\n  db.prepare("DELETE FROM notes WHERE user_id = ?").run(req.user.id);\n  res.status(204).end();\n});\n']]);
-  check("nor does a delete that takes all of the owner's notes with it", wipes.code === 1 && /could delete their own note [^\n]*also takes away another one of theirs/.test(wipes.out) && wipes.pr.code === 2, wipes.all);
+  check("nor does a delete that takes all of the owner's notes with it", wipes.code === 1 && /could delete their own note [^\n]*also takes away another one of their notes\./.test(wipes.out) && wipes.pr.code === 2, wipes.all);
+  for (const [what, sql, says] of [
+    ["takes away their invoices", "DELETE FROM invoices WHERE user_id = ?", "takes away one of their invoices"],
+    ["changes their invoices", "UPDATE invoices SET amount = amount + 1 WHERE user_id = ?", "changes one of their invoices"],
+  ]) {
+    const other = await fix(dir, "server.js", del, [[route, `app.delete("/api/notes/:id", signedIn, mine("notes"), (req, res) => {\n  db.prepare("DELETE FROM notes WHERE id = ?").run(req.row.id);\n  db.prepare("${sql}").run(req.user.id);\n  res.status(204).end();\n});\n`]]);
+    check(`nor does one that also ${what}`, other.code === 1 && new RegExp(`could delete their own note [^\\n]*and now that also ${says}\\.`).test(other.out) && !/everybody can still/.test(other.out) && other.pr.code === 2, other.all);
+  }
   const drops = await fix(dir, "server.js", read, own("{ id: req.row.id, user_id: req.row.user_id, amount: req.row.amount }"));
   check("one that keeps the amount and drops the customer says which is missing", drops.code === 1 && /could read their own invoice [^\n]*answers 200 with no customer in it\./.test(drops.out) && !/nothing of theirs/.test(drops.out) && drops.pr.code === 2, drops.all);
   const shut = await fix(dir, "server.js", read, [[invoice, 'app.get("/api/invoices/:id", signedIn, mine("invoices"), (req, res) => res.json(req.row));\n']]);
@@ -387,7 +394,7 @@ if (groups.includes("fixes")) {
     const at = clone("contribute/safe", { ".gitignore": "node_modules\n", "server.js": app.replace(from, () => to) }, name);
     cpSync(join(salty, "node_modules"), join(at, "node_modules"), { recursive: true });
     const started = Date.now();
-    return { ...(await here(at)), seconds: (Date.now() - started) / 1000 };
+    return { ...(await here(at)), at, seconds: (Date.now() - started) / 1000 };
   };
   const json = "app.use(express.json());";
   const [stuck, once, takes] = await Promise.all([
@@ -397,8 +404,13 @@ if (groups.includes("fixes")) {
   ]);
   check("an app that stops answering is unsure, says at which request, and exits with 2", stuck.code === 2 && /Unsure: no hole proved/.test(stuck.out) && /The app stopped answering before Sentinly was done[^\n]*: \w+ \/\S+ got no answer within 10 seconds, and nothing after it got an answer either/.test(stuck.out), stuck.all);
   check("without waiting for every request there is", stuck.seconds < 240, `${stuck.seconds} seconds`);
-  check("one request without an answer is named, and the app isn't called clean", once.code === 0 && /Unsure: no hole proved/.test(once.out) && /1 request got no answer, so Sentinly can't tell what it did\n +- \w+ \/\S+ as [^\n]*: no answer within 10 seconds/.test(once.out), once.all);
-  check("a delete that never answers is looked up afterwards", /Unsure: no hole proved/.test(takes.out) && /- DELETE \/api\/notes\/\{id\} as user 1, on a record of user 2: no answer within 10 seconds\. Reading that record again as its owner, it was gone, so there may be a hole in it/.test(takes.out) && !/server error/.test(takes.out), takes.all);
+  check("one request without an answer is named, and the app isn't called clean", once.code === 0 && /Unsure: no hole proved/.test(once.out) && /1 request got no answer, so Sentinly can't tell what it did\n +- \w+ \/[^\n]* as [^\n]*: no answer within 10 seconds/.test(once.out), once.all);
+  check("a delete that never answers is a hole when the note is gone, both times", takes.code === 1 && /1 hole proved\n +1\. A user deleted a user's note/.test(takes.out) && !/got no answer|server error/.test(takes.out), takes.all);
+  const shown = await here(takes.at, "show", "1");
+  check("and its report says there was no answer", /There was no answer\. Reading it again as its owner, it's gone\./.test(shown.out) && !/The answer was/.test(shown.out), shown.all);
+  const loud = "    db.prepare(\"DELETE FROM notes WHERE id = ?\").run(row.id);\n    return;";
+  const [silent, still] = [await fix(takes.at, "server.js", 1, [[loud, '    return res.status(404).json({ error: "Not found" });']]), await fix(takes.at, "server.js", 1, [[loud, `    // Later.\n${loud}`]])];
+  check("refusing it is a fix, and changing nothing isn't", silent.code === 0 && /before: no answer, and the record was gone\n +now: +refused \(404\)/.test(silent.out) && silent.pr.code === 0 && still.code === 1 && /still open/.test(still.out) && still.pr.code === 2, `${silent.all}\n${still.all}`);
 
   const rules = clone("firebase-jobs", {}, "fix-rules");
   await here(rules);
