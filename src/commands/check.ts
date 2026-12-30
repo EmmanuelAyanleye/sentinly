@@ -54,7 +54,7 @@ export interface CheckOutcome {
   fixed: Array<{ before: LockEntry; after?: LockEntry }>;
   /** Routes added to the code that couldn't be tried, and why. */
   untried: Array<{ action: string; reason: string }>;
-  exit: 0 | 1;
+  exit: 0 | 1 | 2;
   saved: string;
   report: string;
   result: RunResult;
@@ -113,7 +113,7 @@ export async function runCheck(options: RunOptionsBase = {}): Promise<CheckOutco
     else fixed.push({ before: e, ...(n ? { after: n } : {}) });
   }
   const untried = result.skipped.filter((s) => result.fresh?.includes(s.action));
-  return { changes, open, fixed, untried, exit: changes.length || open.length || untried.length ? 1 : 0, saved, report, result, now: proposed.entries, assumptions };
+  return { changes, open, fixed, untried, exit: changes.length || open.length || untried.length ? 1 : result.gone ? 2 : 0, saved, report, result, now: proposed.entries, assumptions };
 }
 
 const mark = { added: "+", removed: "-", changed: "~" } as const;

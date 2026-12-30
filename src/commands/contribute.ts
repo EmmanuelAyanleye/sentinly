@@ -63,7 +63,7 @@ export interface ContributeOutcome extends Proof {
   print: string;
   /** What Sentinly was told about starting it. */
   how: { start?: string; folder?: string };
-  exit: 0 | 1;
+  exit: 0 | 1 | 2;
 }
 
 const many = (n: number, one: string, more = `${one}s`): string => `${n} ${n === 1 ? one : more}`;
@@ -182,7 +182,7 @@ async function finish(repo: Repo, files: string, folder: string, docker: boolean
     folder,
     ...tested,
     // One that's already reported leaves nothing to report.
-    exit: reports.some((r) => r.level === "hole" && !isTaken(r.mark)) ? 1 : 0,
+    exit: reports.some((r) => r.level === "hole" && !isTaken(r.mark)) ? 1 : first.result.gone || result.gone ? 2 : 0,
   };
   saveResults(folder, {
     "results.json": JSON.stringify({ version: RESULTS, tested: new Date().toISOString(), ...outcome, skipped: result.skipped }, null, 2) + "\n",

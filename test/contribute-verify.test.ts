@@ -483,6 +483,7 @@ describe("sentinly contribute verify and pr", () => {
     // A repo with nothing found isn't clean then.
     const again = await runContribute(s.options);
     expect(formatContribute(again)).toMatch(/Unsure: no hole proved for sure/);
+    expect(again.exit).toBe(2);
     delete s.now.gone;
     expect(formatContribute(await runContribute(s.options))).toMatch(/No holes found/);
   });

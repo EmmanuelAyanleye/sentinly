@@ -213,6 +213,7 @@ server.listen`)), env: {}, yes: true, keepAnswers: true, detail: (l) => void ask
     const dir = smallApp(main);
     const o = await runAuto({ cwd: dir, env: {}, yes: true, keepAnswers: true });
     const { result, written } = o.map!;
+    expect(o.exit).toBe(0);
     expect(result.unanswered).toContainEqual({ action: "DELETE /tasks/{id}", who: "member 1", whose: "member 2", why: "the app closed the connection without answering", readBack: "gone" });
     expect(result.gone).toBeUndefined();
     const entry = written.lock.entries.find((e) => e.action === "DELETE /tasks/{id}" && e.target === "other" && e.pass === "main")!;
@@ -239,6 +240,7 @@ app.get("/reports/:id", (req, res) => res.json(404, {}));\n`;
     const dir = smallApp(main.replace("server.listen", `app.get("/tasks/:id/print", (req, res) => { if (!req.user) return res.json(401, {}); setTimeout(() => { throw new Error("no printer"); }, 1); });\nserver.listen`));
     const o = await runAuto({ cwd: dir, env: {}, yes: true, keepAnswers: true });
     const { result, written } = o.map!;
+    expect(o.exit).toBe(2);
     const why = /nothing listens at \S+ any more, and the last request before that was GET \/tasks\/\d+\/print, where the app closed the connection without answering/;
     expect(result.gone).toMatch(why);
     // What was sent to nobody wasn't tried. It's no server error, and no refusal.

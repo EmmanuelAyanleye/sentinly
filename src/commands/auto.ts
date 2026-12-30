@@ -81,7 +81,8 @@ export interface AutoOutcome {
   /** What --fix and --right saved, in sentences. */
   saved?: string[];
   report: string;
-  exit: 0 | 1;
+  /** 2 when the app stopped answering before the end, and there's nothing else to say. */
+  exit: 0 | 1 | 2;
 }
 
 export async function askInTerminal(question: string): Promise<string> {
@@ -339,7 +340,7 @@ async function startFirebase(dir: string, project: FirebaseProject, options: Aut
     if (err instanceof EmulatorError) rmSync(path, { force: true });
     throw err;
   }
-  return { kind: "map", map, copy: true, firebase: true, assumptions: map.assumptions, report: map.report, exit: 0 };
+  return { kind: "map", map, copy: true, firebase: true, assumptions: map.assumptions, report: map.report, exit: map.result.gone ? 2 : 0 };
 }
 
 const needsDatabase = (database: string): string =>
@@ -393,7 +394,7 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
       return { kind: "check", check, ...where, assumptions: check.assumptions, report: check.report, exit: check.exit };
     }
     const map = await runMap({ ...shared, ...(options.again ? { again: options.again } : {}), decide });
-    return { kind: "map", map, ...where, assumptions: map.assumptions, report: map.report, exit: 0 };
+    return { kind: "map", map, ...where, assumptions: map.assumptions, report: map.report, exit: map.result.gone ? 2 : 0 };
   }
 
   if (corrections) throw new FixError(`There's nothing to correct yet: Sentinly hasn't mapped this app. Run ${ME} first.`);
@@ -414,7 +415,7 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
   writeFileSync(path, HEADER + stringify(configFrom(project, { command, standIn }, found, guessRoles(found.roles)), { lineWidth: 0 }));
   log(`Trying every action as two of each kind of user (${found.roles.join(", ")}) and as someone signed out`);
   const map = await runMap({ cwd: dir, env, log: detail, force: true, ...(options.keepAnswers ? { keepAnswers: true } : {}), decide: settlePublic({ first: true, ask: options.yes ? undefined : options.ask, log }) });
-  return { kind: "map", map, copy: true, assumptions: map.assumptions, report: map.report, exit: 0 };
+  return { kind: "map", map, copy: true, assumptions: map.assumptions, report: map.report, exit: map.result.gone ? 2 : 0 };
 }
 
 const many = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : one.endsWith("s") ? "es" : "s"}`;

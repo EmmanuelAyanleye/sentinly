@@ -30,7 +30,7 @@ const program = new Command()
 
 program
   .command("run", { isDefault: true })
-  .description(`The one command: map this app on a throwaway copy of it (or its Firestore rules in Firebase's local emulator), or, from the second time, show what changed. Same as plain: ${ME}`)
+  .description(`The one command: map this app on a throwaway copy of it (or its Firestore rules in Firebase's local emulator), or, from the second time, show what changed. The first run exits with 0 whatever it finds, unsure or not, and later ones with 1 when something changed. Exit code 2 when it couldn't test the app, or the app stopped answering before the end. Same as plain: ${ME}`)
   .option("--yes", "don't ask anything: what Sentinly isn't sure is public counts as not public. If your sentinly.yml has no start, this also says your running app uses a test database")
   .option("--fix <ids...>", "say these guesses of Sentinly's are wrong, save that in sentinly.yml, and run again. The report has their ids")
   .option("--right <ids...>", "say these guesses are right, so they're no longer guesses")
@@ -57,7 +57,7 @@ program
         opts.json
           ? JSON.stringify(
               check
-                ? { copy: outcome.copy, assumptions: outcome.assumptions, ...(outcome.saved ? { saved: outcome.saved } : {}), changes: check.changes, open: check.open, fixed: check.fixed, untried: check.untried, exit: check.exit, report: check.report, leftovers: check.result.leftovers }
+                ? { copy: outcome.copy, assumptions: outcome.assumptions, ...(outcome.saved ? { saved: outcome.saved } : {}), changes: check.changes, open: check.open, fixed: check.fixed, untried: check.untried, exit: check.exit, ...(check.result.gone ? { gone: check.result.gone } : {}), ...(check.result.unanswered ? { unanswered: check.result.unanswered } : {}), report: check.report, leftovers: check.result.leftovers }
                 : { copy: outcome.copy, assumptions: outcome.assumptions, lock: map!.written.path, report: map!.report, entries: map!.written.lock.entries, ...map!.result },
               null,
               2,
@@ -132,7 +132,7 @@ program
 
 program
   .command("map")
-  .description("Sign in as every account, try every action, and write the lock file (or sentinly.lock.new if one exists)")
+  .description("Sign in as every account, try every action, and write the lock file (or sentinly.lock.new if one exists). Exit code 0 whatever it finds, or 2 when the app stopped answering before the end")
   .option("--config <path>", "config file", "sentinly.yml")
   .option("--url <address>", "the app's address this time, instead of app.url (must still be local)")
   .option("--json", "print JSON for CI or an AI coding tool")
@@ -157,12 +157,12 @@ program
       ),
     );
     if (shouldOpen(opts)) openInBrowser(resolve(dirname(resolve(opts.config)), outcome.report));
-    process.exitCode = EXIT.ok;
+    process.exitCode = outcome.result.gone ? EXIT.error : EXIT.ok;
   });
 
 program
   .command("check")
-  .description("Run again and report only what changed since the lock file, plus entries still marked wrong. Never changes the lock")
+  .description("Run again and report only what changed since the lock file, plus entries still marked wrong. Never changes the lock. Exit code 0 when nothing did, 1 when something did, 2 when it couldn't test the app or the app stopped answering before the end")
   .option("--config <path>", "config file", "sentinly.yml")
   .option("--url <address>", "the app's address this time, instead of app.url (must still be local)")
   .option("--json", "print JSON for CI or an AI coding tool")
@@ -176,10 +176,12 @@ program
       confirm: { yes: opts.yes, interactive: opts.json ? false : undefined },
       log: opts.json ? undefined : (line) => console.error(redact(line)),
     });
-    const { result: _run, now: _now, ...rest } = outcome;
+    const { result: run, now: _now, ...rest } = outcome;
     // Each change and open entry with its plain sentence, for a pull request comment or an AI tool.
     const json = {
       ...rest,
+      ...(run.gone ? { gone: run.gone } : {}),
+      ...(run.unanswered ? { unanswered: run.unanswered } : {}),
       changes: rest.changes.map((c) => ({ ...c, sentence: sentence(c.entry) })),
       open: rest.open.map((e) => ({ ...e, sentence: sentence(e) })),
     };
@@ -240,7 +242,7 @@ program
 
 const contribute = program
   .command("contribute")
-  .description("Look for access holes in somebody else's project: run it in a clone. Its code runs inside Docker, everything is tried twice, and nothing is sent to anyone")
+  .description("Look for access holes in somebody else's project: run it in a clone. Its code runs inside Docker, everything is tried twice, and nothing is sent to anyone. Exit code 1 when there are holes to report, 0 when there are none, which includes Unsure, and 2 when it couldn't test the project or the app stopped answering before the end")
   .option("--yes", "don't ask before running a repo for the first time inside Docker. It isn't a yes to running it without Docker, or to sending files to an AI")
   .option("--without-docker", "run the repo's code on this computer itself, where it could reach your files. Only for code you trust")
   .option("--start <command>", 'how the app starts, when Sentinly can\'t tell, like "node server.js"')
