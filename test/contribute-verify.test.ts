@@ -127,6 +127,36 @@ describe("a fix", () => {
       expect(by(mine(invoice))).toMatchObject({ broken: [], unsure: [] });
     });
 
+    it("names the fields that are gone or changed, and nothing that's still there", () => {
+      const { customer: _c, ...rest } = invoice;
+      // Its amount is still in it, so it isn't true that nothing of theirs is.
+      for (const holds of ["other", "own"] as const) expect(by(mine(rest, holds)).broken).toEqual(lost("no customer in it"));
+      expect(by(mine({ ...invoice, amount: { print: "z" } })).broken).toEqual(lost("something else in amount"));
+      const many: GotFields = { ...invoice, ...Object.fromEntries(["b", "c", "d", "e", "f", "g", "h"].map((k) => [`data.${k}`, { print: k }])) };
+      expect(by(mine({ customer: many.customer! }), undefined, [found, mine(many), owner]).broken).toEqual(lost("no id, amount, data.b, data.c, data.d and 4 more in it"));
+      expect(by(mine({ customer: { of: "notes" } })).broken).toEqual(lost("something else in it, and not that invoice"));
+      // A password's hash is nobody's to see: leaving it out is the fix.
+      const leaky = { ...mine({ ...invoice, password_hash: { print: "h" } }), exposed: ["password_hash"] };
+      expect(by(mine(invoice), undefined, [found, leaky, owner]).broken).toEqual([]);
+    });
+
+    it("lets the field that anybody could set go from the answers too", () => {
+      const sticks = entry({ action: "PATCH /me", target: "none", pass: "extra_fields", stuck: ["role"], why: "extra field stuck: role" });
+      const me = (got: GotFields) => fine({ action: "GET /me", target: "none", holds: "own", got });
+      const after = [fine({ action: "PATCH /me", target: "none", pass: "extra_fields" }), me(profile)];
+      const from = [sticks, me({ ...profile, role: { of: ACCOUNT, print: "r" } })];
+      expect(judge(finding(sticks), [from, from], [run(after), run(after)], prove(after, after))).toMatchObject({ broken: [], smaller: ["GET /me: its answer has no role any more"] });
+    });
+
+    it("lets a list that gave too much give less of each, and says what", () => {
+      const members = { action: "GET /members", target: "none" };
+      const list = entry({ ...members, holds: "own", got: { "[].name": { of: ACCOUNT }, "[].email": { of: ACCOUNT } } });
+      const less = fine({ ...members, holds: "own", got: { "[].name": { of: ACCOUNT } } });
+      const judgedList = (after: LockEntry) => judge(finding(list), [[list, owner], [list, owner]], [run([after, owner]), run([after, owner])], prove([after, owner], [after, owner]));
+      expect(judgedList(less)).toMatchObject({ broken: [], unsure: [], smaller: ["GET /members: its answer has no email any more"] });
+      expect(judgedList(fine({ ...members, holds: "own", got: { "[].title": { of: "notes" } } })).broken).toHaveLength(1);
+    });
+
     it("says so when it can't tell, and only about what the finding is about", () => {
       const tag = (print: string): GotFields => ({ id: { id: true }, code: { print } });
       const from = (print: string) => [[found, mine(tag(print), "other"), owner], [found, mine(tag(`${print}2`), "other"), owner]];

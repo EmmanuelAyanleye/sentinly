@@ -2,7 +2,7 @@
 // does everybody still get to their own things. Only what the tests showed counts.
 import { splitAction } from "../auth/template.js";
 import { entryKey, tryKey, type LockEntry } from "../lock/entries.js";
-import { partsOf, ruleSentence, sentence, thingOf } from "../report/hints.js";
+import { partsOf, ruleSentence, sentence, listed, thingOf } from "../report/hints.js";
 import type { RunResult } from "../run/engine.js";
 import type { Sent, Try } from "../run/results.js";
 import type { GotFields } from "../run/things.js";
@@ -96,6 +96,9 @@ export function judge(found: Finding, before: LockEntry[][], after: After[], pro
   const broken = new Set<string>();
   const unsure = new Set<string>();
   const less = new Set<string>();
+  // The field that anybody could set may go from the answers too.
+  const stuck = found.entries.flatMap((e) => e.stuck ?? []);
+  const hidden = (f: string) => stuck.some((s) => f === s || f.endsWith(`.${s}`));
   for (const [key, list] of was) {
     const e = list[0]!;
     // Their own things, or nobody's in particular, asked for the ordinary way.
@@ -115,8 +118,8 @@ export function judge(found: Finding, before: LockEntry[][], after: After[], pro
     for (const still of each.values()) {
       if (still?.how !== "partly") continue;
       // A list that gave too much may give less of each, or have fewer kinds of things in it.
-      const left = still.missing.filter((f) => !about && !(e.target === "none" && f.includes("[]")));
-      for (const f of still.missing) if (!left.includes(f)) less.add(`${e.action}: its answer has no ${f.replace(/\[\]/g, "")} any more`);
+      const left = still.missing.filter((f) => !about && !hidden(f) && !(e.target === "none" && f.includes("[]")));
+      for (const f of still.missing) if (!left.includes(f)) less.add(`${e.action}: its answer has no ${few([f])} any more`);
       still.missing = left;
     }
     const worse = (x: LockEntry) => {
@@ -164,10 +167,16 @@ function couldDo(e: Said): string {
   const { noun, tail } = partsOf(e.action);
   return e.op ? `${e.op === "get" ? "read" : e.op} their own document with ${e.action}` : e.target === "own" && !tail ? `${DO[method] ?? "use"} their own ${noun} with ${e.action}` : `use ${e.action}`;
 }
+/** "customer and amount", and no more than a few of them. */
+const few = (all: string[]): string => {
+  const fields = all.map((f) => f.replace(/^\[\]\.?|\[\]/g, ""));
+  return listed(fields.length > 6 ? [...fields.slice(0, 5), `${fields.length - 5} more`] : fields);
+};
 /** What the answer they get now lacks, or has instead. */
 const sayStill = (still: Still, e: Pick<LockEntry, "action" | "target">): string =>
   still.how === "other" ? `something else in it${e.target === "own" ? `, and not that ${thingOf(e.action)}` : ""}`
-  : "only some of it as it was";
+  : still.how === "partly" ? [...(still.missing.length ? [`no ${few(still.missing)} in it`] : []), ...(still.changed.length ? [`something else in ${few(still.changed)}`] : [])].join(", and ")
+  : "";
 
 function sayBroken(e: Said, removed = false, still?: Still): string {
   const [who, what] = [whoIs(e), couldDo(e)];
