@@ -235,6 +235,7 @@ export class MainPass {
     const body = (change ?? ((b) => b))(fillValue(res.body, { marker: this.keepAnswers && (!copy || change) ? this.writeMarker(owner.label) : this.markerFor(owner.label) }));
     let unanswered = "";
     const answer = await this.send(owner, method, filledPath, body, undefined, (why) => (unanswered = why));
+    if (!answer || answer.status >= 500) this.lose(resource, owner.label);
     if (!answer || answer.status < 200 || answer.status > 299) {
       this.log(`  couldn't create ${resource} as ${owner.label}: ${answer ? answer.status : `${res.create} got no answer, ${unanswered}`}`);
       return undefined;
@@ -599,6 +600,24 @@ export class MainPass {
     if (s.kind === "owner" && !this.isSomeoneElses(s, this.accounts.find((a) => a.label === owner), action)) this.noteWith(s.value, owner);
   }
 
+  /** Creates that got no answer or a server error, by resource and account. The app may have saved those all the same. */
+  private readonly lost = new Map<string, number>();
+  private lose(resource: string, owner: string): void {
+    this.lost.set(`${resource}|${owner}`, (this.lost.get(`${resource}|${owner}`) ?? 0) + 1);
+  }
+
+  /** Is this item of an account's list one of its own? By what it says itself, or because the app never said what became of one. */
+  private isTheirs(item: unknown, resource: string, who: TestAccount): boolean {
+    const marks = findLeaks(JSON.stringify(item), this.marked, new Set());
+    if (marks.length) return marks.length === 1 && marks[0] === who.label;
+    const [belongs, userId] = [isObject(item) ? idIn(item, BELONGS) : undefined, this.userIdOf(who)];
+    if (belongs !== undefined && userId !== undefined) return String(belongs) === String(userId);
+    const key = `${resource}|${who.label}`;
+    const left = this.lost.get(key) ?? 0;
+    if (left) this.lost.set(key, left - 1);
+    return left > 0;
+  }
+
   /** Remember ids and profile values that came back to an account. */
   protected learn(caller: Caller, action: FoundAction, answer: HttpResponse): void {
     if (answer.json === undefined) return;
@@ -608,6 +627,7 @@ export class MainPass {
     for (const [name, res] of Object.entries(this.config.resources)) {
       const idKey = `${singular(name)}_id`;
       const ids = new Set<string>();
+      const listed = new Map<string, unknown>();
       const walk = (v: unknown, depth: number): void => {
         if (depth > 6 || v === null || typeof v !== "object") return;
         if (Array.isArray(v)) return v.forEach((x) => walk(x, depth + 1));
@@ -623,7 +643,7 @@ export class MainPass {
         if (Array.isArray(items)) {
           for (const item of items) {
             const id = readField(item, res.id_field);
-            if (scalar(id)) ids.add(String(id));
+            if (scalar(id)) ids.add(String(id)) && listed.set(String(id), item);
           }
         }
       }
@@ -632,6 +652,9 @@ export class MainPass {
       for (const id of ids) {
         // The first time an id shows up is in the answer that made it: it's the caller's own.
         if (!known.has(id) && caller && this.makes(action, answer)) this.madeIds.set(`${name}|${id}`, this.recordOwner(caller).label);
+        // In a list, it may say itself that it's theirs. One that Sentinly has as a record is known already.
+        const mine = caller && listed.has(id) && !this.madeIds.has(`${name}|${id}`) && !this.records.some((r) => r.resource === name && String(r.id) === id);
+        if (mine && this.isTheirs(listed.get(id), name, this.recordOwner(caller))) this.madeIds.set(`${name}|${id}`, this.recordOwner(caller).label);
         if (!known.has(id)) known.set(id, who);
       }
       this.seen.set(name, known);
@@ -691,6 +714,7 @@ export class MainPass {
       // With no app there, nothing was tried.
       if (down) entry.result = "skipped";
       else Object.assign(this.unanswered.at(-1)!, { entry });
+      if (caller && action.kind === "create") this.lose(action.resource!, this.recordOwner(caller).label);
     } else {
       entry.status = answer.status;
       entry.result = classifyAnswer(answer, this.config.denied_when);
@@ -743,6 +767,7 @@ export class MainPass {
         const fresh = entry.pass === "main" && target === "own" ? this.fresh.get(`${action.key}|${caller.label}`) : undefined;
         if (fresh) entry.fresh = fresh;
       }
+      if (answer.status >= 500 && caller && action.kind === "create") this.lose(action.resource!, this.recordOwner(caller).label);
       this.learn(caller, action, answer);
       this.collectLinks(answer, targetOwner ?? (caller ? this.recordOwner(caller).label : undefined));
     }
