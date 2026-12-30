@@ -112,7 +112,11 @@ If you'd like to fix it as well, change the code in the clone and run:
 npx sentinly contribute verify 1
 ```
 
-That tries the same finding on your changed code, and then everything else. It passes when the hole is closed, nothing else opened, and people can still get to their own things. Taking the whole route out doesn't pass when its owners were using it. `contribute show` also has a prompt you can paste into your own coding agent, unless AI is off for the project. In it, everything from the draft is quoted as information, so nothing written in the repo reads as a task for your agent. Once the check has passed, `npx sentinly contribute pr 1` writes the text of a pull request, with the results before and after your fix. A pull request is public, so agree on the timing with the maintainer first.
+That tries the same finding on your changed code, and then everything else. It passes when the hole is closed, nothing else opened, and people can still get to their own things. Taking the whole route out doesn't pass when its owners were using it. A fix whose edit or delete also hits something else of the owner's doesn't either.
+
+There are limits to that check. For each user it reads three records of every kind, so a fix that only works for somebody's first three records passes. After an edit or a delete, it looks at one other record of every kind. And a value that moves with the clock, like "just now" or "3 days ago", isn't compared, because it's different each time anyway. So read the change yourself too.
+
+`contribute show` also has a prompt you can paste into your own coding agent, unless AI is off for the project. In it, everything from the draft is quoted as information, so nothing written in the repo reads as a task for your agent. Once the check has passed, `npx sentinly contribute pr 1` writes the text of a pull request, with the results before and after your fix. A pull request is public, so agree on the timing with the maintainer first.
 
 **Nothing is sent to anyone.** You read the draft, change what you like and send it yourself. It ends with a line that says it was found with Sentinly, and you can take that out. Sentinly also can't know what a project shares on purpose, like posts anyone may read. Read the project's docs before you report something, and follow its security policy.
 
@@ -147,7 +151,7 @@ Read the report, then commit `sentinly.yml` and `sentinly/sentinly.lock`. The lo
 |---|---|
 | `npx sentinly check` | After you change your code: try everything again and show only what's different from the lock file. Exits with 1 when something is, so it can stop a pull request, and with 2 when the app couldn't be tested or stopped answering before the end |
 | `npx sentinly replay <id>` | See one result for yourself: sends that one request again and shows the answer |
-| `npx sentinly approve <id>` | A change is what you wanted: save it in the lock file, so it isn't reported again. `--all` takes every change |
+| `npx sentinly approve <id>` | A change is what you wanted: save it in the lock file, so it isn't reported again. `--all` takes every change, but leaves a risky entry alone when the last run got no answer about it or didn't try it |
 | `npx sentinly review` | Go through the results in your browser and mark each one Expected or Wrong |
 
 An `<id>` is the short code beside each result, in the report and in what `check` prints. `npx sentinly --help` lists every command and option.
