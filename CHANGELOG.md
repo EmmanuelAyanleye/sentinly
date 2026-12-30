@@ -5,7 +5,7 @@
 - `npx sentinly contribute` is new. Run it in a clone of somebody else's project and it looks for access holes there. Their code runs inside Docker, with none of your files or keys and no internet while it's tested. Everything is tried twice, and nothing is sent to anyone.
 - `npx sentinly contribute show 1` turns a finding into a report you can send: the proof, commands that show it happen, a suggested fix, and where it goes. Holes always go somewhere private.
 - `npx sentinly contribute verify 1` tries a finding again after you changed the code, with everything else, and says whether your fix closed it, opened something new or broke something. `contribute pr 1` then writes the pull request's text.
-- `verify` only passes a fix when the owner still gets the record they asked for. An answer with their own profile or another of their records in it isn't enough. If some of the record's fields are gone, it names them. When Sentinly can't tell, it says so, exits with 1, and `pr` writes nothing.
+- `verify` only passes a fix when the owner still gets the record they asked for. An answer with their own profile or another of their records in it isn't enough, and neither is the record with somebody else's ID or another amount in it. Sentinly makes three records for each account and reads each one, so a fix that gives everybody their first record fails too. So does one whose edit or delete also hits the owner's other records. If some of the record's fields are gone, it names them. Taking passwords and their salts out of the answers is fine. When Sentinly can't tell, it says so, exits with 1, and `pr` writes nothing.
 - A draft's steps say that installing the packages and starting the app runs that project's code on your computer, outside Docker.
 - Backticks in an answer, a request or a rule stay inside their code block, in the draft, the four boxes for GitHub, the pull request's text and the prompt for a coding agent.
 - The README says that an app written to fool Sentinly can change its own results, because the tests run in the same container as the app.
@@ -22,7 +22,10 @@
 - When an app doesn't start, you see the error itself and not the lines of code around it.
 - JSON nested more than 500 levels deep no longer stops the run. That one action is marked unsure, with the reason, and the rest is still tried.
 - When one of Sentinly's own requests gets no answer, you see which one, what happened and what to do next. It used to say only "fetch failed", or "no answer within 10 seconds" whatever had happened. A request that got no answer isn't sent a second time, and a Supabase edge function isn't called again after an error of its own.
-- When the app stops in the middle of a run, Sentinly says so, names the last request before that, and doesn't call the app clean.
+- When the app stops in the middle of a run, or is still there and doesn't answer any more, Sentinly says so and at which request, doesn't call the app clean, and exits with 2 if it found nothing else. The report page and the GitHub Action's comment say it too. An app that hung used to take many minutes and was then called clean.
+- One request that got no answer is named, and the app isn't called clean. If it was a change to somebody's record, Sentinly reads the record back and says what became of it.
+- A record in somebody's own list isn't taken for another account's any more, when the app saved it but never confirmed that.
+- `--help` and the README say what the exit codes mean. 0 also covers a run that was unsure about something.
 - On a very busy computer, Sentinly no longer stops a safe app and says part of it ran without protection, when Node.js was only slow to start.
 
 ## 0.1.3 (2026-12-28)
