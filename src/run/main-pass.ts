@@ -1035,14 +1035,51 @@ export class MainPass {
   /** What a write to one of somebody's records did to anything else. */
   private readonly beside = new Map<string, Beside[]>();
 
+  /** Somebody else to look at when this account does something: like them, if there is one. */
+  private another(owner: string): TestAccount | undefined {
+    const me = this.accounts.find((a) => a.label === owner);
+    const others = this.accounts.filter((a) => !a.keyOf && a.label !== owner);
+    return others.find((a) => a.role === me?.role && a.tenant === me.tenant) ?? others.find((a) => a.tenant === me?.tenant) ?? others[0];
+  }
+
+  /** Where each account reads its own profile. null where the app has no such place. */
+  private readonly profileAt = new Map<string, string | null>();
+  /** An account as it sees itself: an answer with its own email or id in it, from a page like GET /me or GET /users/{user_id}. */
+  private async lookAtAccount(label: string): Promise<{ status: number; json: unknown } | undefined> {
+    const [who, account] = [this.sessions.get(label), this.accounts.find((a) => a.label === label)];
+    if (!who || !account) return undefined;
+    const read = async (path: string) => {
+      const answer = await this.send(who, "GET", path);
+      return answer && !answer.tooDeep ? { status: answer.status, json: answer.json } : undefined;
+    };
+    const known = this.profileAt.get(label);
+    if (known !== undefined) return known === null ? undefined : read(known);
+    for (const action of this.actions.filter((a) => a.method === "GET" && ["plain", "unmatched"].includes(a.kind) && !a.requiredQuery?.length && !a.path.includes("?"))) {
+      const vars = Object.fromEntries(action.params.map((p) => [p, this.valueFor(account, p)]));
+      if (Object.values(vars).some((v) => v === undefined)) continue;
+      const path = fillPath(action.path, vars as Vars);
+      const got = await read(path);
+      const own = got && got.status < 300 ? unwrap(got.json) : undefined;
+      if (!isObject(own)) continue;
+      // An id in the address comes back in anything that's about that id.
+      const isIt = (account.email && own.email === account.email) || (!action.params.length && account.userId !== undefined && [own.id, own._id, own.user_id].some((id) => id !== undefined && String(id) === String(account.userId)));
+      if (!isIt) continue;
+      this.profileAt.set(label, path);
+      return got;
+    }
+    this.profileAt.set(label, null);
+    return undefined;
+  }
+
   /**
-   * Look at what somebody has, the first record of every kind, and then again
+   * Look at what somebody has, and somebody else: the first record of every kind and their account. And then again
    * after a write that isn't about those. What changes by itself doesn't count, and neither does a time that's now.
    */
   protected async watch(owner: string): Promise<() => Promise<Beside[]>> {
     type Look = () => Promise<{ status: number; json: unknown } | undefined>;
     const was: Array<{ kind: string; other: boolean; look: Look; before: unknown; moves: () => ReturnType<MainPass["movesOf"]> }> = [];
-    for (const label of [owner]) {
+    for (const label of [owner, this.another(owner)?.label]) {
+      if (label === undefined) continue;
       const add = async (kind: string, look: Look, moves: () => ReturnType<MainPass["movesOf"]>) => {
         const before = await look();
         if (before && before.status >= 200 && before.status < 300) was.push({ kind, other: label !== owner, look, before: before.json, moves });
@@ -1051,6 +1088,8 @@ export class MainPass {
         const rec = this.mainRecord(kind, label);
         if (rec) await add(kind, () => this.lookAt(rec), () => this.movesOf(rec));
       }
+      const [look, key] = [() => this.lookAtAccount(label), `\n${label}`];
+      await add(ACCOUNT, look, () => ({ fields: this.moving.get(key)?.fields ?? new Set(), more: () => this.nextMoves(key, async () => look) }));
     }
     return async () => {
       // All of it first: finding out what moves makes new records, and those can show in the rest.

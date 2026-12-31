@@ -123,8 +123,27 @@ server.listen`;
   };
 
   it("show a change to a field that Sentinly never sent, and not one of the clock or of a counter", async () => {
-    const mine = async (what: string) => (await besides(`bills.forEach((b) => b.owner === me && (${what}));`)) ?? [];
+    const mine = async (what: string) => (await besides(`bills.forEach((b) => b.owner === me && (${what}));`))?.filter((b) => b.kind === "bills");
     expect(await Promise.all([mine("b.paid = 1"), mine("b.due = '2021-06-01'"), mine("b.touched_at = new Date().toISOString()")])).toEqual([[{ kind: "bills", did: "changed", fields: ["paid"] }], [{ kind: "bills", did: "changed", fields: ["due"] }], []]);
+  }, 90_000);
+
+  it("show a write that does something to somebody else, or to anybody's account", async () => {
+    const always = { kind: ACCOUNT, did: "changed", fields: ["tasks"] };
+    const all = await Promise.all([
+      besides(""),
+      besides("tasks.forEach((t, i) => t && t.owner !== me && (tasks[i] = undefined));"),
+      besides("bills.forEach((b) => b.owner !== me && (b.owner = 0));"),
+      besides("req.user.role = 'admin';"),
+      besides("users.forEach((u) => u.id !== me && (u.name = 'Somebody Else'));"),
+    ]);
+    expect(all).toEqual([
+      // How many tasks they have, which goes with the task.
+      [always],
+      [always, { kind: "tasks", did: "gone", other: true }, { ...always, other: true }],
+      [always, { kind: "bills", did: "gone", other: true }],
+      [{ ...always, fields: ["role", "tasks"] }],
+      [always, { kind: ACCOUNT, did: "changed", other: true, fields: ["name"] }],
+    ]);
   }, 90_000);
 });
 
