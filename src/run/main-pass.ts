@@ -10,8 +10,8 @@ import { HttpClient, joinUrl, RequestError, sayDepth, whyUnread, type HttpRespon
 import type { Journal } from "./journal.js";
 import { ANY_PAGE, TOO_DEEP, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
-import { AN_ID, classify, comparedFields, compareRecord, differences, fieldsOf, findLeaks, holdsOf, isObject, tookIt, unwrap, type Beside, type Marked, type ReadBack, type Try, type TryRequest, type Unanswered } from "./results.js";
-import { ACCOUNT, Things, type GotFields } from "./things.js";
+import { AN_ID, classify, comparedFields, compareRecord, differences, fieldsOf, findLeaks, holdsOf, isObject, tookIt, topOf, unwrap, type Beside, type Marked, type ReadBack, type Try, type TryRequest, type Unanswered } from "./results.js";
+import { ACCOUNT, movedToNow, Things, type GotFields } from "./things.js";
 
 export const ANONYMOUS = "anonymous";
 export const SIGNED_OUT = "signed out";
@@ -962,27 +962,25 @@ export class MainPass {
     return this.actions.find((a) => a.kind === "plain" && a.method === "GET" && shapeOf("GET", a.path) === shape);
   }
 
-  /** Fields that change by themselves, by what they're in and who reads it, and how far that has been looked into. */
-  private readonly moving = new Map<string, { fields: Set<string>; look?: () => Promise<{ status: number; json: unknown } | undefined>; first?: unknown; at?: number; done?: true }>();
+  /** Fields that change by themselves, by what they're in and who reads it, and how many steps were taken to find them. */
+  private readonly moving = new Map<string, { fields: Set<string>; steps: number }>();
 
   /**
    * Does this change without a write? A counter of how often it was looked at, the last time it was read, or a job
-   * that gets on with it. Something nobody writes to is read twice in a row, and once more over a second later,
+   * that gets on with it. Something nobody writes to is read twice in a row, and then again over a second apart,
    * since many times are kept in seconds. Each step is taken once, and only when something did change.
    */
   private async nextMoves(key: string, make: () => Promise<(() => Promise<{ status: number; json: unknown } | undefined>) | undefined>): Promise<boolean> {
-    const known = this.moving.get(key) ?? { fields: new Set<string>() };
+    const known = this.moving.get(key) ?? { fields: new Set<string>(), steps: 0 };
     this.moving.set(key, known);
-    if (known.done) return false;
-    const second = known.look !== undefined;
-    if (!second) {
-      known.look = await make();
-      known.at = Date.now();
-      known.first = (await known.look?.())?.json;
-    } else await new Promise((r) => setTimeout(r, Math.max(0, known.at! + 1_100 - Date.now())));
-    const now = await known.look?.();
-    if (second || !known.look) known.done = true;
-    if (now && now.status >= 200 && now.status < 300 && known.first !== undefined) for (const d of differences(known.first, now.json)) known.fields.add(d.field);
+    const wait = [0, 1_100][known.steps++];
+    if (wait === undefined) return false;
+    // Another one each time, and both reads now: whatever was sent before this may have changed the last one.
+    const look = await make();
+    const first = await look?.();
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    const now = await look?.();
+    if ([first, now].every((x) => x && x.status >= 200 && x.status < 300)) for (const d of differences(first!.json, now!.json)) known.fields.add(d.field);
     return true;
   }
 
@@ -1034,28 +1032,42 @@ export class MainPass {
     }
   }
 
-  /** What a write to one of somebody's records did to others of theirs. */
+  /** What a write to one of somebody's records did to anything else. */
   private readonly beside = new Map<string, Beside[]>();
+
   /**
-   * Look at somebody's first record of every kind, and then again after a write that isn't about those. Only what
-   * was saved in them counts as changed: an app may count things or note the time by itself.
+   * Look at what somebody has, the first record of every kind, and then again
+   * after a write that isn't about those. What changes by itself doesn't count, and neither does a time that's now.
    */
-  protected async watch(owner: string, body: unknown): Promise<() => Promise<Beside[]>> {
-    const was: Array<{ rec: RecordRef; before: { status: number; json: unknown } }> = [];
-    for (const kind of Object.keys(this.config.resources)) {
-      const rec = this.mainRecord(kind, owner);
-      const before = rec && (await this.lookAt(rec));
-      if (before) was.push({ rec: rec!, before: { ...before, json: unwrap(before.json) } });
+  protected async watch(owner: string): Promise<() => Promise<Beside[]>> {
+    type Look = () => Promise<{ status: number; json: unknown } | undefined>;
+    const was: Array<{ kind: string; other: boolean; look: Look; before: unknown; moves: () => ReturnType<MainPass["movesOf"]> }> = [];
+    for (const label of [owner]) {
+      const add = async (kind: string, look: Look, moves: () => ReturnType<MainPass["movesOf"]>) => {
+        const before = await look();
+        if (before && before.status >= 200 && before.status < 300) was.push({ kind, other: label !== owner, look, before: before.json, moves });
+      };
+      for (const kind of Object.keys(this.config.resources)) {
+        const rec = this.mainRecord(kind, label);
+        if (rec) await add(kind, () => this.lookAt(rec), () => this.movesOf(rec));
+      }
     }
     return async () => {
+      // All of it first: finding out what moves makes new records, and those can show in the rest.
+      const now: Array<Awaited<ReturnType<Look>>> = [];
+      for (const { look } of was) now.push(await look());
       const out: Beside[] = [];
-      for (const { rec, before } of was) {
-        const after = await this.lookAt(rec);
-        const now = after && { ...after, json: unwrap(after.json) };
-        const saved = Object.assign({}, unwrap(this.config.resources[rec.resource]!.body), unwrap(body)) as Record<string, unknown>;
-        const did = compareRecord(before, now, saved);
-        const shown = isObject(before.json) && Object.keys(saved).some((k) => k in (before.json as object));
-        if (did === "gone" || (did === "changed" && shown)) out.push({ kind: rec.resource, did });
+      for (const [i, { kind, other, before, moves }] of was.entries()) {
+        const after = now[i];
+        const whose = other ? { other: true as const } : {};
+        if (!after || after.status === 429) continue;
+        if (after.status >= 400) out.push({ kind, did: "gone", ...whose });
+        if (after.status < 200 || after.status > 299) continue;
+        const saved = kind === ACCOUNT ? undefined : unwrap(this.config.resources[kind]!.body);
+        const changed = () => differences(before, after.json).filter((d) => !moves().fields.has(d.field) && ((isObject(saved) && topOf(d.field) in saved) || !movedToNow(d.field, d.was, d.is)));
+        while (changed().length && (await moves().more()));
+        const fields = [...new Set(changed().map((d) => d.field))].sort();
+        if (fields.length) out.push({ kind, did: "changed", ...whose, fields });
       }
       return out;
     };
@@ -1088,7 +1100,7 @@ export class MainPass {
     if (target) {
       const body = this.bodyFor(action, this.writeMarker(owner.label));
       const before = fresh ? await this.lookAt(target) : undefined;
-      const others = fresh && this.keepAnswers ? await this.watch(owner.label, body) : undefined;
+      const others = fresh && this.keepAnswers ? await this.watch(owner.label) : undefined;
       const answer = await this.send(this.sessions.get(owner.label), action.method, this.recordPath(action, target), body);
       const did = answer && (await others?.());
       if (did?.length) this.beside.set(`${action.key}|${owner.label}`, did);
@@ -1181,7 +1193,7 @@ export class MainPass {
       const path = fillPath(action.path, alignFromEnd(action.parentParams ?? [], parentIds));
       const body = fillValue(res.body, { marker: this.markerFor(labelOf(caller)) });
       // attempt() notes whatever it makes, so it's cleaned up.
-      await this.watched(caller, action, body, () => this.attempt(action, caller, parentIds.length && caller ? "own" : "none", undefined, { method: action.method, path, body }, undefined, { parentIds }));
+      await this.watched(caller, action, () => this.attempt(action, caller, parentIds.length && caller ? "own" : "none", undefined, { method: action.method, path, body }, undefined, { parentIds }));
     }
   }
 
@@ -1190,13 +1202,13 @@ export class MainPass {
       const marker = this.markerFor(caller ? this.recordOwner(caller).label : SIGNED_OUT);
       const body = this.bodyFor(action, marker);
       const path = this.withQuery(action, action.path, marker);
-      await this.watched(caller, action, body, () => this.attempt(action, caller, "none", undefined, { method: action.method, path, ...(body === undefined ? {} : { body }) }));
+      await this.watched(caller, action, () => this.attempt(action, caller, "none", undefined, { method: action.method, path, ...(body === undefined ? {} : { body }) }));
     }
   }
 
-  /** Send a write that isn't about one of the caller's records, and note what it did to those. */
-  private async watched(caller: Caller, action: FoundAction, body: unknown, send: () => Promise<{ entry: Try }>): Promise<void> {
-    const others = caller && this.keepAnswers && this.isWrite(action) ? await this.watch(this.recordOwner(caller).label, body) : undefined;
+  /** Send a write that isn't about one of the caller's records, and note what it did to anything there is. */
+  private async watched(caller: Caller, action: FoundAction, send: () => Promise<{ entry: Try }>): Promise<void> {
+    const others = caller && this.keepAnswers && this.isWrite(action) ? await this.watch(this.recordOwner(caller).label) : undefined;
     const { entry } = await send();
     const did = entry.result === "allowed" ? await others?.() : undefined;
     if (did?.length) entry.beside = did;

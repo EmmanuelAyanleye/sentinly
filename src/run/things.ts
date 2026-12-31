@@ -47,6 +47,17 @@ const TIMED = /(^|_)(date|day|month|year|week|time|age|ago|expires?|due|today|no
 const isTimed = (field: string, v: unknown): boolean =>
   TIMED.test(field.replace(/([a-z\d])([A-Z])/g, "$1_$2").toLowerCase()) || (typeof v === "number" ? v > 1e9 && v < 1e13 : /\d{4}-\d\d-\d\d|\b\d{1,2}:\d\d\b|\b\d{1,2}[/.]\d{1,2}[/.]\d{2,4}\b|\b\d{1,2},? (jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)|\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\.? \d|\bago\b|\btoday\b|\bjust now\b/i.test(String(v)));
 
+/** Did this only move along with the clock: another time before, and now one that's about now? `was` and `is` are JSON. */
+export function movedToNow(field: string, was: string | undefined, is: string | undefined): boolean {
+  if (was === undefined || is === undefined || was === "null") return false;
+  const [then, now] = [JSON.parse(was), JSON.parse(is)] as unknown[];
+  const name = field.split(".").at(-1)!.replace(/\[\]/g, "");
+  if ([then, now].some((v) => !["string", "number"].includes(typeof v) || !isTimed(name, v))) return false;
+  const at = typeof now === "number" ? (now < 1e11 ? now * 1000 : now) : Date.parse(now as string);
+  // Without a time zone it can be most of a day off, and "just now" can't be read as a time at all.
+  return typeof now === "string" && Number.isNaN(at) ? true : Math.abs(at - Date.now()) < 26 * 3_600_000;
+}
+
 /** Every value that isn't empty, with its field and where it is. `only` picks the items of a list to look at. */
 function leaves(json: unknown, only: (items: unknown[]) => unknown[] = (all) => all): Array<{ at: string; field: string; value: unknown; listed: boolean }> {
   const out: Array<{ at: string; field: string; value: unknown; listed: boolean }> = [];

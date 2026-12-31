@@ -135,10 +135,15 @@ export interface Try {
   shows?: string[];
 }
 
-/** What a write did to a record it wasn't about. `kind` is the resource, like "invoices". */
+/** What a write did to something it wasn't about. `kind` is the resource, like "invoices", or somebody's account. */
 export interface Beside {
   kind: string;
+  /** gone: whoever it belongs to can't read it any more. */
   did: "gone" | "changed";
+  /** It isn't the caller's own. */
+  other?: true;
+  /** What changed in it. */
+  fields?: string[];
 }
 
 export interface Sent {

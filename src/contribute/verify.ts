@@ -5,7 +5,8 @@ import { entryKey, gaveNoAnswer, tryKey, type LockEntry } from "../lock/entries.
 import { partsOf, ruleSentence, sentence, listed, thingOf } from "../report/hints.js";
 import { SAME_AS_NONE } from "../run/answers.js";
 import type { RunResult } from "../run/engine.js";
-import type { Sent, Try } from "../run/results.js";
+import type { Beside, Sent, Try } from "../run/results.js";
+import { ACCOUNT } from "../run/things.js";
 import { inline } from "./markdown.js";
 import type { Finding, Proof } from "./prove.js";
 import { compareReads, withoutExposed, type Still } from "./still.js";
@@ -131,8 +132,7 @@ export function judge(found: Finding, before: LockEntry[][], after: After[], pro
       for (const f of still.missing) if (!left.includes(f)) less.add(`${e.action}: its answer has no ${few([f])} any more`);
       still.missing = left;
     }
-    // What it did to other records of theirs, and didn't before the fix.
-    const besides = (x: LockEntry) => (x.beside ?? []).filter((d) => !list.some((b) => b.beside?.some((o) => o.kind === d.kind && o.did === d.did)));
+    const besides = (x: LockEntry) => newBesides(x.beside ?? [], list.flatMap((b) => b.beside ?? []));
     const worse = (x: LockEntry) => {
       const still = each.get(x);
       return still?.how === "other" || still?.how === "some" || (still?.how === "partly" && still.missing.length + still.changed.length > 0) || besides(x).length > 0;
@@ -157,6 +157,15 @@ export function judge(found: Finding, before: LockEntry[][], after: After[], pro
   return { ...(removed.length ? { removed } : {}), ...(owner === undefined ? {} : { owner }), hole, opened: news([...proof.holes, ...proof.unsettled]), broken: [...broken], unsure: [...unsure], smaller: [...new Set([...proof.looks.flatMap((f) => f.entries.filter(isNew)).map((e) => `${e.action}: ${e.why}`), ...less])] };
 }
 
+/** What a write did to anything it wasn't about, and didn't before the fix: another field of the same record counts too. */
+export const newBesides = (now: Beside[], before: Beside[]): Beside[] =>
+  now.flatMap((d) => {
+    const same = before.filter((b) => b.kind === d.kind && b.did === d.did && Boolean(b.other) === Boolean(d.other));
+    if (!same.length) return [d];
+    const fields = (d.fields ?? []).filter((f) => !same.some((b) => b.fields?.includes(f)));
+    return fields.length ? [{ ...d, fields }] : [];
+  });
+
 /** It said yes to the owner, and the record is as it was. */
 const doesNothing = (e: Pick<LockEntry, "result" | "readBack">): boolean => (e.result === "unclear" || e.result === "allowed") && e.readBack === "unchanged";
 
@@ -180,12 +189,16 @@ const sayStill = (still: Still | undefined, e: Pick<LockEntry, "action" | "targe
   : still?.how === "partly" ? [...(still.missing.length ? [`no ${few(still.missing)} in it`] : []), ...(still.changed.length ? [`something else in ${few(still.changed)}`] : [])].join(", and ")
   : "";
 
-/** "takes away another one of their notes and one of their invoices" */
+/** "takes away another one of their notes and one of somebody else's invoices" */
 function sayBeside(e: Said): string {
   const path = splitAction(e.action).path.split("/");
   const did = (which: "gone" | "changed", verb: string) => {
-    const kinds = e.beside!.filter((d) => d.did === which).map((d) => `${path.includes(d.kind) ? "another one" : "one"} of their ${d.kind.replace(/_/g, " ")}`);
-    return kinds.length ? [`${verb} ${listed(kinds)}`] : [];
+    const things = e.beside!.filter((d) => d.did === which).map((d) => {
+      const [whose, kind] = [d.other ? "somebody else's" : "their", d.kind.replace(/_/g, " ")];
+      const what = d.kind === ACCOUNT ? `${d.other ? whose : "their own"} account` : `${!d.other && path.includes(d.kind) ? "another one" : "one"} of ${whose} ${kind}`;
+      return `${what}${d.fields?.length ? ` (${few(d.fields)})` : ""}`;
+    });
+    return things.length ? [`${verb} ${listed(things)}`] : [];
   };
   return [...did("gone", "takes away"), ...did("changed", "changes")].join(", and ");
 }

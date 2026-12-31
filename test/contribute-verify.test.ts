@@ -8,7 +8,7 @@ import { formatContribute, formatShow, runContribute, runShow, type ContributeOp
 import { prove, type Finding } from "../src/contribute/prove.js";
 import { promptFor, pullTitle } from "../src/contribute/pull.js";
 import type { Tested } from "../src/contribute/test.js";
-import { holeIn, judge, rowsFor, sentOf, type After } from "../src/contribute/verify.js";
+import { holeIn, judge, newBesides, rowsFor, sentOf, type After } from "../src/contribute/verify.js";
 import type { LockEntry } from "../src/lock/entries.js";
 import type { RunResult } from "../src/run/engine.js";
 import { holdsOf, type Try, type Unanswered } from "../src/run/results.js";
@@ -458,6 +458,8 @@ describe("sentinly contribute verify and pr", () => {
     expect(formatVerify(await s.verify())).toMatch(/now it answers 200 with something else in id\./);
     s.now.entries = [refused(at), read, { ...owner, beside: [{ kind: "notes", did: "gone" }, { kind: "invoices", did: "gone" }, { kind: "team_members", did: "changed" }] }];
     expect(formatVerify(await s.verify())).toMatch(/could delete their own note with DELETE \/notes\/\{id\} before, and now that also takes away another one of their notes and one of their invoices, and changes one of their team members\./);
+    s.now.entries = [refused(at), read, { ...owner, beside: [{ kind: "notes", did: "gone", other: true }, { kind: ACCOUNT, did: "gone", other: true }, { kind: ACCOUNT, did: "changed", fields: ["role"] }, { kind: "invoices", did: "changed", fields: ["paid", "state"] }] }];
+    expect(formatVerify(await s.verify())).toMatch(/and now that also takes away one of somebody else's notes and somebody else's account, and changes their own account \(role\) and one of their invoices \(paid and state\)\./);
     expect(() => s.pr()).toThrow(/didn't pass/);
     // What it did before the fix as well isn't the fix's doing.
     const both = [run([refused(at), read, { ...owner, beside: [{ kind: "notes", did: "gone" }] }])];
@@ -466,6 +468,15 @@ describe("sentinly contribute verify and pr", () => {
     for (const other of [undefined, [{ kind: "notes", did: "changed" as const }], [{ kind: "invoices", did: "gone" as const }]]) expect(judge(finding(entry(at)), did(other), both, prove([], [])).broken).toHaveLength(1);
     s.now.entries = [refused(at), read, owner];
     expect(await s.verify()).toMatchObject({ exit: 0, passed: true });
+  });
+
+  it("tells what a write did before the fix from what it does now, by whose it is and by field", () => {
+    const flags = (fields: string[], over = {}) => ({ kind: "flags", did: "changed" as const, fields, ...over });
+    expect(newBesides([flags(["level"])], [flags(["level"])])).toEqual([]);
+    expect(newBesides([flags(["done", "level"])], [flags(["level"])])).toEqual([flags(["done"])]);
+    expect(newBesides([flags(["level"], { other: true })], [flags(["level"])])).toEqual([flags(["level"], { other: true })]);
+    expect(newBesides([flags(["level"])], [flags(["level"], { did: "gone" })])).toEqual([flags(["level"])]);
+    expect(newBesides([flags(["a", "b"])], [flags(["a"]), flags(["b"])])).toEqual([]);
   });
 
   it("can't tell from an app that never answers, or that was gone before the end", async () => {

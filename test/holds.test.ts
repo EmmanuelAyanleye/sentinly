@@ -4,7 +4,7 @@ import { beforeAll, describe, expect, it } from "vitest";
 import { runAuto, type AutoOutcome } from "../src/commands/auto.js";
 import { formatLock } from "../src/lock/file.js";
 import { varied } from "../src/run/main-pass.js";
-import { ACCOUNT, IT } from "../src/run/things.js";
+import { ACCOUNT, IT, movedToNow } from "../src/run/things.js";
 import { smallApp, TASKS } from "./small-app.js";
 
 const EXTRA = `
@@ -91,7 +91,7 @@ server.listen`;
     ]);
     expect(none).toEqual({});
     expect(gone).toEqual({ "DELETE /tasks/{id} own": [{ kind: "badges", did: "gone" }] });
-    expect(changed).toEqual({ "DELETE /tasks/{id} own": [{ kind: "badges", did: "changed" }] });
+    expect(changed).toEqual({ "DELETE /tasks/{id} own": [{ kind: "badges", did: "changed", fields: ["points"] }] });
     expect(plain).toEqual({ "POST /ping none": [{ kind: "badges", did: "gone" }] });
     expect(made["POST /tasks none"]).toEqual([{ kind: "badges", did: "gone" }]);
   }, 90_000);
@@ -102,4 +102,38 @@ server.listen`;
     expect((await deletes(all)).beside).toEqual([{ kind: "tasks", did: "gone" }]);
     expect((await deletes(TASKS())).beside).toBeUndefined();
   }, 60_000);
+
+  /** What deleting one of their own tasks does to anything else, when it does this too. */
+  const besides = async (what: string) => {
+    // Bills have fields the app fills in itself. Everybody can see their own account, and what's in there of theirs is counted.
+    const more = `const bills = [];
+app.get("/me", (req, res) => (req.user ? res.json(200, { user: { id: req.user.id, email: req.user.email, name: req.user.name, role: req.user.role ?? "member", tasks: tasks.filter((t) => t?.owner === req.user.id).length } }) : res.json(401, {})));
+app.get("/bills", (req, res) => (req.user ? res.json(200, bills.filter((b) => b.owner === req.user.id)) : res.json(401, {})));
+app.post("/bills", (req, res) => {
+  if (!req.user) return res.json(401, {});
+  const { label, points } = req.body;
+  if (!label || typeof points !== "number") return res.json(400, { error: "label and points are needed" });
+  bills.push({ id: bills.length + 1, label, points, paid: 0, state: "open", due: "2020-01-01", touched_at: "2020-01-01T00:00:00Z", looks: 0, owner: req.user.id });
+  res.json(201, bills.at(-1));
+});
+app.get("/bills/:id", (req, res) => { const b = bills.find((x) => x.id === Number(req.params.id) && x.owner === req.user?.id); return b ? res.json(200, { ...b, looks: ++b.looks }) : res.json(404, {}); });
+server.listen`;
+    const main = TASKS().replace("server.listen", more);
+    return entriesOf(await runAuto({ cwd: smallApp(main.replace("tasks[at] = undefined;", `const me = req.user.id; ${what} tasks[at] = undefined;`)), env: {}, yes: true, keepAnswers: true })).find((e) => e.action === "DELETE /tasks/{id}" && e.target === "own" && e.role === "member" && e.pass === "main")!.beside;
+  };
+
+  it("show a change to a field that Sentinly never sent, and not one of the clock or of a counter", async () => {
+    const mine = async (what: string) => (await besides(`bills.forEach((b) => b.owner === me && (${what}));`)) ?? [];
+    expect(await Promise.all([mine("b.paid = 1"), mine("b.due = '2021-06-01'"), mine("b.touched_at = new Date().toISOString()")])).toEqual([[{ kind: "bills", did: "changed", fields: ["paid"] }], [{ kind: "bills", did: "changed", fields: ["due"] }], []]);
+  }, 90_000);
+});
+
+describe("a time that moved", () => {
+  const moved = (field: string, was: unknown, is: unknown) => movedToNow(field, JSON.stringify(was), JSON.stringify(is));
+  const now = () => new Date().toISOString();
+  it("to about now is the clock's doing, and any other time isn't", () => {
+    for (const [field, was, is] of [["updated_at", "2020-01-01T00:00:00Z", now()], ["items[].last_read", "2020-01-01 10:00:00", now().slice(0, 19).replace("T", " ")], ["seen", 1_600_000_000, Math.floor(Date.now() / 1000)], ["seen", 1_600_000_000_000, Date.now()], ["age", "2 minutes ago", "just now"]] as const) expect(moved(field, was, is), field).toBe(true);
+    for (const [field, was, is] of [["due_date", "2026-01-01", "2020-01-01"], ["paid_at", null, now()], ["title", "a", "b"], ["days", 3, 4], ["on", false, true]] as const) expect(moved(field, was, is), field).toBe(false);
+    expect(movedToNow("seen_at", undefined, JSON.stringify(now()))).toBe(false);
+  });
 });
