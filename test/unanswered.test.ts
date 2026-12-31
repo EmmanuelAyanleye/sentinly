@@ -11,7 +11,7 @@ import { callFunction, storageChecks, wakeFunction, type CheckInput, type Supaba
 import type { Schema } from "../src/helpers/supabase.js";
 import { untriedIn } from "../src/contribute/unsure.js";
 import { during, HttpClient, RequestError } from "../src/http.js";
-import { smallApp, TASKS } from "./small-app.js";
+import { ROUTER, smallApp, TASKS } from "./small-app.js";
 
 const open: Server[] = [];
 afterEach(() => open.splice(0).forEach((s) => (s.closeAllConnections(), s.close())));
@@ -62,6 +62,42 @@ describe("a request that gets no answer", () => {
     await http.request("GET", `${at}/me`);
     expect((await failed(http.request("GET", `${at}/crash`))).why).toBe("the app closed the connection without answering");
     expect((await failed(http.request("GET", `${at}/tasks`))).why).toBe(`nothing listens at ${at} any more, and the last request before that was GET /crash, where the app closed the connection without answering`);
+  });
+
+  it("stops at an app that cuts off everything and never goes down, and not at one that gets over it", async () => {
+    const asked: string[] = [];
+    let cuts = false;
+    const at = await serve((req, res) => {
+      asked.push(`${req.method} ${req.url}`);
+      if (req.url === "/crash") cuts = true;
+      if (cuts) return void req.socket.destroy();
+      res.end("{}");
+    });
+    const http = new HttpClient();
+    await http.request("GET", `${at}/me`);
+    // For longer than it takes to go down, and then it answers again.
+    setTimeout(() => (cuts = false), 600);
+    const once = await failed(http.request("DELETE", `${at}/crash`));
+    expect([once.down, once.why]).toEqual([false, "the app closed the connection without answering"]);
+    expect((await http.request("GET", `${at}/me`)).status).toBe(200);
+    asked.length = 0;
+    const all = await failed(http.request("DELETE", `${at}/crash`));
+    expect([all.down, all.why]).toEqual([true, "at DELETE /crash the app closed the connection without answering, and nothing after it got an answer either"]);
+    // The write is sent once. What's asked again are reads.
+    expect(asked[0]).toBe("DELETE /crash");
+    expect(new Set(asked.slice(1))).toEqual(new Set(["GET /me", "GET /"]));
+    const sent = asked.length;
+    const next = await failed(http.request("GET", `${at}/me`));
+    expect([next.down, next.why, asked.length]).toEqual([true, all.why, sent]);
+  }, 20_000);
+
+  it("takes an app for one that still answers when only the last thing it answered is cut off", async () => {
+    let cuts = false;
+    const at = await serve((req, res) => (cuts && req.url !== "/" ? req.socket.destroy() : ((res.statusCode = req.url === "/" ? 404 : 200), res.end("{}"))));
+    const http = new HttpClient();
+    await http.request("GET", `${at}/tasks/7`);
+    cuts = true;
+    expect((await failed(http.request("GET", `${at}/tasks/7`))).down).toBe(false);
   });
 
   it("names the last request that ended that way, once nothing listens any more", async () => {
@@ -269,6 +305,20 @@ server.listen`)), env: {}, yes: true, keepAnswers: true, detail: (l) => void ask
       expect(text).toMatch(/got no answer, so Sentinly can't tell what (it|they) did:\n {2}- DELETE \/tasks\/\{id\} as member 1, on a record of member 2: the app closed the connection without answering\. Reading that record again as its owner, it was gone, so there may be a hole in it/);
       expect(page).toContain("No answer to DELETE /tasks/{id} as member 1");
     }
+  }, 60_000);
+
+  it("and after some time cuts off every request says so, names the first one, and ends with 2", async () => {
+    // No hole in it. It goes on listening all the time.
+    const main = TASKS().replace("const at = tasks.findIndex((t) => t && t.id === Number(req.params.id));", "const at = tasks.findIndex((t) => t && t.id === Number(req.params.id) && t.owner === req.user.id);");
+    const router = ROUTER.replace("createServer((req, res) => {", "createServer((req, res) => {\n  if ((globalThis.seen = (globalThis.seen ?? 0) + 1) >= 80) return req.socket.destroy();");
+    expect(router).not.toBe(ROUTER);
+    const began = Date.now();
+    const o = await runAuto({ cwd: smallApp(main, { "src/router.js": router }), env: {}, yes: true, keepAnswers: true });
+    expect(o.exit).toBe(2);
+    expect(o.map!.result.gone).toMatch(/^at [A-Z]+ \/\S* the app closed the connection without answering, and nothing after it got an answer either$/);
+    expect(o.map!.result.unanswered).toBeUndefined();
+    expect(formatAuto(o)).toMatch(/The app stopped answering before Sentinly was done, so what came after that wasn't tested: at /);
+    expect(Date.now() - began).toBeLessThan(30_000);
   }, 60_000);
 
   it("and is gone while it's worked out stops there, and names the request before that", async () => {

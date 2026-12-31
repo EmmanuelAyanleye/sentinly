@@ -176,20 +176,30 @@ export class HttpClient {
   }
 
   /**
-   * An app that crashed can take connections for a moment longer, and cuts those off too. Without waiting for that
-   * to be over, the request after the crash would be named as the one that stopped it.
+   * After the app closed the connection: does it still answer anything? One that crashed can take connections for a
+   * moment longer and cuts those off too, and one that's broken may go on doing that. So something it answered before
+   * is asked again, and its front page, for about two seconds. Without that, the request after the crash would be
+   * named as the one that stopped it. An app that never answered anything isn't asked: that's no change.
    */
-  private async settle(origin: string): Promise<void> {
+  private async answersNothing(origin: string, ms: number): Promise<boolean> {
     const last = this.answered.get(origin);
-    for (let i = 0; last && i < 10; i++) {
-      try {
-        await ask(last.url, { headers: last.headers }, { ms: 2_000, fetchImpl: this.fetchImpl });
-        return;
-      } catch (err) {
-        if (err instanceof RequestError && (err.down || err.late)) return;
+    if (!last) return false;
+    let late = 0;
+    for (const wait of [0, 30, 60, 120, 240, 480, 960]) {
+      await new Promise((done) => setTimeout(done, wait));
+      for (const { url, headers } of [last, { url: `${origin}/`, headers: {} }]) {
+        try {
+          await ask(url, { headers }, { ms, fetchImpl: this.fetchImpl });
+          return false;
+        } catch (err) {
+          // Nothing listens there any more: the next request finds that out, and which one it was.
+          if (!(err instanceof RequestError) || err.down) return false;
+          // Waiting that long each time shows nothing more.
+          if (err.late && ++late === 3) return true;
+        }
       }
-      await new Promise((done) => setTimeout(done, 30));
     }
+    return true;
   }
 
   /** The last request, and what came of it: the one to look at when the app is gone after. */
@@ -218,7 +228,10 @@ export class HttpClient {
         this.silent.set(origin, `${err.request} got ${err.why}, and nothing after it got an answer either`);
         throw stopped(err);
       }
-      if (err instanceof RequestError && err.cut && !options.starting) await this.settle(origin);
+      if (err instanceof RequestError && err.cut && !options.starting && (await this.answersNothing(origin, ms))) {
+        this.silent.set(origin, `at ${err.request} ${err.why}, and nothing after it got an answer either`);
+        throw stopped(err);
+      }
       throw err;
     });
     if (method === "GET") this.answered.set(origin, { url, headers });
