@@ -170,26 +170,73 @@ export function comparedFields(before: unknown, body: unknown): { fields: string
 
 export const isObject = (v: unknown): v is Record<string, unknown> => v !== null && typeof v === "object" && !Array.isArray(v);
 
+/** Every value in an answer. The key says which item of a list it's in, and `field` doesn't: "tags[2].name" is "tags[].name". */
+function valuesIn(json: unknown): Map<string, { field: string; value: string }> {
+  const out = new Map<string, { field: string; value: string }>();
+  const walk = (v: unknown, at: string, field: string): void => {
+    if (Array.isArray(v) && v.length) return v.forEach((x, i) => walk(x, `${at}[${i}]`, `${field}[]`));
+    if (!isObject(v) || !Object.keys(v).length) return void out.set(at, { field, value: JSON.stringify(v) ?? "" });
+    const name = namesIn(v);
+    for (const [k, x] of Object.entries(v)) walk(x, at ? `${at}.${k}` : k, field ? `${field}.${name(k)}` : name(k));
+  };
+  walk(json, "", "");
+  return out;
+}
+
+export interface Difference {
+  /** "paid", or "items[].amount". */
+  field: string;
+  /** As JSON. Undefined where it wasn't there. */
+  was?: string;
+  is?: string;
+}
+
+/** The same part of both: { "note": { … } } → the note, when both are written like that. */
+const unwrapBoth = (before: unknown, after: unknown): [unknown, unknown] => {
+  const same = isObject(before) && isObject(after) && Object.keys(before).join() === Object.keys(after).join();
+  return same ? [unwrap(before), unwrap(after)] : [before, after];
+};
+
+/** What's different between two reads of the same thing. */
+export function differences(before: unknown, after: unknown): Difference[] {
+  const [was, is] = unwrapBoth(before, after).map(valuesIn) as [ReturnType<typeof valuesIn>, ReturnType<typeof valuesIn>];
+  return [...new Set([...was.keys(), ...is.keys()])]
+    .filter((at) => was.get(at)?.value !== is.get(at)?.value)
+    .map((at) => ({ field: (was.get(at) ?? is.get(at))!.field, ...(was.has(at) ? { was: was.get(at)!.value } : {}), ...(is.has(at) ? { is: is.get(at)!.value } : {}) }));
+}
+
+/** The field of the record itself that a value is in: "items" for "items[].amount". */
+export const topOf = (field: string): string => field.split(/[.[]/)[0]!;
+
 /**
  * Compare a record read before and after a write. With an object body, only
  * the fields the body set are compared, so fields the app changes by itself
- * (timestamps) don't count.
+ * (timestamps) don't count. `moving` are fields known to change without any write.
  */
 export function compareRecord(
   before: { status: number; json: unknown } | undefined,
   after: { status: number; json: unknown } | undefined,
   body: unknown,
+  moving: ReadonlySet<string> = new Set(),
 ): ReadBack {
   if (!before || !after || before.status < 200 || before.status > 299) return "unknown";
   if (after.status === 404 || after.status === 410) return "gone";
   if (after.status < 200 || after.status > 299) return "unknown";
-  if (isObject(body) && isObject(before.json) && isObject(after.json)) {
-    const a = after.json;
-    const b = before.json;
-    const keys = Object.keys(body).filter((k) => k in a || k in b);
-    if (keys.length) return keys.some((k) => JSON.stringify(a[k]) !== JSON.stringify(b[k])) ? "changed" : "unchanged";
-  }
-  return JSON.stringify(after.json) === JSON.stringify(before.json) ? "unchanged" : "changed";
+  const all = differences(before.json, after.json);
+  const changed = all.filter((d) => !moving.has(d.field));
+  const [was, is] = unwrapBoth(before.json, after.json);
+  const sent = isObject(body) && isObject(was) && isObject(is) ? Object.keys(body).filter((k) => k in was || k in is) : [];
+  if (!sent.length) return changed.length ? "changed" : "unchanged";
+  if (changed.some((d) => sent.includes(topOf(d.field)))) return "changed";
+  // What was sent went in fields that never hold still: then nobody can tell whether it was saved.
+  const steady = [...valuesIn(was).values(), ...valuesIn(is).values()].some((v) => sent.includes(topOf(v.field)) && !moving.has(v.field));
+  return steady ? "unchanged" : "unknown";
+}
+
+/** Is what was sent in the record now, and wasn't before? Then the write did that, whatever else changes by itself. */
+export function tookIt(before: unknown, after: unknown, body: unknown): boolean {
+  const [was, is] = unwrapBoth(before, after);
+  return isObject(body) && isObject(was) && isObject(is) && Object.entries(body).some(([k, v]) => k in is && JSON.stringify(is[k]) === JSON.stringify(v) && JSON.stringify(was[k]) !== JSON.stringify(v));
 }
 
 /** The build spec's result classes. Only "allowed" counts as getting through. */

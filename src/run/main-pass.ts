@@ -10,7 +10,7 @@ import { HttpClient, joinUrl, RequestError, sayDepth, whyUnread, type HttpRespon
 import type { Journal } from "./journal.js";
 import { ANY_PAGE, TOO_DEEP, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
-import { AN_ID, classify, comparedFields, compareRecord, fieldsOf, findLeaks, holdsOf, isObject, unwrap, type Beside, type Marked, type Try, type TryRequest, type Unanswered } from "./results.js";
+import { AN_ID, classify, comparedFields, compareRecord, differences, fieldsOf, findLeaks, holdsOf, isObject, tookIt, unwrap, type Beside, type Marked, type ReadBack, type Try, type TryRequest, type Unanswered } from "./results.js";
 import { ACCOUNT, Things, type GotFields } from "./things.js";
 
 export const ANONYMOUS = "anonymous";
@@ -962,11 +962,54 @@ export class MainPass {
     return this.actions.find((a) => a.kind === "plain" && a.method === "GET" && shapeOf("GET", a.path) === shape);
   }
 
+  /** Fields that change by themselves, by what they're in and who reads it, and how far that has been looked into. */
+  private readonly moving = new Map<string, { fields: Set<string>; look?: () => Promise<{ status: number; json: unknown } | undefined>; first?: unknown; at?: number; done?: true }>();
+
+  /**
+   * Does this change without a write? A counter of how often it was looked at, the last time it was read, or a job
+   * that gets on with it. Something nobody writes to is read twice in a row, and once more over a second later,
+   * since many times are kept in seconds. Each step is taken once, and only when something did change.
+   */
+  private async nextMoves(key: string, make: () => Promise<(() => Promise<{ status: number; json: unknown } | undefined>) | undefined>): Promise<boolean> {
+    const known = this.moving.get(key) ?? { fields: new Set<string>() };
+    this.moving.set(key, known);
+    if (known.done) return false;
+    const second = known.look !== undefined;
+    if (!second) {
+      known.look = await make();
+      known.at = Date.now();
+      known.first = (await known.look?.())?.json;
+    } else await new Promise((r) => setTimeout(r, Math.max(0, known.at! + 1_100 - Date.now())));
+    const now = await known.look?.();
+    if (second || !known.look) known.done = true;
+    if (now && now.status >= 200 && now.status < 300 && known.first !== undefined) for (const d of differences(known.first, now.json)) known.fields.add(d.field);
+    return true;
+  }
+
+  /** The fields of these records that change by themselves. `more` finds out, and says when there's nothing left to find out. */
+  private movesOf(rec: Pick<RecordRef, "resource" | "owner">): { fields: ReadonlySet<string>; more: () => Promise<boolean> } {
+    const key = `${rec.resource}\n${rec.owner}`;
+    const more = () => this.nextMoves(key, async () => {
+      const owner = this.sessions.get(rec.owner);
+      const one = owner && (await this.createRecord(rec.resource, owner, true));
+      return one && (() => this.lookAt(one));
+    });
+    return { fields: this.moving.get(key)?.fields ?? new Set(), more };
+  }
+
+  /** What a write did to the record it was about, and not what would have changed without it. */
+  private async compared(rec: RecordRef, before: { status: number; json: unknown } | undefined, after: { status: number; json: unknown } | undefined, body: unknown): Promise<ReadBack> {
+    for (;;) {
+      const did = compareRecord(before, after, body, this.movesOf(rec).fields);
+      if (did !== "changed" || tookIt(before!.json, after!.json, body) || !(await this.movesOf(rec).more())) return did;
+    }
+  }
+
   /** After a write, read the record back and correct the result: a 2xx that changed nothing is unclear, a refusal that changed it got through. */
   protected async readBack(entry: Try, rec: RecordRef, before: { status: number; json: unknown } | undefined, body: unknown, action: FoundAction): Promise<void> {
     if (entry.result === "skipped") return;
     const after = await this.lookAt(rec);
-    entry.readBack = compareRecord(before, after, body);
+    entry.readBack = await this.compared(rec, before, after, body);
     if (entry.status === undefined) {
       // No answer is no yes and no no. But when somebody else's record is gone or changed after it, that's what it did,
       // as long as another one of that owner's is still there: then the app didn't just lose everything.
@@ -985,7 +1028,8 @@ export class MainPass {
       entry.result = "unclear";
       const { fields, unseen } = comparedFields(before?.json, body);
       const children = Object.entries(this.config.resources).filter(([, r]) => r.parent === rec.resource).map(([name]) => name);
-      entry.checked = { read: (reader ?? this.listFor(rec.resource)!).key, fields, ...(unseen.length ? { unseen } : {}), ...(children.length ? { children } : {}) };
+      const moving = this.movesOf(rec).fields;
+      entry.checked = { read: (reader ?? this.listFor(rec.resource)!).key, fields: fields.filter((f) => !moving.has(f)), ...(unseen.length ? { unseen } : {}), ...(children.length ? { children } : {}) };
       if (this.ownerNoEffect.has(`${action.key}|${rec.owner}`)) entry.noEffect = true;
     }
   }
@@ -1052,7 +1096,7 @@ export class MainPass {
       if (answer && status! >= 200 && status! <= 299) for (const s of secretsIn(answer.json)) this.noteOf(s, this.recordOwner(owner).label, action);
       // A delete, or a new value for a field, that did nothing isn't "nothing to change": it didn't work.
       if (answer && classifyAnswer(answer, this.config.denied_when) === "allowed" && before && action.method !== "DELETE" && !comparedFields(before.json, body).asked) {
-        if (compareRecord(before, await this.lookAt(target), body) === "unchanged") this.ownerNoEffect.add(key);
+        if ((await this.compared(target, before, await this.lookAt(target), body)) === "unchanged") this.ownerNoEffect.add(key);
       }
     }
     this.ownerStatus.set(key, status);
