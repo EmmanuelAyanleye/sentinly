@@ -117,7 +117,7 @@ That tries the same finding on your changed code, and then everything else. It p
 There are limits to that check:
 
 - For each user it reads three records of every kind, so a fix that only works for somebody's first three records passes.
-- After an edit or a delete, it looks at one other record of every kind, for the owner and one other user. What happens to their other records, or to a third user's, it doesn't see. The same goes for anything the app has no way to read, like a field that isn't in its answers.
+- After an edit or a delete by the owner, it looks at one other record of every kind, for them and one other user. What happens to their other records, or to a third user's, it doesn't see. The same goes for anything the app has no way to read, like a field that isn't in its answers.
 - If the edit or delete already changed a field somewhere else before the fix, that field isn't compared, whatever is in it now.
 - A value that moves with the clock, like "just now" or "3 days ago", isn't compared, because it's different each time anyway. Neither is a field that changes every time it's read, like a view counter.
 

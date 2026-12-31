@@ -54,7 +54,7 @@ describe("a request that gets no answer", () => {
     let down = false;
     const at = await serve((req, res) => {
       if (!down && req.url !== "/crash") return void res.end("{}");
-      if (!down) setTimeout(() => open.splice(0)[0]!.close(), 80);
+      if (!down) setTimeout(() => open.splice(0)[0]!.close(), 400);
       down = true;
       req.socket.destroy();
     });
