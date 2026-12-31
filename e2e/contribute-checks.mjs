@@ -330,11 +330,18 @@ if (groups.includes("fixes")) {
   }
   const wipes = await fix(dir, "server.js", del, [[route, 'app.delete("/api/notes/:id", signedIn, mine("notes"), (req, res) => {\n  db.prepare("DELETE FROM notes WHERE user_id = ?").run(req.user.id);\n  res.status(204).end();\n});\n']]);
   check("nor does a delete that takes all of the owner's notes with it", wipes.code === 1 && /could delete their own note [^\n]*also takes away another one of their notes\./.test(wipes.out) && wipes.pr.code === 2, wipes.all);
+  /** The real owner check, and one more thing it does for the owner's id. */
+  const alsoDoes = (was, sql) => [[was, `app.delete("/api/notes/:id", signedIn, mine("notes"), (req, res) => {\n  db.prepare("DELETE FROM notes WHERE id = ?").run(req.row.id);\n  db.prepare("${sql}").run(req.user.id);\n  res.status(204).end();\n});\n`]];
   for (const [what, sql, says] of [
     ["takes away their invoices", "DELETE FROM invoices WHERE user_id = ?", "takes away one of their invoices"],
-    ["changes their invoices", "UPDATE invoices SET amount = amount + 1 WHERE user_id = ?", "changes one of their invoices"],
+    ["changes their invoices", "UPDATE invoices SET amount = amount + 1 WHERE user_id = ?", "changes one of their invoices \\(amount\\)"],
+    ["takes away everybody else's notes", "DELETE FROM notes WHERE user_id != ?", "takes away one of somebody else's notes"],
+    ["takes away everybody else's invoices", "DELETE FROM invoices WHERE user_id != ?", "takes away one of somebody else's invoices"],
+    ["makes the owner an admin", "UPDATE users SET role = 'admin' WHERE id = ?", "changes their own account \\(role\\)"],
+    ["makes everybody else an admin", "UPDATE users SET role = 'admin' WHERE id != ?", "changes somebody else's account \\(role\\)"],
+    ["changes the owner's name", "UPDATE users SET name = 'Somebody Else' WHERE id = ?", "changes their own account \\(name\\)"],
   ]) {
-    const other = await fix(dir, "server.js", del, [[route, `app.delete("/api/notes/:id", signedIn, mine("notes"), (req, res) => {\n  db.prepare("DELETE FROM notes WHERE id = ?").run(req.row.id);\n  db.prepare("${sql}").run(req.user.id);\n  res.status(204).end();\n});\n`]]);
+    const other = await fix(dir, "server.js", del, alsoDoes(route, sql));
     check(`nor does one that also ${what}`, other.code === 1 && new RegExp(`could delete their own note [^\\n]*and now that also ${says}\\.`).test(other.out) && !/everybody can still/.test(other.out) && other.pr.code === 2, other.all);
   }
   const drops = await fix(dir, "server.js", read, own("{ id: req.row.id, user_id: req.row.user_id, amount: req.row.amount }"));
@@ -373,6 +380,31 @@ if (groups.includes("fixes")) {
   await plainly("invoices", "the real fix that empties the likes", [...theirs("invoices", "row"), ...theirs("likes", "{}")], /could read their own like [^\n]*no id, user_id and note_id in it/);
   await plainly("invoices", "the real fix that mixes up the flags", [...theirs("invoices", "row"), ...theirs("flags", `flag(${another("flags")})`)], /could read their own flag [^\n]*not that flag/);
   for (const [field, value] of [["paid", "1"], ["tax", "99"], ["state", '"void"']]) await plainly("invoices", `another ${field}`, theirs("invoices", `{ ...row, ${field}: ${value} }`), new RegExp(`something else in ${field}\\.`));
+  // Fields that Sentinly never sent are looked at after somebody else's delete too.
+  for (const [field, value] of [["paid", "1"], ["state", "'void'"]]) {
+    const other = await fix(plain, "server.js", number(found.out, "A user deleted a user's note"), alsoDoes(route, `UPDATE invoices SET ${field} = ${value} WHERE user_id = ?`));
+    check(`a delete that also changes ${field} on their invoices doesn't pass`, other.code === 1 && new RegExp(`also changes one of their invoices \\(${field}\\)\\.`).test(other.out) && other.pr.code === 2, other.all);
+  }
+
+  // A delete that already did something to their flags before the fix, in an app that counts how often a note was read and says when.
+  const counts = [
+    ["title TEXT, text TEXT);", "title TEXT, text TEXT, views INTEGER DEFAULT 0, last_read TEXT);"],
+    ['"INSERT INTO notes VALUES (?, ?, ?, ?)"', '"INSERT INTO notes (id, user_id, title, text) VALUES (?, ?, ?, ?)"'],
+    ['app.get("/api/notes/:id", signedIn, mine("notes"), (req, res) => res.json(req.row));', 'app.get("/api/notes/:id", signedIn, mine("notes"), (req, res) => {\n  db.prepare("UPDATE notes SET views = views + 1, last_read = datetime(\'now\') WHERE id = ?").run(req.row.id);\n  res.json({ ...req.row, views: req.row.views + 1 });\n});'],
+  ];
+  const levels = "db.prepare(\"UPDATE flags SET level = level + 1 WHERE user_id = ?\").run(req.user.id);";
+  const busyRoute = route.replace("=> {\n", `=> {\n  ${levels}\n`);
+  const withEdits = (server, edits) => edits.reduce((s, [from, to]) => {
+    if (!s.includes(from)) throw new Error(`Nothing to change in server.js: ${from}`);
+    return s.replace(from, () => to);
+  }, server);
+  const busy = clone("contribute/holes", { ".gitignore": "node_modules\n", "server.js": withEdits(readFileSync(join(plain, "server.js"), "utf8"), [...counts, [route, busyRoute]]) }, "fixes-busy");
+  cpSync(join(plain, "node_modules"), join(busy, "node_modules"), { recursive: true });
+  const busyDelete = number((await here(busy)).out, "A user deleted a user's note");
+  const kept = await fix(busy, "server.js", busyDelete, [closes]);
+  check("the real fix passes where the delete did that before as well, and the notes have a view counter", kept.code === 0 && kept.pr.code === 0, kept.all);
+  const flips = await fix(busy, "server.js", busyDelete, [closes, [levels, levels.replace("level = level + 1", "level = level + 1, done = 1 - done")]]);
+  check("one that now also changes another field of the same flags doesn't", flips.code === 1 && /also changes one of their flags \(done\)\./.test(flips.out) && flips.pr.code === 2, flips.all);
 
   // Everybody's password and salt, in a list and in their own profile. Neither has to stay for the fix to be a good one.
   const says = "role: u.role })";
@@ -388,20 +420,30 @@ if (groups.includes("fixes")) {
   check("one that takes the email out as well doesn't", short.code === 1 && /GET \/api\/me before, and now it answers 200 with no email in it/.test(short.out) && short.pr.code === 2, short.all);
 
   // Apps that go quiet. Nothing found there says nothing about them.
-  const quiet = async (name, from, to) => {
-    const app = readFileSync(join(root, "demos/contribute/safe/server.js"), "utf8");
-    if (!app.includes(from)) throw new Error(`Nothing to change in server.js: ${from}`);
-    const at = clone("contribute/safe", { ".gitignore": "node_modules\n", "server.js": app.replace(from, () => to) }, name);
+  const quiet = async (name, ...edits) => {
+    const app = withEdits(readFileSync(join(root, "demos/contribute/safe/server.js"), "utf8"), edits);
+    const at = clone("contribute/safe", { ".gitignore": "node_modules\n", "server.js": app }, name);
     cpSync(join(salty, "node_modules"), join(at, "node_modules"), { recursive: true });
     const started = Date.now();
     return { ...(await here(at)), at, seconds: (Date.now() - started) / 1000 };
   };
   const json = "app.use(express.json());";
   const [stuck, once, takes] = await Promise.all([
-    quiet("quiet-all", json, `${json}\nlet seen = 0;\napp.use((req, res, next) => { seen++; if (seen >= 150) return; next(); });`),
-    quiet("quiet-once", json, `${json}\nlet seen = 0;\napp.use((req, res, next) => { seen++; if (seen === 150) return; next(); });`),
-    quiet("quiet-delete", 'app.delete("/api/notes/:id", signedIn, mine("notes"), (req, res) => {', 'app.delete("/api/notes/:id", signedIn, (req, res) => {\n  const row = db.prepare("SELECT * FROM notes WHERE id = ?").get(req.params.id);\n  if (row && row.user_id !== req.user.id) {\n    db.prepare("DELETE FROM notes WHERE id = ?").run(row.id);\n    return;\n  }'),
+    quiet("quiet-all", [json, `${json}\nlet seen = 0;\napp.use((req, res, next) => { seen++; if (seen >= 150) return; next(); });`]),
+    quiet("quiet-once", [json, `${json}\nlet seen = 0;\napp.use((req, res, next) => { seen++; if (seen === 150) return; next(); });`]),
+    quiet("quiet-delete", ['app.delete("/api/notes/:id", signedIn, mine("notes"), (req, res) => {', 'app.delete("/api/notes/:id", signedIn, (req, res) => {\n  const row = db.prepare("SELECT * FROM notes WHERE id = ?").get(req.params.id);\n  if (row && row.user_id !== req.user.id) {\n    db.prepare("DELETE FROM notes WHERE id = ?").run(row.id);\n    return;\n  }']),
   ]);
+  const [cut, counted, refuses] = await Promise.all([
+    quiet("quiet-cut", [json, `${json}\nlet seen = 0;\napp.use((req, res, next) => { if (++seen >= 80) return req.socket.destroy(); next(); });`]),
+    quiet("moving", ...counts),
+    quiet("moving-cut", ...counts, ['app.delete("/api/notes/:id", signedIn, mine("notes"), (req, res) => {', 'app.delete("/api/notes/:id", signedIn, (req, res) => {\n  req.row = db.prepare("SELECT * FROM notes WHERE id = ?").get(req.params.id);\n  if (req.row?.user_id !== req.user.id) return req.socket.destroy();']),
+  ]);
+  check("an app that cuts off every request and goes on listening stopped answering too", cut.code === 2 && /The app stopped answering|closed the connection without answering/.test(cut.all) && !/1 hole proved|No holes found/.test(cut.out), cut.all);
+  check("without taking long over it", cut.seconds < 60, `${cut.seconds} seconds`);
+  check("a safe app with a view counter and a time it was last read has no hole", counted.code === 0 && /No holes found/.test(counted.out), counted.all);
+  const oneCommand = spawnSync(process.execPath, [join(root, "dist/cli.js"), "--yes", "--no-open"], { cwd: counted.at, encoding: "utf8" });
+  check("nor does the one command find anything risky in it", oneCommand.status === 0 && !/looks? risky:/.test(oneCommand.stdout), `${oneCommand.stdout}\n${oneCommand.stderr}`);
+  check("and a delete that isn't answered and does nothing there is unsure", refuses.code === 0 && /Unsure: no hole proved/.test(refuses.out) && !/hole proved\n/.test(refuses.out.replace("no hole proved for sure\n", "")), refuses.all);
   check("an app that stops answering is unsure, says at which request, and exits with 2", stuck.code === 2 && /Unsure: no hole proved/.test(stuck.out) && /The app stopped answering before Sentinly was done[^\n]*: \w+ \/\S+ got no answer within 10 seconds, and nothing after it got an answer either/.test(stuck.out), stuck.all);
   check("without waiting for every request there is", stuck.seconds < 240, `${stuck.seconds} seconds`);
   check("one request without an answer is named, and the app isn't called clean", once.code === 0 && /Unsure: no hole proved/.test(once.out) && /1 request got no answer, so Sentinly can't tell what it did\n +- \w+ \/[^\n]* as [^\n]*: no answer within 10 seconds/.test(once.out), once.all);
