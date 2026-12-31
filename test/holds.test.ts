@@ -147,6 +147,27 @@ server.listen`;
   }, 90_000);
 });
 
+describe("records made to see what moves by itself", () => {
+  it("don't look like the ones that were there: their numbers still tell those apart", async () => {
+    // Nothing but a number in it, and it's tried after the tasks. How many tasks there are changes with a delete, so everything is looked at.
+    const marks = `const marks = [];
+app.get("/me", (req, res) => (req.user ? res.json(200, { id: req.user.id, email: req.user.email, tasks: tasks.filter((t) => t?.owner === req.user.id).length }) : res.json(401, {})));
+app.post("/zmarks", (req, res) => {
+  if (!req.user) return res.json(401, {});
+  const { level } = req.body;
+  if (typeof level !== "number") return res.json(400, { error: "level must be a number" });
+  marks.push({ id: marks.length + 1000, level, owner: req.user.id });
+  res.json(201, marks.at(-1));
+});
+app.get("/zmarks/:id", (req, res) => { const m = marks.find((x) => x.id === Number(req.params.id) && x.owner === req.user?.id); return m ? res.json(200, m) : res.json(404, {}); });
+server.listen`;
+    const o = await runAuto({ cwd: smallApp(TASKS().replace("server.listen", marks)), env: {}, yes: true, keepAnswers: true });
+    const read = entriesOf(o).find((e) => e.action === "GET /zmarks/{id}" && e.target === "own" && e.role === "member" && e.pass === "main")!;
+    expect(o.map!.result.records.filter((r) => r.resource === "zmarks" && r.owner === "member 1").length).toBeGreaterThan(3);
+    expect(read.got!.level).toMatchObject({ kept: true, tells: true });
+  }, 60_000);
+});
+
 describe("a time that moved", () => {
   const moved = (field: string, was: unknown, is: unknown) => movedToNow(field, JSON.stringify(was), JSON.stringify(is));
   const now = () => new Date().toISOString();

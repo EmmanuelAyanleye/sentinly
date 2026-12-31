@@ -294,9 +294,7 @@ export class MainPass {
         if (!first || !owner) continue;
         const own = [first];
         for (const by of [1, 2]) {
-          const body = this.config.resources[resource]!.body;
-          const other = JSON.stringify(varied(body, by)) === JSON.stringify(body) ? undefined : await this.createRecord(resource, owner, true, (b) => varied(b, by));
-          const made = other ?? (await this.createRecord(resource, owner, true, (b) => b));
+          const made = await this.createUnlike(resource, owner, by);
           if (!made) break;
           own.push(made);
         }
@@ -314,6 +312,13 @@ export class MainPass {
         }
       }
     }
+  }
+
+  /** One more record of theirs, with its own mark and other numbers than the rest. The usual ones where the app doesn't take those. */
+  private async createUnlike(resource: string, owner: Session, by: number): Promise<RecordRef | undefined> {
+    const body = this.config.resources[resource]!.body;
+    const other = JSON.stringify(varied(body, by)) === JSON.stringify(body) ? undefined : await this.createRecord(resource, owner, true, (b) => varied(b, by));
+    return other ?? (await this.createRecord(resource, owner, true, (b) => b));
   }
 
   private marksOf(label: string): string[] {
@@ -1005,7 +1010,7 @@ export class MainPass {
     const all: Array<{ key: string; look: Look }> = [];
     for (const { label } of this.accounts.filter((a) => !a.keyOf)) {
       for (const resource of resourceOrder(this.config)) {
-        const look = this.mainRecord(resource, label) && (await this.freshLook({ resource, owner: label }));
+        const look = this.mainRecord(resource, label) && (await this.freshLook({ resource, owner: label }, 4));
         if (look) all.push({ key: `${resource}\n${label}`, look });
       }
       if (this.keepAnswers) all.push({ key: `${ACCOUNT}\n${label}`, look: () => this.lookAtAccount(label) });
@@ -1014,17 +1019,20 @@ export class MainPass {
     return true;
   }
 
-  /** A way to read a new record like this one. What was sent before this may have changed any that's already there. */
-  private async freshLook(like: Pick<RecordRef, "resource" | "owner">): Promise<Look | undefined> {
+  /**
+   * A way to read a new record like this one. What was sent before this may have changed any that's already there.
+   * With other numbers in it: a value that only one of their records has is how that one is told from the rest.
+   */
+  private async freshLook(like: Pick<RecordRef, "resource" | "owner">, by: number): Promise<Look | undefined> {
     const owner = this.sessions.get(like.owner);
-    const one = owner && (await this.createRecord(like.resource, owner, true));
+    const one = owner && (await this.createUnlike(like.resource, owner, by));
     return one && (() => this.lookAt(one));
   }
 
   /** The fields of these records that change by themselves. `more` finds out about others. */
   private movesOf(rec: Pick<RecordRef, "resource" | "owner">): Moves {
     const key = `${rec.resource}\n${rec.owner}`;
-    return { fields: this.moving.get(key) ?? new Set(), more: () => this.moreMoves(key, () => this.freshLook(rec)) };
+    return { fields: this.moving.get(key) ?? new Set(), more: () => this.moreMoves(key, () => this.freshLook(rec, 3)) };
   }
 
   /** What a write did to the record it was about, and not what would have changed without it. */
