@@ -49,6 +49,21 @@ describe("a request that gets no answer", () => {
     expect((await failed(http.request("GET", `${at}/unreadable`))).message).toMatch(/^GET \/unreadable got no answer: it failed \(.*\)\. Look at what the app printed.* Then send that request yourself/);
   });
 
+  it("names the one the app crashed at, though it cuts others off as well while it goes down", async () => {
+    // What a crash looks like on a slow computer: the port is still open for a moment.
+    let down = false;
+    const at = await serve((req, res) => {
+      if (!down && req.url !== "/crash") return void res.end("{}");
+      if (!down) setTimeout(() => open.splice(0)[0]!.close(), 80);
+      down = true;
+      req.socket.destroy();
+    });
+    const http = new HttpClient();
+    await http.request("GET", `${at}/me`);
+    expect((await failed(http.request("GET", `${at}/crash`))).why).toBe("the app closed the connection without answering");
+    expect((await failed(http.request("GET", `${at}/tasks`))).why).toBe(`nothing listens at ${at} any more, and the last request before that was GET /crash, where the app closed the connection without answering`);
+  });
+
   it("names the last request that ended that way, once nothing listens any more", async () => {
     const http = new HttpClient();
     let answers = false;

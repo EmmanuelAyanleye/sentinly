@@ -65,6 +65,8 @@ export class RequestError extends Error {
   what?: string;
   /** It waited, and no answer came in time. */
   late?: true;
+  /** The app closed the connection. */
+  cut?: true;
   /** What the app printed, when it's Sentinly's own copy and nobody else can see that. */
   printed?: string;
 
@@ -119,7 +121,7 @@ function noAnswer(err: unknown, method: string, url: string, ms: number, status:
   if (e.name === "TimeoutError") return Object.assign(new RequestError(request, `no ${status === undefined ? "answer" : "end to its answer"} within ${seconds(ms)}`, `${once}If ${it} is only slow, run this again. If it's always this one, look at what it waits for`, false, err), { late: true as const });
   if (/^(ECONNRESET|EPIPE|UND_ERR_SOCKET)$/.test(code) || (e.message === "terminated" && !code)) {
     const how = status === undefined ? `${it} closed the connection without answering` : `${it} answered ${status} and closed the connection before the end`;
-    return new RequestError(request, how, `${once}${it[0]!.toUpperCase()}${it.slice(1)} may have crashed on it. ${look}. Then run this again`, false, err);
+    return Object.assign(new RequestError(request, how, `${once}${it[0]!.toUpperCase()}${it.slice(1)} may have crashed on it. ${look}. Then run this again`, false, err), { cut: true as const });
   }
   const said = [e.cause?.message ?? e.message ?? String(err), code].filter(Boolean).join(", ").replace(/\s+/g, " ").slice(0, 200);
   return new RequestError(request, `it failed (${said})`, `${once}${look}. Then send that request yourself to see what comes back`, false, err);
@@ -173,6 +175,23 @@ export class HttpClient {
     return false;
   }
 
+  /**
+   * An app that crashed can take connections for a moment longer, and cuts those off too. Without waiting for that
+   * to be over, the request after the crash would be named as the one that stopped it.
+   */
+  private async settle(origin: string): Promise<void> {
+    const last = this.answered.get(origin);
+    for (let i = 0; last && i < 10; i++) {
+      try {
+        await ask(last.url, { headers: last.headers }, { ms: 2_000, fetchImpl: this.fetchImpl });
+        return;
+      } catch (err) {
+        if (err instanceof RequestError && (err.down || err.late)) return;
+      }
+      await new Promise((done) => setTimeout(done, 30));
+    }
+  }
+
   /** The last request, and what came of it: the one to look at when the app is gone after. */
   private before: string | undefined;
 
@@ -199,6 +218,7 @@ export class HttpClient {
         this.silent.set(origin, `${err.request} got ${err.why}, and nothing after it got an answer either`);
         throw stopped(err);
       }
+      if (err instanceof RequestError && err.cut && !options.starting) await this.settle(origin);
       throw err;
     });
     if (method === "GET") this.answered.set(origin, { url, headers });
