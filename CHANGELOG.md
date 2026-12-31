@@ -5,7 +5,7 @@
 - `npx sentinly contribute` is new. Run it in a clone of somebody else's project and it looks for access holes there. Their code runs inside Docker, with none of your files or keys and no internet while it's tested. Everything is tried twice, and nothing is sent to anyone.
 - `npx sentinly contribute show 1` turns a finding into a report you can send: the proof, commands that show it happen, a suggested fix, and where it goes. Holes always go somewhere private.
 - `npx sentinly contribute verify 1` tries a finding again after you changed the code, with everything else, and says whether your fix closed it, opened something new or broke something. `contribute pr 1` then writes the pull request's text.
-- `verify` only passes a fix when the owner still gets the record they asked for. An answer with their own profile or another of their records in it isn't enough, and neither is the record with somebody else's ID or another amount in it. Sentinly makes three records for each account and reads each one, so a fix that gives everybody their first record fails too. So does one whose edit or delete also hits other records of the owner's, of the same kind or another. If some of the record's fields are gone, it names them. Taking passwords and their salts out of the answers is fine. When Sentinly can't tell, it says so, exits with 1, and `pr` writes nothing.
+- `verify` only passes a fix when the owner still gets the record they asked for. An answer with their own profile or another of their records in it isn't enough, and neither is the record with somebody else's ID or another amount in it. Sentinly makes three records for each account and reads each one, so a fix that gives everybody their first record fails too. So does one whose edit or delete now also hits something else: another record of the owner's or of another user's, of any kind, or somebody's account. Every field counts, also the ones the app fills in itself. If some of the record's fields are gone, it names them. Taking passwords and their salts out of the answers is fine. When Sentinly can't tell, it says so, exits with 1, and `pr` writes nothing.
 - A draft's steps say that installing the packages and starting the app runs that project's code on your computer, outside Docker.
 - Backticks in an answer, a request or a rule stay inside their code block, in the draft, the four boxes for GitHub, the pull request's text and the prompt for a coding agent.
 - The README says that an app written to fool Sentinly can change its own results, because the tests run in the same container as the app.
@@ -27,6 +27,8 @@
 - A record in somebody's own list isn't taken for another account's any more, when the app saved it but never confirmed that.
 - `--help` and the README say what the exit codes mean. 0 also covers a run that was unsure about something.
 - On a very busy computer, Sentinly no longer stops a safe app and says part of it ran without protection, when Node.js was only slow to start.
+- A record that changes by itself, like one with a view counter or the time it was last read, isn't taken for one that a refused request changed.
+- An app that goes on listening and closes every connection counts as one that stopped answering. The run says at which request, and exits with 2.
 
 ## 0.1.3 (2026-12-28)
 

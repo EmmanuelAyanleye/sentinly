@@ -112,9 +112,16 @@ If you'd like to fix it as well, change the code in the clone and run:
 npx sentinly contribute verify 1
 ```
 
-That tries the same finding on your changed code, and then everything else. It passes when the hole is closed, nothing else opened, and people can still get to their own things. Taking the whole route out doesn't pass when its owners were using it. A fix whose edit or delete also hits something else of the owner's doesn't either.
+That tries the same finding on your changed code, and then everything else. It passes when the hole is closed, nothing else opened, and people can still get to their own things. Taking the whole route out doesn't pass when its owners were using it. Neither does a fix whose edit or delete now does something else as well, as far as Sentinly can see. After each of those it looks at the owner's account, another user's account, and one other record of every kind for both of them.
 
-There are limits to that check. For each user it reads three records of every kind, so a fix that only works for somebody's first three records passes. After an edit or a delete, it looks at one other record of every kind. And a value that moves with the clock, like "just now" or "3 days ago", isn't compared, because it's different each time anyway. So read the change yourself too.
+There are limits to that check:
+
+- For each user it reads three records of every kind, so a fix that only works for somebody's first three records passes.
+- After an edit or a delete, it looks at one other record of every kind, for the owner and one other user. What happens to their other records, or to a third user's, it doesn't see. The same goes for anything the app has no way to read, like a field that isn't in its answers.
+- If the edit or delete already changed a field somewhere else before the fix, that field isn't compared, whatever is in it now.
+- A value that moves with the clock, like "just now" or "3 days ago", isn't compared, because it's different each time anyway. Neither is a field that changes every time it's read, like a view counter.
+
+So read the change yourself too.
 
 `contribute show` also has a prompt you can paste into your own coding agent, unless AI is off for the project. In it, everything from the draft is quoted as information, so nothing written in the repo reads as a task for your agent. Once the check has passed, `npx sentinly contribute pr 1` writes the text of a pull request, with the results before and after your fix. A pull request is public, so agree on the timing with the maintainer first.
 
