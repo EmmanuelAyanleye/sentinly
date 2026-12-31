@@ -86,7 +86,10 @@ describe("an app that stops with a lock file there", () => {
     const check = cliIn(at, "check", "--yes", "--json");
     expect(check.status).toBe(2);
     expect(JSON.parse(check.stdout)).toMatchObject({ exit: 2, changes: [], kept: expect.any(Number), gone: expect.any(String) });
-    expect(cliIn(at, "--yes").status).toBe(2);
+    const one = cliIn(at, "--yes", "--json");
+    expect(one.status).toBe(2);
+    // How many entries stay as they were: the same as check says.
+    expect(JSON.parse(one.stdout)).toMatchObject({ exit: 2, changes: [], kept: (JSON.parse(check.stdout) as { kept: number }).kept, gone: expect.any(String) });
     expect(cliIn(copy(), "check", "--yes").status).toBe(0);
   }, 90_000);
 });

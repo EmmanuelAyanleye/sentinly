@@ -5,7 +5,7 @@ import { parseConfig } from "../src/config/load.js";
 import { buildEntries, type LockEntry } from "../src/lock/entries.js";
 import { makeLock } from "../src/lock/file.js";
 import { hint, sentence, thingOf } from "../src/report/hints.js";
-import { BLIND_SPOTS, esc, FEEDBACK_URL, renderReport, requestText } from "../src/report/page.js";
+import { answerText, BLIND_SPOTS, esc, FEEDBACK_URL, renderReport, requestText } from "../src/report/page.js";
 import { projectName } from "../src/report/project.js";
 import type { RunResult } from "../src/run/engine.js";
 import type { Try } from "../src/run/results.js";
@@ -145,6 +145,18 @@ describe("the report page", () => {
     const data = /<script type="application\/json" id="data">([\s\S]*?)<\/script>/.exec(html)![1]!;
     expect(data).not.toContain("<");
     expect(Object.keys(JSON.parse(data))).toHaveLength(lock.entries.length);
+  });
+
+  it("shows the answer of each one, and what became of the record where there was none", () => {
+    const none = { result: "allowed", status: undefined, readBack: "gone" } as unknown as LockEntry;
+    expect(answerText(none)).toBe("none, and reading the record back showed it was gone");
+    expect(answerText({ ...none, readBack: "changed" })).toBe("none, and reading the record back showed it was changed");
+    expect(answerText({ ...none, result: "error" })).toBe("error");
+    expect(answerText({ result: "denied", status: 404, readBack: "unchanged" })).toBe("404 (denied)");
+    const page = renderReport({ run: run(tries), lock: makeLock(config, lock.entries.map((e) => (e.colour === "red" ? { ...e, ...none } : e))) });
+    const data = JSON.parse(/<script type="application\/json" id="data">([\s\S]*?)<\/script>/.exec(page)![1]!) as Record<string, { answer: string }>;
+    expect(data[lock.entries.find((e) => e.colour === "red")!.id]!.answer).toBe(answerText(none));
+    expect(page).toContain('kv(dl, "Answer", d.answer);');
   });
 
   it("shows the summary, the findings with replay commands, the grid and the not-checked list", () => {

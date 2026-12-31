@@ -278,7 +278,7 @@ server.listen`)), env: {}, yes: true, keepAnswers: true, detail: (l) => void ask
     // It's told as that, and not as something Sentinly can't tell about.
     expect(result.unanswered).toBeUndefined();
     expect(text).not.toContain("got no answer");
-    expect(page).toContain('"readBack":"gone"');
+    expect(page).toContain('"answer":"none, and reading the record back showed it was gone"');
   }, 60_000);
 
   it("isn't judged for the owner, who may do that", async () => {

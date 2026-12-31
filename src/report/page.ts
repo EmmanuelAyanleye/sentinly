@@ -72,6 +72,10 @@ export interface ReportInput {
   assumptions?: Assumption[];
 }
 
+/** What came back, or what became of the record when nothing did. */
+export const answerText = (e: Pick<LockEntry, "result" | "status" | "readBack">): string =>
+  e.status !== undefined ? `${e.status} (${e.result})` : e.result === "allowed" && e.readBack ? `none, and reading the record back showed it was ${e.readBack}` : e.result;
+
 /** A try's request as sent: the line, a variant's own headers, then the body. */
 export function requestText(t: Try): string {
   const headers = Object.entries(t.request.headers ?? {}).map(([k, v]) => `${k}: ${v}`);
@@ -125,9 +129,7 @@ export function renderReport({ run, lock, project, command = ME, review, framewo
       pass: e.pass,
       colour: e.colour,
       why: e.why,
-      result: e.result,
-      status: e.status ?? null,
-      readBack: e.readBack ?? "",
+      answer: answerText(e),
       fields: e.fields,
       leaks: e.leaks,
       notes: e.notes ?? [],
@@ -600,7 +602,7 @@ ${review ? `<script type="application/json" id="review">${scriptJson({ token: re
     if (d.rule) kv(dl, "Rule", d.rule);
     if (d.checked) kv(dl, "Before and after", d.checked);
     kv(dl, "Target", d.target + (d.pass !== "main" ? " (" + d.pass.replace(/_/g, " ") + ")" : ""));
-    kv(dl, "Answer", d.status === null ? (d.result === "allowed" && d.readBack ? "none, and reading the record back showed it was " + d.readBack : d.result) : d.status + " (" + d.result + ")");
+    kv(dl, "Answer", d.answer);
     if (d.fields.length) kv(dl, "Fields returned", d.fields.join(", "));
     if (d.theirs.length || d.leaks.length) kv(dl, "Others' data in it", (d.theirs.length ? d.theirs : d.leaks).join(", "));
     if (d.notes.length) kv(dl, "Notes", d.notes.join(", ").replace(/_/g, " "));
