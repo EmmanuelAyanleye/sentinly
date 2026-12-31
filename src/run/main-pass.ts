@@ -54,6 +54,14 @@ export interface RecordRef {
 
 export type Caller = Session | undefined;
 
+/** A read of one thing, as whoever it belongs to. */
+type Look = () => Promise<{ status: number; json: unknown } | undefined>;
+/** What changes in something by itself, as far as that's known, and a way to find out more. */
+interface Moves {
+  fields: ReadonlySet<string>;
+  more: () => Promise<boolean>;
+}
+
 export const labelOf = (caller: Caller): string => caller?.label ?? SIGNED_OUT;
 export const roleOf = (caller: Caller): string => caller?.role ?? ANONYMOUS;
 export const scalar = (v: unknown): v is string | number => typeof v === "string" || typeof v === "number";
@@ -962,37 +970,61 @@ export class MainPass {
     return this.actions.find((a) => a.kind === "plain" && a.method === "GET" && shapeOf("GET", a.path) === shape);
   }
 
-  /** Fields that change by themselves, by what they're in and who reads it, and how many steps were taken to find them. */
-  private readonly moving = new Map<string, { fields: Set<string>; steps: number }>();
+  /** Fields that change by themselves, by what they're in and who reads it. */
+  private readonly moving = new Map<string, Set<string>>();
+  private movesAllKnown = false;
+
+  /** Read these, wait, and read them again. Nobody writes to them in between, so what's different moves by itself. */
+  private async readTwice(all: Array<{ key: string; look: Look }>, wait: number): Promise<void> {
+    const first: Array<Awaited<ReturnType<Look>>> = [];
+    for (const { look } of all) first.push(await look());
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    for (const [i, { key, look }] of all.entries()) {
+      const [was, now] = [first[i], await look()];
+      const fields = this.moving.get(key) ?? new Set<string>();
+      if ([was, now].every((x) => x && x.status >= 200 && x.status < 300)) for (const d of differences(was!.json, now!.json)) fields.add(d.field);
+      this.moving.set(key, fields);
+    }
+  }
 
   /**
    * Does this change without a write? A counter of how often it was looked at, the last time it was read, or a job
-   * that gets on with it. Something nobody writes to is read twice in a row, and then again over a second apart,
-   * since many times are kept in seconds. Each step is taken once, and only when something did change.
+   * that gets on with it. A new one is read twice in a row. If that doesn't explain it, everything there is gets
+   * read over a second apart, since many times are kept in seconds. That's once in a run, so there's one wait.
+   * Only done when something did change. False when there's nothing left to find out.
    */
-  private async nextMoves(key: string, make: () => Promise<(() => Promise<{ status: number; json: unknown } | undefined>) | undefined>): Promise<boolean> {
-    const known = this.moving.get(key) ?? { fields: new Set<string>(), steps: 0 };
-    this.moving.set(key, known);
-    const wait = [0, 1_100][known.steps++];
-    if (wait === undefined) return false;
-    // Another one each time, and both reads now: whatever was sent before this may have changed the last one.
-    const look = await make();
-    const first = await look?.();
-    if (wait) await new Promise((r) => setTimeout(r, wait));
-    const now = await look?.();
-    if ([first, now].every((x) => x && x.status >= 200 && x.status < 300)) for (const d of differences(first!.json, now!.json)) known.fields.add(d.field);
+  private async moreMoves(key: string, fresh: () => Promise<Look | undefined>): Promise<boolean> {
+    if (this.movesAllKnown) return false;
+    if (!this.moving.has(key)) {
+      this.moving.set(key, new Set());
+      const look = await fresh();
+      if (look) await this.readTwice([{ key, look }], 0);
+      return true;
+    }
+    this.movesAllKnown = true;
+    const all: Array<{ key: string; look: Look }> = [];
+    for (const { label } of this.accounts.filter((a) => !a.keyOf)) {
+      for (const resource of resourceOrder(this.config)) {
+        const look = this.mainRecord(resource, label) && (await this.freshLook({ resource, owner: label }));
+        if (look) all.push({ key: `${resource}\n${label}`, look });
+      }
+      if (this.keepAnswers) all.push({ key: `${ACCOUNT}\n${label}`, look: () => this.lookAtAccount(label) });
+    }
+    await this.readTwice(all, 1_100);
     return true;
   }
 
-  /** The fields of these records that change by themselves. `more` finds out, and says when there's nothing left to find out. */
-  private movesOf(rec: Pick<RecordRef, "resource" | "owner">): { fields: ReadonlySet<string>; more: () => Promise<boolean> } {
+  /** A way to read a new record like this one. What was sent before this may have changed any that's already there. */
+  private async freshLook(like: Pick<RecordRef, "resource" | "owner">): Promise<Look | undefined> {
+    const owner = this.sessions.get(like.owner);
+    const one = owner && (await this.createRecord(like.resource, owner, true));
+    return one && (() => this.lookAt(one));
+  }
+
+  /** The fields of these records that change by themselves. `more` finds out about others. */
+  private movesOf(rec: Pick<RecordRef, "resource" | "owner">): Moves {
     const key = `${rec.resource}\n${rec.owner}`;
-    const more = () => this.nextMoves(key, async () => {
-      const owner = this.sessions.get(rec.owner);
-      const one = owner && (await this.createRecord(rec.resource, owner, true));
-      return one && (() => this.lookAt(one));
-    });
-    return { fields: this.moving.get(key)?.fields ?? new Set(), more };
+    return { fields: this.moving.get(key) ?? new Set(), more: () => this.moreMoves(key, () => this.freshLook(rec)) };
   }
 
   /** What a write did to the record it was about, and not what would have changed without it. */
@@ -1076,11 +1108,10 @@ export class MainPass {
    * after a write that isn't about those. What changes by itself doesn't count, and neither does a time that's now.
    */
   protected async watch(owner: string): Promise<() => Promise<Beside[]>> {
-    type Look = () => Promise<{ status: number; json: unknown } | undefined>;
-    const was: Array<{ kind: string; other: boolean; look: Look; before: unknown; moves: () => ReturnType<MainPass["movesOf"]> }> = [];
+    const was: Array<{ kind: string; other: boolean; look: Look; before: unknown; moves: () => Moves }> = [];
     for (const label of [owner, this.another(owner)?.label]) {
       if (label === undefined) continue;
-      const add = async (kind: string, look: Look, moves: () => ReturnType<MainPass["movesOf"]>) => {
+      const add = async (kind: string, look: Look, moves: () => Moves) => {
         const before = await look();
         if (before && before.status >= 200 && before.status < 300) was.push({ kind, other: label !== owner, look, before: before.json, moves });
       };
@@ -1088,8 +1119,8 @@ export class MainPass {
         const rec = this.mainRecord(kind, label);
         if (rec) await add(kind, () => this.lookAt(rec), () => this.movesOf(rec));
       }
-      const [look, key] = [() => this.lookAtAccount(label), `\n${label}`];
-      await add(ACCOUNT, look, () => ({ fields: this.moving.get(key)?.fields ?? new Set(), more: () => this.nextMoves(key, async () => look) }));
+      const [look, key] = [() => this.lookAtAccount(label), `${ACCOUNT}\n${label}`];
+      await add(ACCOUNT, look, () => ({ fields: this.moving.get(key) ?? new Set(), more: () => this.moreMoves(key, async () => look) }));
     }
     return async () => {
       // All of it first: finding out what moves makes new records, and those can show in the rest.
