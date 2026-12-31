@@ -91,6 +91,21 @@ describe("a request that gets no answer", () => {
     expect([next.down, next.why, asked.length]).toEqual([true, all.why, sent]);
   }, 20_000);
 
+  it("doesn't wait for every request again at one that cuts off the first and then hangs", async () => {
+    const asked: string[] = [];
+    let stuck = false;
+    const at = await serve((req, res) => {
+      asked.push(`${req.method} ${req.url}`);
+      if (req.url === "/crash") return void ((stuck = true), req.socket.destroy());
+      if (!stuck) res.end("{}");
+    });
+    const http = new HttpClient();
+    await http.request("GET", `${at}/me`);
+    const all = await failed(http.request("POST", `${at}/crash`, { timeoutMs: 100 }));
+    expect([all.down, all.why]).toEqual([true, "at POST /crash the app closed the connection without answering, and nothing after it got an answer either"]);
+    expect(asked).toEqual(["GET /me", "POST /crash", "GET /me", "GET /", "GET /me"]);
+  });
+
   it("takes an app for one that still answers when only the last thing it answered is cut off", async () => {
     let cuts = false;
     const at = await serve((req, res) => (cuts && req.url !== "/" ? req.socket.destroy() : ((res.statusCode = req.url === "/" ? 404 : 200), res.end("{}"))));

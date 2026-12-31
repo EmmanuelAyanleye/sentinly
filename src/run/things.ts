@@ -49,7 +49,7 @@ const isTimed = (field: string, v: unknown): boolean =>
 
 /** Did this only move along with the clock: another time before, and now one that's about now? `was` and `is` are JSON. */
 export function movedToNow(field: string, was: string | undefined, is: string | undefined): boolean {
-  if (was === undefined || is === undefined || was === "null") return false;
+  if (was === undefined || is === undefined) return false;
   const [then, now] = [JSON.parse(was), JSON.parse(is)] as unknown[];
   const name = field.split(".").at(-1)!.replace(/\[\]/g, "");
   if ([then, now].some((v) => !["string", "number"].includes(typeof v) || !isTimed(name, v))) return false;

@@ -15,7 +15,8 @@ const safe = (reads: string, extra = ""): string => {
   expect(main).toContain(reads);
   return main;
 };
-const entriesOf = async (main: string) => (await runAuto({ cwd: smallApp(main), env: {}, yes: true, keepAnswers: true })).map!.written.lock.entries;
+/** As the one command does it, or as contribute does, which looks at more. */
+const entriesOf = async (main: string, keepAnswers = false) => (await runAuto({ cwd: smallApp(main), env: {}, yes: true, ...(keepAnswers ? { keepAnswers } : {}) })).map!.written.lock.entries;
 const red = (all: Awaited<ReturnType<typeof entriesOf>>) => all.filter((e) => e.colour === "red").map((e) => `${e.action} as ${e.role} on ${e.target}: ${e.why}`);
 
 describe("a record that changes by itself", () => {
@@ -26,7 +27,14 @@ describe("a record that changes by itself", () => {
     ["comes with a number of its own each time", "return res.json(200, { task, request: Math.random() });"],
     ["is worked on after it's made", "setTimeout(() => (task.state = 'ready'), 15);"],
   ])("and %s isn't changed by whoever was refused", async (_, reads, extra) => {
-    expect(red(await entriesOf(safe(reads, extra)))).toEqual([]);
+    for (const all of await Promise.all([entriesOf(safe(reads, extra)), entriesOf(safe(reads, extra), true)])) expect(red(all)).toEqual([]);
+  }, 60_000);
+
+  it("isn't changed by a refusal that takes long enough for its clock to move on", async () => {
+    // Two reads in a row show the same time here, and one before and one after the refusal never do.
+    const main = safe("task.tick = Math.floor(Date.now() / 400);").replace('app.delete("/tasks/:id", (req, res) => {', 'app.delete("/tasks/:id", async (req, res) => {\n  await new Promise((ok) => setTimeout(ok, 450));');
+    expect(main).toContain("450");
+    expect(red(await entriesOf(main))).toEqual([]);
   }, 60_000);
 
   it("isn't changed by a delete that got no answer and did nothing either", async () => {
