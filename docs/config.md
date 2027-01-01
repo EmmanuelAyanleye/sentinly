@@ -133,7 +133,19 @@ auth:
     header: X-CSRF-Token      # the header writes send it back in (the default)
 ```
 
-Sentinly fetches a token for signed out and for each account, and sends it with every request. Without one, the guard would refuse every write, and a write that shouldn't be allowed would look refused for the wrong reason. `init` fills this in when it finds a route like `GET /auth/csrf`.
+Sentinly fetches a token for signed out and for each account, and sends it with every request. Without one, the guard would refuse every write, and a write that shouldn't be allowed would look refused for the wrong reason. `init` fills this in when it finds a route like `GET /auth/csrf`. Some apps only compare a cookie with a header and let their own page make the value up. For those, leave `from` out and set `cookie` to the cookie's name.
+
+For an app that signs people in with a link and no password, and prints that link in its console, add `auth.link`. It needs `start`, because Sentinly only reads what its own throwaway copy prints:
+
+```yaml
+auth:
+  type: cookie
+  link:
+    send: POST /auth/magic-link       # asks for a link
+    body: { email: "{email}" }
+  login: POST /auth/verify            # takes the token that's in the link
+  body: { token: "{link_token}" }     # for a GET, this goes in the address
+```
 
 ## Test accounts
 

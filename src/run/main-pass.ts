@@ -1088,7 +1088,7 @@ export class MainPass {
       }
       try {
         // Some apps end the sign-in before this one, so the rest of the run goes on with the new one.
-        who.headers = await signIn(this.http, this.config.app.url, this.config.auth, who);
+        who.headers = await signIn(this.http, this.config.app.url, this.config.auth, who, { printed: this.loaded.copy?.printed });
       } catch {
         return false;
       }

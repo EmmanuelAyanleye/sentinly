@@ -63,6 +63,50 @@ export function builtInPasswords(code: string): string[] {
   return [...new Set(all)].filter((p) => !/^(sha-?\d.*|md5|hex|utf-?8|base64(url)?|ripemd\d+|blake2\w*|scrypt|bcrypt|argon2\w*)$/i.test(p)).slice(0, 5);
 }
 
+export interface LinkSignIn {
+  /** What sends the link, like POST /auth/magic-link. */
+  send: Route;
+  /** What takes it, like POST /auth/verify. */
+  verify: Route;
+  /** The field of its body or address the link's token goes in. Left out when it's in the path. */
+  field?: string;
+}
+
+const SENDS = /^((request|send|get|create|email)-?)?((magic|e-?mail|log-?in|sign-?in)-?)?links?$|^password-?less(-?(start|login|signin))?$|^magic$/i;
+const TAKES = /^((verify|confirm|consume|validate|redeem|exchange|complete|use|callback|magic|magic-?link|password-?less|link|log-?in|sign-?in)-?)+(token|code)?$/i;
+/** Signing in with a link that's sent, and no password: what sends one, and what takes it. */
+export function linkSignIn(project: Pick<ApiProject, "sources" | "detected">): LinkSignIn | undefined {
+  const { routes } = project.detected;
+  const fields = fieldsOf(project);
+  const takes = (r: Route) => fields.get(`POST ${r.path}`) ?? [];
+  const words = (path: string) => path.split("/").filter(Boolean);
+  const isSend = (r: Route) => {
+    const last = words(r.path).at(-1) ?? "";
+    const own = takes(r);
+    if (r.method !== "POST" || r.path.includes("{") || own.some((f) => PASSWORD_FIELD.test(f))) return false;
+    // /login with only an address in it asks for a link too.
+    return SENDS.test(last) || (words(r.path).slice(-2).some((w) => /magic|password-?less/i.test(w)) && /^(send|request|start|log-?in|sign-?in)$/i.test(last)) || (/^(log-?in|sign-?in)$/i.test(last) && own.length > 0 && own.every((f) => MAIL_FIELD.test(f)));
+  };
+  for (const send of routes.filter(isSend)) {
+    const dir = words(send.path).slice(0, -1).join("/");
+    const near = routes.filter((r) => {
+      const all = words(r.path);
+      const param = /^\{[^}]*\}$/.test(all.at(-1) ?? "");
+      const rest = all.slice(0, param ? -1 : undefined);
+      if (r === send || !["POST", "GET"].includes(r.method) || all.filter((w) => w.startsWith("{")).length > (param ? 1 : 0)) return false;
+      if (r.method === "POST" && !param && takes(r).length && !takes(r).some((f) => TOKEN_FIELD.test(f))) return false;
+      return TAKES.test(rest.at(-1) ?? "") && `/${rest.join("/")}/`.startsWith(dir ? `/${dir}/` : "/");
+    });
+    // A page's own GET is less likely than a POST that says it takes a token.
+    const sure = (r: Route) => Number(r.method === "POST" && takes(r).some((f) => TOKEN_FIELD.test(f))) * 2 + Number(/\}$/.test(r.path) || /verify|magic/i.test(r.path));
+    const verify = near.sort((a, b) => sure(b) - sure(a))[0];
+    if (!verify) continue;
+    return { send, verify, ...(verify.path.endsWith("}") ? {} : { field: takes(verify).find((f) => TOKEN_FIELD.test(f)) ?? "token" }) };
+  }
+  return undefined;
+}
+const TOKEN_FIELD = /token|code|^key$|secret|ticket/i;
+
 const known = new WeakMap<object, People>();
 export function peopleOf(project: Pick<ApiProject, "sources" | "detected">): People {
   const before = known.get(project);

@@ -58,7 +58,7 @@ export async function withCopy<T>(loaded: LoadedConfig, log: (line: string) => v
     const at = new URL(url);
     loaded.config.app.url = `${copy.origin}${at.pathname.replace(/\/+$/, "")}`;
     loaded.urlInFile = url;
-    loaded.copy = { dir: copy.dir, databases: copy.databases };
+    loaded.copy = { dir: copy.dir, databases: copy.databases, printed: copy.printed };
     const result = await run(copy);
     if (copy.problem()) throw new UnguardedError(copy.problem());
     return result;

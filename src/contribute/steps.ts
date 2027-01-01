@@ -153,7 +153,7 @@ export function apiSteps({ config: text, result, entry, found, install }: StepsI
   const label = (who: string) => who.replace(/_/g, " ");
   const caller = found.role === "anonymous" || found.caller === "signed out" ? undefined : found.caller.replace(/ \(.*\)$/, "");
   const known = new Map(result.accounts.map((a) => [a.label, a]));
-  const plainKind = accounts?.method === "signup" && (auth?.type === "token" || auth?.type === "cookie") && !("csrf" in auth && auth.csrf) && !accounts.first_admin;
+  const plainKind = accounts?.method === "signup" && (auth?.type === "token" || auth?.type === "cookie") && !("csrf" in auth && auth.csrf) && !accounts.first_admin && !auth.link;
 
   // ---------- which records and people it's about ----------
   const ids = new Map<string, string>();
@@ -207,6 +207,8 @@ export function apiSteps({ config: text, result, entry, found, install }: StepsI
   const request = found.request;
   const asSent = `${request.method} ${readable(request.path)}`;
   if (inWords) {
+    const link = auth && "link" in auth ? auth.link : undefined;
+    if (people.size && link) words(`This app signs people in with a link and no password. Ask for one with ${link.send}, then open the link the app prints. Opening it sends ${auth!.type === "header" ? "" : (auth as { login: string }).login}.`);
     const first = accounts?.method === "signup" ? accounts.first_admin : undefined;
     if (people.size && first) {
       words(first.create ? `Make the app's first account with ${first.create}. It's the admin.` : first.settings ? `Start the app with ${Object.keys(first.settings).join(" and ")} set. It makes its first admin from ${Object.keys(first.settings).length === 1 ? "that" : "those"}.` : `Sign in as the admin the app comes with.`);

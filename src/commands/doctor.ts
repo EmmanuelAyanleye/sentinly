@@ -159,7 +159,7 @@ async function checkAccounts(loaded: LoadedConfig, http: HttpClient, confirm: Co
       try {
         // Only that a token comes back: signups and logins fetch their own.
         await fetchCsrf(http, config.app.url, config.auth.csrf);
-        checks.push({ name: "CSRF token can be fetched", ok: true, detail: `${config.auth.csrf.from}, sent back in ${config.auth.csrf.header}` });
+        checks.push({ name: "CSRF token can be fetched", ok: true, detail: config.auth.csrf.from ? `${config.auth.csrf.from}, sent back in ${config.auth.csrf.header}` : `made up, and sent in both ${config.auth.csrf.cookie} and ${config.auth.csrf.header}` });
       } catch (err) {
         if (!(err instanceof CsrfError)) throw err;
         checks.push({ name: "CSRF token can be fetched", ok: false, detail: err.message, fix: "Check auth.csrf: from, and field or cookie" });

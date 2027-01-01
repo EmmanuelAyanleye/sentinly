@@ -148,7 +148,7 @@ async function cleanUpEarlierRun(loaded: LoadedConfig, http: HttpClient, left: J
     }
     if (!signedIn.has(rec.owner.label)) {
       const login = loginFor(rec.owner);
-      signedIn.set(rec.owner.label, login ? await signIn(http, config.app.url, config.auth, login).catch(() => undefined) : undefined);
+      signedIn.set(rec.owner.label, login ? await signIn(http, config.app.url, config.auth, login, { printed: loaded.copy?.printed }).catch(() => undefined) : undefined);
     }
     const headers = signedIn.get(rec.owner.label);
     const answer = headers ? await http.request("DELETE", joinUrl(config.app.url, rec.deletePath), { headers }).catch(() => undefined) : undefined;

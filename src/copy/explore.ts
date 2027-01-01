@@ -4,7 +4,8 @@
 import { randomBytes } from "node:crypto";
 import type { Schema } from "../actions/types.js";
 import { csrfHeaders, fetchCsrf, setCookies, type CsrfConfig } from "../auth/csrf.js";
-import { signIn, SignInError } from "../auth/signin.js";
+import { askForLink } from "../auth/link.js";
+import { sendLogin, signIn, SignInError } from "../auth/signin.js";
 import { fillPath, fillValue, readField, readId, splitAction } from "../auth/template.js";
 import { TEST_EMAIL_DOMAIN, usernameOf } from "../auth/test-email.js";
 import { guessResources, isHealth, MAYBE_STAFF, nameApart, readRoles, STAFF_LIKE, thingOf, type Route } from "../commands/init.js";
@@ -15,7 +16,7 @@ import { rememberSecret, snippet } from "../secrets.js";
 import type { RouteBody } from "./bodies.js";
 import type { Copy } from "./copy.js";
 import { canReadDatabases, namesOfPeople, NEEDS_NODE, rolesNamedIn, userTableOf } from "./database.js";
-import { MAIL_FIELD, PASSWORD_FIELD, peopleOf, WHO_FIELD } from "./people.js";
+import { linkSignIn, MAIL_FIELD, PASSWORD_FIELD, peopleOf, WHO_FIELD, type LinkSignIn } from "./people.js";
 import type { ApiProject } from "./project.js";
 import type { HiddenRoute } from "./routes.js";
 import { markerField, workOut, type Tried } from "./values.js";
@@ -105,8 +106,13 @@ function tokenFieldOf(json: unknown): string | undefined {
 }
 
 /** Sentinly makes its own test users, so an app has to have a way to sign up and in. Known from its code, before it's started. */
-export function needsSignIn(project: Pick<ApiProject, "detected" | "sources">): Route {
+export function needsSignIn(project: Pick<ApiProject, "detected" | "sources">): { login: Route; link?: LinkSignIn } {
   const d = project.detected;
+  const people = peopleOf(project);
+  const ways = Boolean(d.signup) || people.add.length > 0;
+  // A password, when there's that too: nothing has to be read from what the copy prints then.
+  const link = linkSignIn(project);
+  if (link && (!d.login || !ways || d.login === link.send || d.login === link.verify)) return { login: link.verify, link };
   // Named rather than guessed: signing in is needed for everything else.
   const unread = (what: string, re: RegExp) => {
     const r = [(x: HiddenRoute) => x.rest, (x: HiddenRoute) => x.action].map((part) => d.hidden?.find((x) => x.method === "POST" && re.test(part(x)))).find(Boolean);
@@ -118,12 +124,10 @@ export function needsSignIn(project: Pick<ApiProject, "detected" | "sources">): 
     );
   };
   if (!d.login) unread("sign-in", /log-?in|sign-?in|session|auth\/token/i);
-  const people = peopleOf(project);
-  const ways = Boolean(d.signup) || people.add.length > 0;
   if (!ways) unread("sign-up", /sign-?up|register/i);
   if (!d.login) throw new ExploreError("no sign-in route was found in the code (like POST /login)");
   if (!ways) throw new ExploreError("no sign-up route was found in the code (like POST /signup), nor one where an admin makes accounts (like POST /users), so there's no way to make test users");
-  return d.login;
+  return { login: d.login };
 }
 
 /** The field somebody signs in with. */
@@ -185,7 +189,9 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   const ready = reads.find((r) => isHealth(r, Boolean(d.fullPaths)) && up.get(prefix)?.has(r.path))?.path;
   if (d.under && most > 0) log(`Your routes are mounted at ${d.under.text} (${d.under.where}), which Sentinly can't read. It found them under ${prefix || "/"} by trying`);
 
-  const login = needsSignIn(project);
+  const { login, link } = needsSignIn(project);
+  // Asking for a link makes the account too, unless there's a sign-up of its own.
+  const signup = d.signup ?? link?.send;
   const people = peopleOf(project);
 
   // 2. A CSRF guard: which field or cookie really holds the token.
@@ -198,7 +204,26 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
     if (field) csrf = { from, field, header: d.csrf.header };
     else if (cookie) csrf = { from, cookie, header: d.csrf.header };
   }
+  // Some only compare a cookie with a header, and leave making the value up to their own page.
+  if (!csrf && !d.csrf && signup) {
+    const code = [...project.sources.values()].join("\n");
+    const header = /["'`](x-(?:csrf|xsrf)-token|csrf-token)["'`]/i.exec(code)?.[1];
+    const cookies = [...new Set([...code.matchAll(/["'`]([\w.-]*(?:csrf|xsrf)[\w.-]*)["'`]/gi)].map((m) => m[1]!))].filter((c) => header && c.toLowerCase() !== header.toLowerCase() && !/[./]/.test(c));
+    const send = (headers: Record<string, string>) => http.request("POST", joinUrl(base, signup.path), { headers, body: {} }).catch(() => undefined);
+    if (header && cookies.length && [401, 403].includes((await send({}))?.status ?? 0)) {
+      for (const cookie of cookies.slice(0, 5)) {
+        const own: CsrfConfig = { cookie, header };
+        const res = await send(csrfHeaders(own, await fetchCsrf(http, base, own)));
+        if (!res || [401, 403].includes(res.status)) continue;
+        csrf = own;
+        log(`Writes need the same value in the ${cookie} cookie and the ${header} header, which the app's own page makes up`);
+        break;
+      }
+    }
+  }
   const guard = async (): Promise<Record<string, string>> => (csrf ? csrfHeaders(csrf, await fetchCsrf(http, base, csrf)) : {});
+  /** A request that makes the app print a link waits for that link, so the next one that's read is its own. */
+  const ask = (route: string, email: string, request: () => Promise<HttpResponse>) => (link && route === key(link.send) ? askForLink(copy.printed, email, request).then((a) => a.res) : request());
   const answerOf = (res: HttpResponse) => ({ status: res.status, text: res.text, json: res.json, ...(res.tooDeep ? { tooDeep: res.tooDeep } : {}) });
 
   // 3. Sign up. The values are placeholders, so each account gets its own.
@@ -206,18 +231,22 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
     const names = Object.keys(schema.properties ?? {});
     const fixed: Record<string, unknown> = { [whoIn(names)]: "{email}" };
     for (const f of names) if (PASSWORD_FIELD.test(f)) fixed[f] = "{password}";
-    if (!Object.values(fixed).includes("{password}")) fixed.password = "{password}";
+    if (!link && !Object.values(fixed).includes("{password}")) fixed.password = "{password}";
     return fixed;
   };
   const loginRoute = key(login);
   const loginSchema = bodies.get(loginRoute)?.schema ?? ({ type: "object", properties: { email: { type: "string" }, password: { type: "string" } } } as Schema);
-  const loginBody = credentials(loginSchema);
+  const loginBody: Record<string, unknown> = link ? (link.field ? { [link.field]: "{link_token}" } : {}) : credentials(loginSchema);
+  const linkBody = link ? credentials(bodies.get(key(link.send))?.schema ?? ({ type: "object", properties: { email: { type: "string" } } } as Schema)) : {};
+  // Some want the address again, beside the token.
+  const again = link && Object.keys(bodies.get(loginRoute)?.schema.properties ?? {}).find((f) => MAIL_FIELD.test(f));
+  if (again) loginBody[again] = "{email}";
   /** Signing in is by one name. An app that calls it a username may want a short one, and take an email beside it. */
-  const name = Object.keys(loginBody).find((f) => loginBody[f] === "{email}")!;
+  const name = Object.keys(link ? linkBody : loginBody).find((f) => (link ? linkBody : loginBody)[f] === "{email}")!;
 
   type Made = Tried & { ok: boolean; route: string; info: RouteBody; who: Account };
   const infoOf = (route: string): RouteBody => {
-    const own = bodies.get(route) ?? { from: "handler" as const, schema: { type: "object", properties: Object.fromEntries((d.signupFields ?? ["email", "password"]).map((f) => [f, { type: "string" }])) } as Schema };
+    const own = bodies.get(route) ?? { from: "handler" as const, schema: { type: "object", properties: Object.fromEntries((d.signupFields ?? (link ? [name] : ["email", "password"])).map((f) => [f, { type: "string" }])) } as Schema };
     // Nobody Sentinly makes is an admin by a flag: who may do what would say nothing then.
     const flags = Object.keys(own.schema.properties ?? {}).filter((f) => /^is_?(admin|staff|super_?user|owner)$/i.test(f));
     return flags.length ? { ...own, schema: { ...own.schema, properties: { ...own.schema.properties, ...Object.fromEntries(flags.map((f) => [f, { const: false } as Schema])) } } } : own;
@@ -228,7 +257,8 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
     const send = (also: Record<string, unknown> = {}) =>
       workOut(info.schema, { ...credentials(info.schema), ...also }, info.from === "handler", async (body) => {
         who = account();
-        return answerOf(await during(first ? "Making the first account" : "Signing a test user up", http.request("POST", joinUrl(base, splitAction(route).path), { headers: as ?? (await guard()), body: fillValue(body, { ...who }) })));
+        const headers = as ?? (await guard());
+        return answerOf(await during(first ? "Making the first account" : "Signing a test user up", ask(route, who.email, () => http.request("POST", joinUrl(base, splitAction(route).path), { headers, body: fillValue(body, { ...who }) }))));
       });
     const properties = info.schema.properties ?? {};
     const signsUpWith = credentials(info.schema);
@@ -247,7 +277,8 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
     }
     return { ...made, route, info, who };
   };
-  const shared = { login: loginRoute, body: loginBody, encoding: "json" as const, ...(csrf ? { csrf } : {}) };
+  const loginAction = link && !link.field ? loginRoute.replace(/\{[^}]*\}$/, "{link_token}") : loginRoute;
+  const shared = { login: loginAction, body: loginBody, encoding: "json" as const, ...(csrf ? { csrf } : {}), ...(link ? { link: { send: key(link.send), body: linkBody } } : {}) };
   /**
    * It gives back a token as well as a cookie, and its code guards what a cookie does with another token
    * that Sentinly doesn't know where to get. What a cookie is refused then says nothing. Only when the
@@ -263,15 +294,20 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
     }
     return false;
   };
+  /** What following a link said about who it is, when asking for one said nothing. */
+  let signInAnswer: unknown;
   const signInAs = async (who: Account, builtIn = false): Promise<{ auth: Found["auth"]; headers: Record<string, string> }> => {
-    const res = await during("Signing in as the test user", http.request("POST", joinUrl(base, login.path), { headers: await guard(), body: fillValue(loginBody, { ...who }) }));
+    const byLink = (err: unknown): never => {
+      throw link && err instanceof SignInError ? new ExploreError(err.message) : err;
+    };
+    const res = await during("Signing in as the test user", sendLogin(http, base, { type: "cookie", ...shared }, who, await guard(), copy.printed)).catch(byLink);
     if (res.status < 200 || res.status > 399) throw new ExploreError(`signing in with ${loginRoute} answered ${res.status} ${snippet(res.text)}`.trim());
     const tokenField = tokenFieldOf(res.json);
     const session = setCookies(res.headers).split("; ").filter((c) => c && !/^[^=]*(csrf|xsrf)/i.test(c));
     if (!tokenField && !session.length) throw new ExploreError(`${loginRoute} worked, but gave back no cookie or token to stay signed in with${whyUnread(res)}`);
     const byToken = tokenField ? { type: "token" as const, ...shared, token_field: tokenField, header: "Authorization", scheme: "Bearer" } : undefined;
     const auth: Found["auth"] = byToken && (!session.length || (await tokenIsBetter(readField(res.json, tokenField!)))) ? byToken : { type: "cookie", ...shared };
-    return { auth, headers: await signIn(http, base, auth, { ...who, ...(builtIn ? { builtIn: true as const } : {}) }) };
+    return { auth, headers: await signIn(http, base, auth, { ...who, ...(builtIn ? { builtIn: true as const } : {}) }, { printed: copy.printed, answer: (json) => (signInAnswer ??= json) }).catch(byLink) };
   };
 
   const refused = (m: Tried) => m.status >= 400 && m.status <= 499 && m.status !== 429;
@@ -336,14 +372,17 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   const adds = people.add.map(key).slice(0, 4);
   const problems: string[] = [];
   let open: Made | undefined;
-  if (d.signup) {
-    open = await makeWith(key(d.signup), infoOf(key(d.signup)));
+  if (signup) {
+    open = await makeWith(key(signup), infoOf(key(signup)));
     checkTables(open);
   }
   if (open?.ok) {
     // Is it open to everybody, or only to whoever comes first?
     const others = [open.route, ...adds.filter((r) => r !== open!.route)];
-    const second = await during("Signing another test user up", http.request("POST", joinUrl(base, d.signup!.path), { headers: await guard(), body: fillValue(open.body, { ...account() }) }));
+    const other = account();
+    const headers = await guard();
+    const { route, body } = open;
+    const second = await during("Signing another test user up", ask(route, other.email, () => http.request("POST", joinUrl(base, signup!.path), { headers, body: fillValue(body, { ...other }) })));
     if (refused(answerOf(second) as Tried)) await addsOthers({ from: { create: open.route, body: open.body }, who: open.who }, others, problems);
     signedUp ??= open;
   } else if (!open || refused(open)) {
@@ -397,12 +436,14 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   let rolesInBody = namesRoles(roleInBody);
   const signupBody = { ...signedUp.body };
   log(admin ? `Made the first account, an admin, which made a test user with ${signupRoute}` : `Signed a test user up with ${signupRoute}`);
-  const userIdField = readId(signedUp.json, "id", ["user", "account"]) === undefined ? idBeside(signedUp.json, first) : undefined;
 
   // 4. Sign in as it.
+  signInAnswer = undefined;
   const { auth, headers } = signedIn ?? (await signInAs(first));
+  const idIn = (json: unknown) => (readId(json, "id", ["user", "account"]) === undefined ? idBeside(json, first) : undefined);
+  const userIdField = idIn(signedUp.json) ?? (link ? idIn(signInAnswer) : undefined);
   let me = headers;
-  log(`Signed in with ${loginRoute}`);
+  log(link ? `Signed in with ${loginRoute}, and the link the app printed after ${key(link.send)}` : `Signed in with ${loginRoute}`);
 
   // 5. The kinds of user: named by the signup form, the database's role column, or what signup calls a new account.
   const databases = copy.databases();
@@ -417,7 +458,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   const adminRole = admin && userTableOf(databases, admin.who.email)?.role;
   if (admin && roleInBody && rolesInBody.length < 2 && users?.role) {
     const taken = [users.role];
-    for (const role of new Set([adminRole, ...users.roles, ...inCode])) {
+    for (const role of new Set<string | undefined>([adminRole, ...users.roles, ...inCode])) {
       if (!role || taken.includes(role)) continue;
       const who = account();
       const res = await during("Making another kind of user", http.request("POST", joinUrl(base, splitAction(signupRoute).path), { headers: admin.headers, body: fillValue({ ...signupBody, [roleInBody[0]]: role }, { ...who }) }));
@@ -455,7 +496,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   const found: Found = { prefix, auth, signup: { route: signupRoute, body: signupBody }, roles, otherRoles, ...(admin ? { firstAdmin: admin.from } : {}), ...(userIdField ? { userIdField } : {}), resources: {}, extra: [], bodies: {}, unsure: [], ...(roleColumn ? { roleColumn } : {}), ...(ready ? { ready } : {}) };
   const own = new Map<string, Array<string | number>>();
   // Who may make accounts is worth testing, when it isn't everybody.
-  const used = new Set<string>([loginRoute, ...(admin ? [] : [signupRoute]), ...(csrf ? [csrf.from] : [])]);
+  const used = new Set<string>([loginRoute, ...(admin ? [] : [signupRoute]), ...(link ? [key(link.send)] : []), ...(csrf?.from ? [csrf.from] : [])]);
   const someone = { email: `sentinly-{unique}@${TEST_EMAIL_DOMAIN}`, username: "sn{unique}", password: "Sentinly-{unique}-1a", role: String(signedUp.body[roleInBody?.[0] ?? ""] ?? "user") };
   const accountBody = fillValue(signupBody, someone) as Record<string, unknown>;
   const newAccount = new Map<string, Record<string, unknown>>();
@@ -518,7 +559,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
       const top = made.json as Record<string, unknown>;
       const paths = [...Object.keys(top), ...Object.entries(top).filter(([, v]) => v !== null && typeof v === "object" && !Array.isArray(v)).flatMap(([k, v]) => Object.keys(v as object).map((x) => `${k}.${x}`))];
       const one = singular(thing).toLowerCase();
-      idField = paths.find((p) => new RegExp(`(^|\\.)(${one}_?id|_id|uuid)$`, "i").test(p));
+      idField = paths.find((p) => new RegExp(`(^|\\.)(${one}_?id|_id|uuid|(insert|inserted|created|new)_?id)$`, "i").test(p));
       const v = idField ? readField(made.json, idField) : undefined;
       if (typeof v === "string" || typeof v === "number") id = v;
     }
@@ -561,8 +602,9 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
       path = fillPath(r.path, Object.fromEntries(params.map((p, i) => [p, ids[ids.length - params.length + i]])));
     } else {
       const fresh = account();
-      const up = await http.request("POST", joinUrl(base, splitAction(signupRoute).path), { headers: admin?.headers ?? (await guard()), body: fillValue(signupBody, { ...fresh, role: roles[0]! }) });
-      if (up.status >= 200 && up.status <= 299) me = await signIn(http, base, auth, fresh).catch(() => me);
+      const by = admin?.headers ?? (await guard());
+      const up = await ask(signupRoute, fresh.email, () => http.request("POST", joinUrl(base, splitAction(signupRoute).path), { headers: by, body: fillValue(signupBody, { ...fresh, role: roles[0]! }) }));
+      if (up.status >= 200 && up.status <= 299) me = await signIn(http, base, auth, fresh, { printed: copy.printed }).catch(() => me);
     }
     const headers = me;
     let last: Record<string, unknown> = {};

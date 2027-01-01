@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { LoadedConfig } from "../config/load.js";
 import { signupGivesRole, signupRoleOf, type AccountsConfig, type Config } from "../config/schema.js";
+import { askForLink } from "./link.js";
 import { during, HttpClient, joinUrl, whyUnread } from "../http.js";
 import { signupPassword } from "../run/keys.js";
 import { rememberSecret, snippet } from "../secrets.js";
@@ -166,7 +167,7 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
       const admin = acc.admin ?? first;
       if (!admin) throw new AccountsError("accounts.admin is needed to give roles or make test organisations");
       try {
-        adminHeaders = await signIn(http, base, config.auth, admin);
+        adminHeaders = await signIn(http, base, config.auth, admin, { printed: loaded.copy?.printed });
       } catch (err) {
         throw new AccountsError(`The admin account couldn't sign in: ${(err as Error).message}`);
       }
@@ -208,10 +209,13 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
       // Behind a CSRF guard, each signup gets a token and cookie of its own: an app that signs the
       // session in at signup must never sign in a session anyone else (like signed out) uses.
       const own = first ? await asAdmin() : await signedOut(`Signing up ${who}`);
-      const res = await during(`Signing up ${who}`, http.request(signup.method, joinUrl(base, fillPath(signup.path, vars)), {
+      const send = () => http.request(signup.method, joinUrl(base, fillPath(signup.path, vars)), {
         body: fillValue(acc.signup_body, vars),
         ...(own ? { headers: own } : {}),
-      }));
+      });
+      // One that prints a sign-in link too: that one isn't for the next account.
+      const printed = "link" in config.auth && config.auth.link?.send === acc.signup ? loaded.copy?.printed : undefined;
+      const res = await during(`Signing up ${who}`, printed ? askForLink(printed, email, send).then((a) => a.res) : send());
       if (!ok(res.status)) {
         throw new AccountsError(`Signing up ${who} with ${acc.signup} answered ${res.status} ${snippet(res.text)}`);
       }
@@ -253,7 +257,7 @@ async function makeKeys(loaded: LoadedConfig, http: HttpClient, accounts: TestAc
     for (const owner of accounts.filter((a) => a.role === key.of)) {
       let headers: Record<string, string>;
       try {
-        headers = await signIn(http, config.app.url, config.auth, owner);
+        headers = await signIn(http, config.app.url, config.auth, owner, { printed: loaded.copy?.printed });
       } catch (err) {
         throw new AccountsError(`${owner.label} couldn't sign in to make a ${role} key: ${(err as Error).message}`);
       }
@@ -378,10 +382,18 @@ export async function signInAll(
 ): Promise<{ sessions: Session[]; failures: Array<{ account: TestAccount; reason: string }> }> {
   const sessions: Session[] = [];
   const failures: Array<{ account: TestAccount; reason: string }> = [];
+  const { auth, accounts: made } = loaded.config;
+  // Asking for a link says nothing about the account. Following it does.
+  const answer = (account: TestAccount) => (json: unknown) => {
+    if (account.userId === undefined && "link" in auth && auth.link && made.method === "signup") {
+      const id = readId(json, made.user_id_field, [account.role, "user", "account"]);
+      if (typeof id === "string" || typeof id === "number") account.userId = id;
+    }
+  };
   for (const account of accounts) {
     try {
       const headers =
-        keyHeaders(loaded.config, account) ?? (await during(`Signing in ${account.label}`, signIn(http, loaded.config.app.url, loaded.config.auth, account)));
+        keyHeaders(loaded.config, account) ?? (await during(`Signing in ${account.label}`, signIn(http, loaded.config.app.url, auth, account, { printed: loaded.copy?.printed, answer: answer(account) })));
       sessions.push({ ...account, headers });
     } catch (err) {
       if (!(err instanceof SignInError)) throw err;

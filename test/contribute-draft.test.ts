@@ -103,6 +103,13 @@ describe("the steps", () => {
     expect(builtIn).not.toContain("builtin-pass");
   });
 
+  it("say how to get a sign-in link, for an app with no passwords", () => {
+    const auth = { type: "cookie", login: "POST /verify", body: { token: "{link_token}" }, encoding: "json", link: { send: "POST /magic", body: { email: "{email}" } } };
+    const steps = stepsFor({ config: { auth } });
+    expect(steps.whole).toBe(false);
+    expect(stepsToText(steps)).toMatch(/Ask for one with POST \/magic, then open the link the app prints\. Opening it sends POST \/verify\./);
+  });
+
   it("send only what everybody sends, and the field that stuck", () => {
     const me = { ...found, action: "PATCH /me", target: "own", caller: "user 1", pass: "extra_fields", request: { method: "PATCH", path: "/me", body: { name: "sn-mark-ab12cd-user-1", role: "admin", plan: "pro" } }, stuck: ["role"] };
     delete (me as Partial<Try>).targetOwner;

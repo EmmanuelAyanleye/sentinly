@@ -1,10 +1,11 @@
 // Sign in as one account and return the headers every later request should carry.
-import { usernameOf } from "./test-email.js";
+import { TEST_EMAIL_DOMAIN, usernameOf } from "./test-email.js";
 import type { AuthConfig } from "../config/schema.js";
 import { HttpClient, joinUrl, whyUnread, type HttpResponse } from "../http.js";
 import { rememberHeaders, rememberSecret, snippet } from "../secrets.js";
 import { csrfHeaders, fetchCsrf, mergeCookies, CsrfError } from "./csrf.js";
-import { fillValue, readField, splitAction, toForm } from "./template.js";
+import { askForLink, type Printed } from "./link.js";
+import { fillPath, fillValue, readField, splitAction, toForm } from "./template.js";
 
 export interface Credentials {
   email?: string;
@@ -35,14 +36,23 @@ export function cookieHeader(headers: Headers): string {
     .join("; ");
 }
 
+/** What signing in can use of the copy it signs in to. */
+export interface SignInHelp {
+  /** What the copy prints, for an app that prints its sign-in links there. */
+  printed?: Printed | undefined;
+  /** Told the answer, which may be the only place a new account's id is. */
+  answer?: (json: unknown) => void;
+}
+
 export async function signIn(
   http: HttpClient,
   appUrl: string,
   auth: AuthConfig,
   creds: Credentials,
+  help: SignInHelp = {},
 ): Promise<Record<string, string>> {
   try {
-    const headers = await signInHeaders(http, appUrl, auth, creds);
+    const headers = await signInHeaders(http, appUrl, auth, creds, help);
     rememberHeaders(headers);
     return headers;
   } catch (err) {
@@ -51,11 +61,42 @@ export async function signIn(
   }
 }
 
+/** Send the login, with a link asked for first when that's how the app signs people in. */
+export async function sendLogin(http: HttpClient, appUrl: string, auth: Extract<AuthConfig, { type: "token" | "cookie" }>, creds: Credentials, guard: Record<string, string> | undefined, printed: Printed | undefined): Promise<HttpResponse> {
+  const email = creds.email!;
+  const vars = { email, username: usernameOf(email), password: creds.password };
+  const headers = guard ? { headers: guard } : {};
+  const login = splitAction(auth.login);
+  if (!auth.link) {
+    const body = fillValue(auth.body, vars);
+    return http.request(login.method, joinUrl(appUrl, login.path), { ...(auth.encoding === "form" ? { form: toForm(body) } : { body }), ...headers });
+  }
+  if (!printed) throw new SignInError("This app signs people in with a link it prints, and Sentinly only reads what its own throwaway copy prints");
+  const send = splitAction(auth.link.send);
+  const asked = await askForLink(printed, email, () => http.request(send.method, joinUrl(appUrl, send.path), { body: fillValue(auth.link!.body, vars), ...headers }));
+  if (!succeeded(asked.res)) throw new SignInError(`${auth.link.send} answered ${describe(asked.res)}`);
+  if (!asked.token) throw new SignInError(`${auth.link.send} answered ${asked.res.status}, but the app printed no sign-in link`);
+  const all = { ...vars, link_token: asked.token };
+  const body = fillValue(auth.body, all) as Record<string, unknown>;
+  const path = fillPath(login.path, all);
+  // A link that's opened carries it in its address.
+  const res = login.method === "GET"
+    ? await http.request("GET", joinUrl(appUrl, `${path}${Object.keys(body).length ? `?${new URLSearchParams(toForm(body))}` : ""}`), headers)
+    : await http.request(login.method, joinUrl(appUrl, path), { ...(auth.encoding === "form" ? { form: toForm(body) } : { body }), ...headers });
+  // Whoever it signed in has to be who asked.
+  const others = (res.text.match(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g) ?? []).map((a) => a.toLowerCase());
+  if (succeeded(res) && others.some((a) => a.startsWith("sentinly-") && a.endsWith(`@${TEST_EMAIL_DOMAIN}`)) && !others.includes(email.toLowerCase())) {
+    throw new SignInError(`${auth.login} signed in a different account from the one the link was for`);
+  }
+  return res;
+}
+
 async function signInHeaders(
   http: HttpClient,
   appUrl: string,
   auth: AuthConfig,
   creds: Credentials,
+  help: SignInHelp,
 ): Promise<Record<string, string>> {
   if (!creds.builtIn) rememberSecret(creds.password);
   rememberSecret(creds.token);
@@ -65,16 +106,13 @@ async function signInHeaders(
     return auth.csrf ? { ...csrfHeaders(auth.csrf, await fetchCsrf(http, appUrl, auth.csrf)), ...own } : own;
   }
 
-  if (!creds.email || !creds.password) throw new SignInError("This account has no email and password");
-  const { method, path } = splitAction(auth.login);
-  const body = fillValue(auth.body, { email: creds.email, username: usernameOf(creds.email), password: creds.password });
+  if (!creds.email || (!creds.password && !auth.link)) throw new SignInError("This account has no email and password");
   // Behind a CSRF guard the login is a write too: it needs a token of its own first.
   const before = auth.csrf ? await fetchCsrf(http, appUrl, auth.csrf) : undefined;
-  const res = await http.request(method, joinUrl(appUrl, path), {
-    ...(auth.encoding === "form" ? { form: toForm(body) } : { body }),
-    ...(before && auth.csrf ? { headers: { Cookie: before.cookie, [auth.csrf.header]: before.token } } : {}),
-  });
+  const guard = before && auth.csrf ? { Cookie: before.cookie, [auth.csrf.header]: before.token } : undefined;
+  const res = await sendLogin(http, appUrl, auth, creds, guard, help.printed);
   if (!succeeded(res)) throw new SignInError(`${auth.login} answered ${describe(res)}`);
+  help.answer?.(res.json);
 
   let headers: Record<string, string>;
   if (auth.type === "token") {

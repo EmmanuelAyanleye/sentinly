@@ -45,15 +45,27 @@ const resource = z
 // A double-submit CSRF guard: every write must echo a token in a header, like X-CSRF-Token.
 const csrf = z
   .object({
-    // The request that hands out the token (and usually sets its cookie), like GET /auth/csrf.
-    from: action,
+    // The request that hands out the token (and usually sets its cookie), like GET /auth/csrf. Left out,
+    // with cookie set, when the app's own page makes one up and only has to send the same in both places.
+    from: action.optional(),
     // Where the token is: a field of that answer, or a cookie it sets.
     field: z.string().min(1).optional(),
     cookie: z.string().min(1).optional(),
     header: z.string().min(1).default("X-CSRF-Token"),
   })
   .strict()
-  .refine((c) => c.field !== undefined || c.cookie !== undefined, { message: "set field (where the token is in the answer, like csrfToken) or cookie (the cookie that holds it)" });
+  .refine((c) => c.field !== undefined || c.cookie !== undefined, { message: "set field (where the token is in the answer, like csrfToken) or cookie (the cookie that holds it)" })
+  .refine((c) => c.from !== undefined || c.field === undefined, { message: "set from, the request whose answer has that field" });
+
+/** Signing in with a link the app sends, and prints on a developer's computer. Only ever read from the throwaway copy. */
+const link = z
+  .object({
+    // The request that sends it, like POST /auth/magic-link. The login then takes {link_token}.
+    send: action,
+    body: jsonBody,
+  })
+  .strict()
+  .optional();
 
 const auth = z.discriminatedUnion("type", [
   z
@@ -66,6 +78,7 @@ const auth = z.discriminatedUnion("type", [
       header: z.string().min(1).default("Authorization"),
       scheme: z.string().default("Bearer"),
       csrf: csrf.optional(),
+      link,
     })
     .strict(),
   z
@@ -75,6 +88,7 @@ const auth = z.discriminatedUnion("type", [
       body: jsonBody,
       encoding: z.enum(["json", "form"]).default("json"),
       csrf: csrf.optional(),
+      link,
     })
     .strict(),
   z
@@ -398,6 +412,9 @@ export const configSchema = z
           }
         });
       }
+    }
+    if ("link" in cfg.auth && cfg.auth.link && !cfg.start) {
+      ctx.addIssue({ code: "custom", path: ["auth", "link"], message: "only works with start: Sentinly only reads the links its own throwaway copy prints" });
     }
     if (cfg.accounts.method === "signup") {
       const acc = cfg.accounts;

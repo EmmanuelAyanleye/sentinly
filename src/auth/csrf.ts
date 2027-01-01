@@ -1,6 +1,7 @@
 // Double-submit CSRF guards: the app hands out a token (in a JSON field or a cookie) and
 // refuses any write that doesn't echo it in a header. Sentinly fetches one for signed out
 // and one for each account, so a refusal means "not allowed", never "no token".
+import { randomBytes } from "node:crypto";
 import type { AuthConfig } from "../config/schema.js";
 import { HttpClient, joinUrl, whyUnread } from "../http.js";
 import { rememberHeaders, snippet } from "../secrets.js";
@@ -40,6 +41,11 @@ export function setCookies(headers: Headers): string {
  * send from now on (theirs plus any the answer set) and the token.
  */
 export async function fetchCsrf(http: HttpClient, appUrl: string, csrf: CsrfConfig, cookie = ""): Promise<{ cookie: string; token: string }> {
+  if (!csrf.from) {
+    // The app only compares the two, so any value will do, as its own page does it.
+    const token = randomBytes(24).toString("hex");
+    return { cookie: mergeCookies(cookie, `${csrf.cookie}=${token}`), token };
+  }
   const { method, path } = splitAction(csrf.from);
   // Always its own Cookie header (empty for a new caller), never signed out's from the defaults.
   const res = await http.request(method, joinUrl(appUrl, path), { headers: { Cookie: cookie } });

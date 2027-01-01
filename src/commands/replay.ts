@@ -71,7 +71,7 @@ export async function runReplay(id: string, options: RunOptionsBase = {}): Promi
     const guard = loaded.config.auth.csrf;
     if (guard && !["GET", "HEAD", "OPTIONS"].includes(t.request.method)) {
       parts.push(`-H "$SENTINLY_CSRF"`);
-      csrf = `This write needs a CSRF token: get one from ${guard.from} (${guard.field !== undefined ? `its "${guard.field}" field` : `its "${guard.cookie}" cookie`}), send that call's cookies too, and put "${guard.header}: <token>" in SENTINLY_CSRF.`;
+      csrf = !guard.from ? `This write needs the same made-up value in two places: put "${guard.header}: <anything>" in SENTINLY_CSRF, and "${guard.cookie}=<the same>" with the cookies you send.` : `This write needs a CSRF token: get one from ${guard.from} (${guard.field !== undefined ? `its "${guard.field}" field` : `its "${guard.cookie}" cookie`}), send that call's cookies too, and put "${guard.header}: <token>" in SENTINLY_CSRF.`;
     }
     curl = parts.join(" ");
   }

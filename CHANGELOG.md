@@ -19,6 +19,13 @@
 - More apps work by themselves: ones that sign in with a short username, ones that need a secret `.env.example` leaves empty, and ones that can use SQLite as well as Postgres or MySQL.
 - Apps where nobody can sign up alone now work: the first account is the admin, who adds everybody else. Sentinly finds out whether that admin comes from a setup page, the first sign-up, your settings or the app itself, makes one in its throwaway copy with a random password, and has it make the test accounts. It never does this on an app that's already running.
 - An app whose sign-in gives back both a cookie and a token, and guards the cookie in a way Sentinly can't follow, is tested with the token.
+- Apps that sign people in with a link and no password now work, when they print the link in the console as most do on a developer's computer. Sentinly reads it from its throwaway copy's output, waits for each account's own link, and stops if a link signs in somebody else.
+- Apps that compare a CSRF cookie with a header, and let their own page make the value up, now work too.
+- Routes written as `router.route("/notes/:id").get(...).put(...)` are read.
+- A time zone in your `.env` is kept in the copy, a migration script that asks whether to go on is told yes, and `database:migrate` is found like `db:migrate`.
+- An app that signs in with a token, and only has a cookie for its CSRF guard, isn't said to accept a tampered sign-in any more.
+- A new record's ID is found in an answer like `{ "insertId": 7 }`.
+- Somebody signed out who can send DELETE or PUT to `/health` or `/ping` isn't a hole.
 - Sentinly reads more of your routes' paths: ones that come from a list or a loop, from a name that's set elsewhere, and from a setting with a default, like `process.env.API_BASE ?? "/api"`. The throwaway copy is started with that default. A path that could be more than one thing is still listed as one it couldn't try.
 - When your app answers "too many requests", the summary says how many tries that cost.
 - When Firebase's emulator loses its port to another program right as it starts, Sentinly tries again on another one. If it stops for some other reason, you see what the emulator itself said.

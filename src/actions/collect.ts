@@ -94,7 +94,8 @@ function skipReason(action: Action, config: Config, ignored: Set<string>): strin
   if (config.accounts.method === "signup" && !config.accounts.first_admin && shape === shapeOf(...parts(config.accounts.signup))) {
     return "Sentinly's own sign-up action";
   }
-  if (config.auth.csrf && shape === shapeOf(...parts(config.auth.csrf.from))) return "Sentinly's own CSRF token action";
+  if ("link" in config.auth && config.auth.link && shape === shapeOf(...parts(config.auth.link.send))) return "Sentinly's own way to ask for a sign-in link";
+  if (config.auth.csrf?.from && shape === shapeOf(...parts(config.auth.csrf.from))) return "Sentinly's own CSRF token action";
   if (SIGN_OUT.test(action.path)) return "would sign the test account out";
   return undefined;
 }
