@@ -1,5 +1,6 @@
 // The FastAPI helper: reads the app's routes and OpenAPI description from inside,
 // with the project's own Python, and writes a sentinly.yml with nothing left to fill.
+import { SAMPLE_DAY, SAMPLE_TIME } from "../actions/sample-date.js";
 import { TEST_EMAIL_DOMAIN } from "../auth/test-email.js";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -142,8 +143,8 @@ function sample(spec: OpenApi, name: string, raw: Schema): unknown {
     case "object":
       return {};
     default:
-      if (s.format === "date" || (/date/i.test(name) && s.minLength === 10)) return "2027-01-10";
-      if (s.format === "date-time") return "2027-01-10T10:00:00Z";
+      if (s.format === "date" || (/date/i.test(name) && s.minLength === 10)) return SAMPLE_DAY;
+      if (s.format === "date-time") return SAMPLE_TIME;
       if (s.format === "email" || /email/i.test(name)) return `sentinly@${TEST_EMAIL_DOMAIN}`;
       if (s.format === "uuid") return "00000000-0000-4000-8000-000000000000";
       return "x".repeat(Math.max(1, Math.min(s.minLength ?? 1, s.maxLength ?? 1)));

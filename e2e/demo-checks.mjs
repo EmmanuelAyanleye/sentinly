@@ -6,6 +6,7 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeF
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SAMPLE_DAY } from "../dist/actions/sample-date.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cli = join(here, "..", "dist", "cli.js");
@@ -541,7 +542,7 @@ section = 14;
   const made = init.status === 0 ? parse(init.stdout) : undefined;
   check("django", "the Django helper writes sentinly.yml with nothing to fill in", made?.helper === "django" && made.blanks.length === 0, `${init.stderr.slice(0, 200)} ${made?.helperSkipped ?? ""}`);
   const text = existsSync(join(demoDir, file)) ? readFileSync(join(demoDir, file), "utf8") : "";
-  check("django", "it reads the URL patterns, the bookings model, the groups and reset", ["create: POST /api/bookings", 'body: { date: "2027-01-10", seats: 2, note: "{marker}" }', "- GET /api/users/{user_id}", "method: helper", "roles: [customer, staff, admin]", "manage.py reset_demo"].every((t) => text.includes(t)));
+  check("django", "it reads the URL patterns, the bookings model, the groups and reset", ["create: POST /api/bookings", `body: { date: "${SAMPLE_DAY}", seats: 2, note: "{marker}" }`, "- GET /api/users/{user_id}", "method: helper", "roles: [customer, staff, admin]", "manage.py reset_demo"].every((t) => text.includes(t)));
   const doctor = cli(["doctor", "--yes", "--json", "--config", file]);
   const result = parse(doctor.stdout);
   const failed = (result?.checks ?? []).filter((c) => !c.ok).map((c) => `${c.name}: ${c.detail}`);

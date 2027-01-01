@@ -27,6 +27,7 @@
 - When an app can't be tested, Sentinly says why in plain words before it starts anything: it has no accounts, everybody shares one password, people only sign in through a service like Google, it works over WebSockets, it's a desktop app, or its server isn't Node.js. An example inside a project isn't taken for the project any more.
 - A new record's ID is found in answers like `{ "insertId": 7 }` and `{ "success": true, "code": 201, "data": { "id": 7 } }`.
 - When Sentinly can't tell a record's ID and tries the account's own instead, an answer that turns out to be the caller's own record isn't called a hole. That action is listed as one it couldn't try.
+- The date Sentinly puts in a form is always about ten months ahead. It was always January 10, 2027, so from that day on an app that refuses past dates would have turned its test records away. A `sentinly.yml` that already has that date in it needs a new one.
 - Somebody signed out who can send DELETE or PUT to `/health` or `/ping` isn't a hole.
 - Sentinly reads more of your routes' paths: ones that come from a list or a loop, from a name that's set elsewhere, and from a setting with a default, like `process.env.API_BASE ?? "/api"`. The throwaway copy is started with that default. A path that could be more than one thing is still listed as one it couldn't try.
 - When your app answers "too many requests", the summary says how many tries that cost.
