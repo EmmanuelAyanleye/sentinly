@@ -1,3 +1,4 @@
+import { SAMPLE_DAY } from "../src/actions/sample-date.js";
 import { spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
@@ -36,7 +37,7 @@ describe("the Django helper", () => {
   });
 
   it("builds a create body from the view's model fields", () => {
-    expect(bodyFromFields(probe().views[2]!.fields)).toEqual({ starts: "2027-01-10", qty: 2, kind: "a", title: "{marker}" });
+    expect(bodyFromFields(probe().views[2]!.fields)).toEqual({ starts: SAMPLE_DAY, qty: 2, kind: "a", title: "{marker}" });
     expect(bodyFromFields([field("code", "CharField", { max_length: 8 })])).toBeUndefined();
   });
 
@@ -55,7 +56,7 @@ describe("the Django helper", () => {
       {
         name: "orders",
         create: "POST /v1/orders/",
-        body: { starts: "2027-01-10", qty: 2, kind: "a", title: "{marker}" },
+        body: { starts: SAMPLE_DAY, qty: 2, kind: "a", title: "{marker}" },
         routes: ["GET /v1/orders/{order_id}/", "PUT /v1/orders/{order_id}/", "DELETE /v1/orders/{order_id}/", "POST /v1/orders/{order_id}/close/"],
         destructive: ["POST /v1/orders/{order_id}/close/"],
       },

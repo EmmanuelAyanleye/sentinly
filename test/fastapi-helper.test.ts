@@ -1,3 +1,4 @@
+import { SAMPLE_DAY } from "../src/actions/sample-date.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -80,7 +81,7 @@ describe("the FastAPI helper", () => {
       {
         name: "items",
         create: "POST /items",
-        body: { due: "2027-01-10", qty: 2, title: "{marker}" },
+        body: { due: SAMPLE_DAY, qty: 2, title: "{marker}" },
         routes: ["GET /items/{item_id}", "DELETE /items/{item_id}", "POST /items/{item_id}/archive"],
         destructive: ["POST /items/{item_id}/archive"],
       },
@@ -91,7 +92,7 @@ describe("the FastAPI helper", () => {
     const text = helperConfigText(setup);
     const cfg = parseConfig(text, { SENTINLY_ADMIN_EMAIL: "a@t", SENTINLY_ADMIN_PASSWORD: "p" });
     expect(cfg.framework).toBe("fastapi");
-    expect(cfg.resources.items?.body).toEqual({ due: "2027-01-10", qty: 2, title: "{marker}" });
+    expect(cfg.resources.items?.body).toEqual({ due: SAMPLE_DAY, qty: 2, title: "{marker}" });
     expect(cfg.can_access_others).toEqual(["owner"]);
     expect(cfg.only).toEqual({ "POST /teams": ["owner"], "PUT /admin/users/{uid}": ["owner"] });
   });

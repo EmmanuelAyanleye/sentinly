@@ -1,3 +1,4 @@
+import { SAMPLE_DAY } from "../src/actions/sample-date.js";
 import { describe, expect, it } from "vitest";
 import { readFileSync } from "node:fs";
 import { sampleObject, sampleValue } from "../src/actions/bodies.js";
@@ -143,7 +144,7 @@ describe("sample bodies", () => {
         },
         {},
       ),
-    ).toEqual({ code: "sentinlyxxxx", date: "2027-01-10", email: "sentinly-{unique}@example.com", seats: 1 });
+    ).toEqual({ code: "sentinlyxxxx", date: SAMPLE_DAY, email: "sentinly-{unique}@example.com", seats: 1 });
   });
 
   it("prefers the owner's create values and the schema's own suggestions", () => {

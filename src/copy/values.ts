@@ -1,4 +1,5 @@
 // A value the app is likely to accept for each field, and what to try next when it isn't.
+import { SAMPLE_DAY, SAMPLE_TIME } from "../actions/sample-date.js";
 import type { Schema } from "../actions/types.js";
 import { TEST_EMAIL_DOMAIN } from "../auth/test-email.js";
 
@@ -26,8 +27,8 @@ function textsFor(name: string, s: Described): string[] {
   const unique = `sentinly-{unique}@${TEST_EMAIL_DOMAIN}`;
   const first: string[] = [];
   if (s.format === "email" || /(^|_)e_?mail$/.test(n)) first.push(unique);
-  if (s.format === "date-time" || /_at$/.test(n)) first.push("2027-01-10T10:00:00Z");
-  if (s.format === "date" || /date|(^|_)day$|dob|birthday/.test(n)) first.push("2027-01-10", "2027-01-10T10:00:00Z");
+  if (s.format === "date-time" || /_at$/.test(n)) first.push(SAMPLE_TIME);
+  if (s.format === "date" || /date|(^|_)day$|dob|birthday/.test(n)) first.push(SAMPLE_DAY, SAMPLE_TIME);
   if (s.format === "uri" || s.format === "url" || /url|link|website|href/.test(n)) first.push("https://example.com/sentinly");
   if (s.format === "uuid") first.push("00000000-0000-4000-8000-000000000000");
   if (/phone|mobile|(^|_)tel$/.test(n)) first.push("+14155550123");
@@ -39,7 +40,7 @@ function textsFor(name: string, s: Described): string[] {
   if (/colou?r/.test(n)) first.push("#336699");
   if (/pass/.test(n)) first.push("Sentinly-{unique}-1a");
   if (NUMBER_NAME.test(n)) first.push("1");
-  const rest = ["sentinly", "Sentinly test", "1", "10", unique, "https://example.com/sentinly", "2027-01-10", "+14155550123", "A few words Sentinly wrote to test this field, long enough for a minimum length."];
+  const rest = ["sentinly", "Sentinly test", "1", "10", unique, "https://example.com/sentinly", SAMPLE_DAY, "+14155550123", "A few words Sentinly wrote to test this field, long enough for a minimum length."];
   const fits = (v: string) => {
     const shown = v.replaceAll("{unique}", "a1b2c3d4");
     if (s.maxLength !== undefined && shown.length > s.maxLength) return false;
