@@ -8,6 +8,7 @@ import type { LoadedConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
 import type { Journal } from "./journal.js";
+import { otherDays } from "../actions/sample-date.js";
 import { classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
 import { comparedFields, compareRecord, fieldsOf, findLeaks, type Marked, type Try, type TryRequest } from "./results.js";
@@ -223,8 +224,10 @@ export class MainPass {
     const { method, path } = splitAction(res.create);
     const params = [...path.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]!);
     const filledPath = fillPath(path, alignFromEnd(params, parentIds));
-    const body = fillValue(res.body, { marker: this.markerFor(owner.label) });
-    const answer = await this.send(owner, method, filledPath, body);
+    const fill = () => fillValue(res.body, { marker: this.markerFor(owner.label) });
+    let body = fill();
+    const send = () => this.send(owner, method, filledPath, body);
+    const answer = await this.onOtherDays(res, await send(), () => ((body = fill()), send()));
     if (!answer || answer.status < 200 || answer.status > 299) {
       this.log(`  couldn't create ${resource} as ${owner.label}: ${answer ? answer.status : "no answer"}`);
       return undefined;
@@ -240,6 +243,31 @@ export class MainPass {
     this.noteMade(answer, owner.label, resource);
     if (!copy) this.main.set(`${resource}|${owner.label}`, ref);
     return ref;
+  }
+
+  /** A day the app took, as how many ahead it is. */
+  private dayTaken?: number;
+  private readonly daysRefused = new WeakSet<object>();
+
+  /**
+   * An app that refused a body with a day in it may only take ones nearer by, or further off. So it's sent again
+   * with others, and what the app takes stays in `of` for the rest of the run. Once for each body.
+   */
+  private async onOtherDays(of: { body?: unknown }, refused: HttpResponse | undefined, again: () => Promise<HttpResponse | undefined>): Promise<HttpResponse | undefined> {
+    const badBody = (a: HttpResponse | undefined) => a?.status === 400 || a?.status === 422;
+    if (!badBody(refused) || this.daysRefused.has(of)) return refused;
+    const was = of.body;
+    for (const other of otherDays(was, this.dayTaken)) {
+      of.body = other.body;
+      const answer = await again();
+      if (badBody(answer)) continue;
+      if (answer && answer.status >= 200 && answer.status <= 299) this.dayTaken = other.days;
+      else of.body = was;
+      return answer;
+    }
+    of.body = was;
+    this.daysRefused.add(of);
+    return refused;
   }
 
   async createAll(): Promise<void> {
@@ -801,9 +829,11 @@ export class MainPass {
     if (fresh) target = await this.createRecord(rec.resource, this.sessions.get(owner.label)!, true);
     let status: number | undefined;
     if (target) {
-      const body = this.bodyFor(action, this.writeMarker(owner.label));
+      const [as, path] = [this.sessions.get(owner.label), this.recordPath(action, target)];
+      let body = this.bodyFor(action, this.writeMarker(owner.label));
       const before = fresh ? await this.readRecord(target) : undefined;
-      const answer = await this.send(this.sessions.get(owner.label), action.method, this.recordPath(action, target), body);
+      const send = () => this.send(as, action.method, path, body);
+      const answer = await this.onOtherDays(action, await send(), () => ((body = this.bodyFor(action, this.writeMarker(owner.label))), send()));
       status = answer?.status;
       if (answer && status! >= 200 && status! <= 299) for (const s of secretsIn(answer.json)) this.noteOf(s, this.recordOwner(owner).label, action);
       // A delete, or a new value for a field, that did nothing isn't "nothing to change": it didn't work.
@@ -898,9 +928,19 @@ export class MainPass {
   async tryPlainAction(action: FoundAction): Promise<void> {
     for (const caller of this.callers()) {
       const marker = this.markerFor(caller ? this.recordOwner(caller).label : SIGNED_OUT);
-      const body = this.bodyFor(action, marker);
       const path = this.withQuery(action, action.path, marker);
-      await this.attempt(action, caller, "none", undefined, { method: action.method, path, ...(body === undefined ? {} : { body }) });
+      const send = async () => {
+        const [body, at] = [this.bodyFor(action, marker), this.tries.length];
+        const { answer } = await this.attempt(action, caller, "none", undefined, { method: action.method, path, ...(body === undefined ? {} : { body }) });
+        return { answer, at };
+      };
+      const first = await send();
+      await this.onOtherDays(action, first.answer, async () => {
+        const { answer } = await send();
+        // Only the last one counts: the day the app refused was Sentinly's mistake.
+        if (answer) this.tries.splice(first.at, this.tries.length - 1 - first.at);
+        return answer;
+      });
     }
   }
 
