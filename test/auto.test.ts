@@ -366,7 +366,7 @@ describe("routes added since the first run", () => {
   it("names one it can't try, instead of saying nothing changed, until it's in sentinly.yml", async () => {
     const dir = smallApp(TASKS());
     await runAuto({ cwd: dir, env: {} });
-    add(dir, 'app.post("/invites", (req, res) => { const { code } = req.body; res.json(201, { code }); });\napp.get("/teams/:id", (req, res) => res.json(200, {}));\nconst late = "x"; app.get(`/${late}/late`, (req, res) => res.json(200, {}));');
+    add(dir, 'app.post("/invites", (req, res) => { const { code } = req.body; res.json(201, { code }); });\napp.get("/teams/:id", (req, res) => res.json(200, {}));\nconst late = ["x"].join(""); app.get(`/${late}/late`, (req, res) => res.json(200, {}));');
     const again = await runAuto({ cwd: dir, env: {} });
     expect(again).toMatchObject({ exit: 1 });
     expect(again.check!.changes).toEqual([]);

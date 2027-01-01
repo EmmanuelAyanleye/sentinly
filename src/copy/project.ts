@@ -16,7 +16,7 @@ export interface ApiProject {
   prepare?: string;
   /** A database that needs a server of its own, like Postgres: a throwaway file can't stand in for it. */
   serverDatabase?: string;
-  /** Rate limits the app reads from its settings, raised for the copy so they don't cut the run short. */
+  /** Settings the copy is started with: rate limits, raised so they don't cut the run short, and paths, at the default they were read with. */
   limits: Record<string, string>;
   /** Every source file's text, by path from the API's folder. */
   sources: Map<string, string>;
@@ -185,7 +185,7 @@ function projectAt(dir: string, at: string, pkg: Package, detected: Detected): A
     commands: commandsOf(at, pkg),
     ...(serverDatabase ? { serverDatabase } : {}),
     ...(prepare ? { prepare } : {}),
-    limits: Object.fromEntries(rateLimitSettings(code).map((n) => [n, "1000000"])),
+    limits: { ...Object.fromEntries(rateLimitSettings(code).map((n) => [n, "1000000"])), ...detected.defaults },
     sources,
   };
 }

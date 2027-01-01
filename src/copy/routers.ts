@@ -50,14 +50,18 @@ export type Value =
   | { is: "function"; file: string; fn: Fn }
   | { is: "object"; file: string; at: number }
   | { is: "class"; file: string; at: number }
-  | { is: "list"; items: Array<[number, number]>; file: string }
+  /** With "more" when something is done with it first, like .filter(), so what's in it can't be told. */
+  | { is: "list"; items: Array<[number, number]>; file: string; more?: true }
   | { is: "file"; file: string }
   | { is: "package"; path: string; name: string }
-  | { is: "text" }
+  /** With the place it's written, when its value can be told from there. */
+  | { is: "text"; file?: string; at?: number; end?: number; said?: string }
   | { is: "other" };
 
 const EXTENSIONS = ["", ".ts", ".tsx", ".js", ".mjs", ".cjs", ".mts", ".cts", "/index.ts", "/index.js", "/index.mjs", "/index.cjs"];
 const HOPS = 24;
+/** More of them in one list is a mistake in the reading. */
+const MOST_ITEMS = 200;
 const NAME = String.raw`[A-Za-z_$][\w$]*`;
 const quoted = (s: string) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 
@@ -260,6 +264,10 @@ export interface Routers {
   pieces(file: string, at: number): Array<[number, number]>;
   /** The path in this part of a file, when it's one: "/api", or BASE + "/api", which can't be read. */
   path(file: string, at: number, end: number): MountPath[] | undefined;
+  /** Do this once for each thing in the list that the loop around this place goes over, with its names standing for that thing. */
+  each(file: string, at: number, run: () => void): void;
+  /** Settings a path was read from, with the default it has when nobody sets them. */
+  defaults: Map<string, string>;
   /** Every time a router was given to a function: its parameter, and the router. */
   given: Map<string, { parameter: Router; router: Router; file: string; at: number }>;
 }
@@ -272,6 +280,14 @@ export function readRouters(sources: Map<string, string>): Routers {
   };
   const routers = new Map<string, Router>();
   const given: Routers["given"] = new Map();
+  const defaults: Routers["defaults"] = new Map();
+  /** What the names in a loop stand for, this time round. */
+  interface Bound {
+    file: string;
+    body: [number, number];
+    names: Map<string, () => Value | undefined>;
+  }
+  let bound: Bound[] = [];
   const make = (file: string, at: number, name: string, kind: Router["kind"], prefix?: MountPath): Router => {
     const id = `${file}:${kind}:${kind === "unknown" ? name : at}:${kind === "parameter" ? name : ""}`;
     if (!routers.has(id)) routers.set(id, { id, file, at, name, kind, ...(prefix ? { prefix } : {}) });
@@ -344,7 +360,12 @@ export function readRouters(sources: Map<string, string>): Routers {
         for (const [a, b] of pieces(t, v.at)) {
           const item = t.clean.slice(a, b);
           const key = new RegExp(String.raw`^(?:(["'])${quoted(name)}\1|${quoted(name)})\s*:\s*`).exec(item);
-          if (key) return value(v.file, a + key[0].length, b, hops + 1);
+          if (key) {
+            const found = value(v.file, a + key[0].length, b, hops + 1);
+            // Set again further on, so what's written here isn't the last word.
+            const again = found?.is === "text" && new RegExp(String.raw`\.\s*${quoted(name)}\s*=(?!=)`).test(t.bones);
+            return again ? { is: "text" } : found;
+          }
           if (item === name) return look(v.file, name, a, hops + 1);
           if (item.startsWith("...")) {
             const spread = member(value(v.file, a + 3, b, hops + 1), name, hops + 1);
@@ -415,10 +436,12 @@ export function readRouters(sources: Map<string, string>): Routers {
   };
 
   /** What a name means at this place: the nearest thing around it that has it. */
-  const known = new Map<string, { value: Value | undefined }>();
+  let known = new Map<string, { value: Value | undefined }>();
   const look = (file: string, name: string, at: number, hops: number): Value | undefined => {
     if (hops > HOPS) return undefined;
     const t = text(file);
+    const loop = [...bound].reverse().find((b) => b.file === file && b.body[0] <= at && at < b.body[1] && b.names.has(name));
+    if (loop) return loop.names.get(name)!();
     // Everything in one block, outside of any arrow without braces, sees the same thing.
     const arrow = [...t.functions].reverse().find((f) => f.start <= at && at < f.body[1]);
     const id = `${file}:${name}:${t.block(at)}:${arrow?.start ?? ""}`;
@@ -439,13 +462,19 @@ export function readRouters(sources: Map<string, string>): Routers {
     const add = (block: number, place: number, get: () => Value | undefined) => {
       if (block === -1 || (block < at && at <= t.close.get(block)!)) seen.push({ size: size(block), at: place, get });
     };
+    let set = 0;
     const from = (place: number) => value(file, place, endOf(t, place), hops + 1);
     for (const m of t.bones.matchAll(new RegExp(String.raw`(?<![\w$.])(?:(const|let|var|import)\s+)?((?:this\s*\.\s*)?)${own}\s*(?::[^=;(){}]{0,120})?=(?![=>])\s*`, "g"))) {
       const start = m.index + m[0].length;
       // In const router: Router = Router(), the second word is a type.
       if (!m[1] && !m[2] && /[:<|&(.?]\s*$/.test(t.bones.slice(Math.max(0, m.index - 40), m.index))) continue;
       // One without const or let was made somewhere else, so it counts everywhere in the file, last.
-      add(m[1] && m[1] !== "import" ? around(m.index) : -1, m.index, () => from(start));
+      set++;
+      add(m[1] && m[1] !== "import" ? around(m.index) : -1, m.index, () => {
+        const v = from(start);
+        // Text that's set more than once, or only later on, could be something else.
+        return v?.is === "text" && m[1] !== "const" && (set > 1 || !m[1]) ? { is: "text" } : v;
+      });
     }
     for (const m of t.bones.matchAll(new RegExp(String.raw`(?<![\w$.])(?:const|let|var)\s*\{([^{}=]*(?<![\w$])${own}(?![\w$])[^{}=]*)\}\s*=\s*`, "g"))) {
       const there = m[1]!.split(",").map((x) => x.trim().split(/\s*:\s*/)).find(([a, b]) => (b ?? a) === name)?.[0];
@@ -506,10 +535,13 @@ export function readRouters(sources: Map<string, string>): Routers {
       return fn ? { is: "function", file, fn } : { is: "other" };
     }
     if (/^class\b/.test(t.bones.slice(at, at + 8))) return { is: "class", file, at: t.bones.indexOf("{", at) };
-    if (between(t, at, end, /^(?:\+|\?\?|\?[^.]|\|\|)/) !== -1) return /["'`]|process\s*\.\s*env/.test(t.bones.slice(at, end)) ? { is: "text" } : undefined;
-    if (/["'`]/.test(first) || /^process\s*\.\s*env\b/.test(t.bones.slice(at, at + 40))) return { is: "text" };
+    if (between(t, at, end, /^(?:\+|\?\?|\?[^.]|\|\|)/) !== -1) return /["'`]|process\s*\.\s*env/.test(t.bones.slice(at, end)) || said(file, at, end, hops + 1) !== undefined ? { is: "text", file, at, end } : undefined;
+    if (/["'`]/.test(first) || /^process\s*\.\s*env\b/.test(t.bones.slice(at, at + 40))) return { is: "text", file, at, end };
     if (first === "{") return { is: "object", file, at };
-    if (first === "[") return { is: "list", file, items: pieces(t, at) };
+    if (first === "[") {
+      const next = /^\]\s*\??\.\s*(\w+)/.exec(t.bones.slice(t.close.get(at) ?? end, end))?.[1];
+      return next === "join" ? { is: "text" } : { is: "list", file, items: pieces(t, at), ...(next ? { more: true as const } : {}) };
+    }
     if (/[\d/]/.test(first)) return { is: "other" };
 
     let i = at + (/^new\s+/.exec(t.bones.slice(at, at + 20))?.[0].length ?? 0);
@@ -521,7 +553,7 @@ export function readRouters(sources: Map<string, string>): Routers {
       i = (t.close.get(at) ?? end) + 1;
     } else if ((named === "require" || named === "import") && /^\s*\(/.test(t.bones.slice(i + named.length, i + named.length + 10))) {
       const open = t.bones.indexOf("(", i);
-      const path = /^\(\s*(["'`])([^"'`$\n]+)\1\s*\)/.exec(t.clean.slice(open, open + 500))?.[2];
+      const path = /^\(\s*(["'`])([^"'`$\n]+)\1\s*\)/.exec(t.clean.slice(open, open + 500))?.[2] ?? said(file, open + 1, t.close.get(open) ?? open + 1, hops + 1);
       if (path === undefined) return undefined;
       v = moduleOf(file, path);
       i = t.close.get(open)! + 1;
@@ -550,6 +582,186 @@ export function readRouters(sources: Map<string, string>): Routers {
     return v;
   };
 
+  /** The settings in the path being read. They only count once it turns out to be one. */
+  let asked: Map<string, string> | undefined;
+  /** What the computer or the copy sets for itself. */
+  const NOT_A_PATH = /^(?:PORT|HOST|HOSTNAME|NODE_ENV|HOME|PWD|PATH|USER|TMPDIR)$/;
+  const SETTING = /^process\s*\.\s*env\s*(?:\.\s*([A-Za-z_]\w*)|\[\s*["'`]([A-Za-z_]\w*)["'`]\s*\])$/;
+  /**
+   * The text an expression gives: "/api", `${BASE}/notes`, BASE + "/notes", or process.env.BASE ?? "/api",
+   * which is its default for an app that's started without that setting. Undefined when any of it can't be told.
+   */
+  const said = (file: string, at: number, end: number, hops = 0): string | undefined => {
+    if (hops > HOPS) return undefined;
+    const t = text(file);
+    while (at < end && /\s/.test(t.clean[at]!)) at++;
+    while (end > at && /[\s;]/.test(t.clean[end - 1]!)) end--;
+    if (at >= end) return undefined;
+    if (t.bones[at] === "(" && t.close.get(at) === end - 1) return said(file, at + 1, end - 1, hops + 1);
+    const typed = /\s(?:as|satisfies)\s+[\w$.<>[\]| ]+$/.exec(t.bones.slice(at, end));
+    if (typed) return said(file, at, at + typed.index, hops + 1);
+    const or = between(t, at, end, /^(?:\?\?|\|\|)/);
+    if (or !== -1) {
+      const setting = SETTING.exec(t.clean.slice(at, or).trim());
+      const other = said(file, or + 2, end, hops + 1);
+      if (setting) {
+        const name = setting[1] ?? setting[2]!;
+        if (NOT_A_PATH.test(name)) return undefined;
+        if (other !== undefined) asked?.set(name, other);
+        return other;
+      }
+      const first = said(file, at, or, hops + 1);
+      return first === "" && t.bones[or] === "|" ? other : first;
+    }
+    if (between(t, at, end, /^(?:\?[^.]|&&|=>|[-*%<>]|={2})/) !== -1) return undefined;
+    const plus = between(t, at, end, /^\+/);
+    if (plus !== -1) {
+      const [a, b] = [said(file, at, plus, hops + 1), said(file, plus + 1, end, hops + 1)];
+      return a === undefined || b === undefined ? undefined : a + b;
+    }
+    const quote = t.bones[at]!;
+    if (/["'`]/.test(quote)) {
+      const inside = t.clean.slice(at + 1, end - 1);
+      if (t.bones[end - 1] !== quote || end - at < 2 || t.bones.slice(at + 1, end - 1).includes(quote) || inside.includes("\\")) return undefined;
+      if (quote !== "`" || !inside.includes("${")) return inside;
+      let out = "";
+      for (let rest = inside; rest; ) {
+        const m = /^([^$]|\$(?!\{))+/.exec(rest);
+        if (m) {
+          out += m[0];
+          rest = rest.slice(m[0].length);
+          continue;
+        }
+        // A name, or a name in an object: anything more is for the app to say.
+        const part = /^\$\{\s*([A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*)\s*\}/.exec(rest);
+        const v = part ? inText(file, part[1]!, at, hops + 1) : undefined;
+        if (v === undefined) return undefined;
+        out += v;
+        rest = rest.slice(part![0].length);
+      }
+      return out;
+    }
+    if (!/^[A-Za-z_$][\w$]*(?:\s*\.\s*[A-Za-z_$][\w$]*)*$/.test(t.bones.slice(at, end))) return undefined;
+    return ofText(value(file, at, end, hops + 1), hops + 1);
+  };
+  const ofText = (v: Value | undefined, hops: number): string | undefined => (v?.is !== "text" ? undefined : (v.said ?? (v.file === undefined ? undefined : said(v.file, v.at!, v.end!, hops + 1))));
+  /** A name inside a template: what's in strings is blank to everything else here. */
+  const inText = (file: string, name: string, at: number, hops: number): string | undefined => {
+    const [first, ...rest] = name.split(/\s*\.\s*/);
+    return ofText(rest.reduce<Value | undefined>((v, part) => member(v, part, hops + 1), look(file, first!, at, hops + 1)), hops + 1);
+  };
+
+  type Spot = () => Value | undefined;
+  /** What a loop goes over, one by one: each thing, or its name and the thing for Object.entries(). */
+  const itemsOf = (file: string, at: number, end: number): Array<{ key?: string; item: Spot }> | undefined => {
+    const t = text(file);
+    const of = /^Object\s*\.\s*(entries|values|keys)\s*\(/.exec(t.bones.slice(at, end));
+    if (of) {
+      const open = at + of[0].length - 1;
+      if (t.close.get(open) !== end - 1) return undefined;
+      const all = value(file, open + 1, end - 1);
+      if (all?.is !== "object") return undefined;
+      const inside = text(all.file);
+      const out: Array<{ key?: string; item: Spot }> = [];
+      for (const [a, b] of pieces(inside, all.at)) {
+        const key = /^(?:(["'])([^"'\n]*)\1|([A-Za-z_$][\w$]*))\s*(:|$)/.exec(inside.clean.slice(a, b));
+        if (!key) return undefined;
+        const name = key[2] ?? key[3]!;
+        const item: Spot = of[1] === "keys" ? () => ({ is: "text", said: name }) : () => value(all.file, key[4] ? a + key[0].length : a, b);
+        out.push({ ...(of[1] === "entries" ? { key: name } : {}), item });
+      }
+      return out;
+    }
+    const list = value(file, at, end);
+    return list?.is === "list" && !list.more ? list.items.map(([a, b]) => ({ item: () => value(list.file, a, b) })) : undefined;
+  };
+  /** The names in const [path, router] of …, or ({ path, router: notes }) => …, for one thing of the list. */
+  const namesFor = (pattern: string, { key, item }: { key?: string; item: Spot }): Map<string, Spot> | undefined => {
+    const names = new Map<string, Spot>();
+    const p = pattern.trim();
+    if (/^[A-Za-z_$][\w$]*$/.test(p)) return key === undefined ? names.set(p, item) : undefined;
+    const parts = p.slice(1, -1).split(",").map((x) => x.trim());
+    if (p.startsWith("[")) {
+      if (key !== undefined) {
+        if (parts[0]) names.set(parts[0], () => ({ is: "text", said: key }));
+        if (parts[1]) names.set(parts[1], item);
+        return names;
+      }
+      parts.forEach((name, i) => {
+        if (/^[A-Za-z_$][\w$]*$/.test(name)) names.set(name, () => {
+          const v = item();
+          const spot = v?.is === "list" ? v.items[i] : undefined;
+          return v?.is === "list" && spot ? value(v.file, spot[0], spot[1]) : undefined;
+        });
+      });
+      return names;
+    }
+    for (const part of parts) {
+      const m = /^([A-Za-z_$][\w$]*)(?:\s*:\s*([A-Za-z_$][\w$]*))?$/.exec(part);
+      if (m) names.set(m[2] ?? m[1]!, () => member(item(), m[1]!, 0));
+    }
+    return names;
+  };
+  /** Where an expression that ends here starts: [a, b], routes, or Object.entries(routes). */
+  const startOf = (t: Text, end: number): number => {
+    let i = end;
+    for (;;) {
+      while (i > 0 && /\s/.test(t.bones[i - 1]!)) i--;
+      if (")]}".includes(t.bones[i - 1]!)) i = t.open.get(i - 1) ?? i - 1;
+      const word = /[\w$]+$/.exec(t.bones.slice(Math.max(0, i - 100), i))?.[0];
+      if (word) i -= word.length;
+      const dot = /\.\s*$/.exec(t.bones.slice(Math.max(0, i - 20), i));
+      if (!dot) return i;
+      i -= dot[0].length;
+    }
+  };
+  /** The loops around a place, the outer one first: what's in it, what it goes over and the names it gives. */
+  const loopsAround = (file: string, at: number): Array<{ body: [number, number]; list: [number, number]; pattern: string }> => {
+    const t = text(file);
+    const out: Array<{ body: [number, number]; list: [number, number]; pattern: string }> = [];
+    for (const m of t.bones.matchAll(/(?<![\w$.])for\s*(?:await\s*)?\(\s*(?:const|let|var)\s+(\[[^[\]]*\]|\{[^{}]*\}|[A-Za-z_$][\w$]*)\s+of\s+/g)) {
+      const end = t.close.get(t.bones.indexOf("(", m.index));
+      if (end === undefined) continue;
+      let from = end + 1;
+      while (/\s/.test(t.bones[from] ?? "")) from++;
+      const to = t.bones[from] === "{" ? (t.close.get(from) ?? from) : endOf(t, from);
+      if (from <= at && at < to) out.push({ body: [from, to], list: [m.index + m[0].length, end], pattern: m[1]! });
+    }
+    for (const fn of t.functions) {
+      if (at < fn.body[0] || at >= fn.body[1]) continue;
+      const before = /\.\s*(?:forEach|map)\s*\(\s*(?:async\s+)?$/.exec(t.bones.slice(Math.max(0, fn.start - 60), fn.start));
+      if (!before) continue;
+      const dot = fn.start - before[0].length;
+      const first = t.bones[fn.start] === "(" ? pieces(t, fn.start)[0] : undefined;
+      const pattern = first ? t.clean.slice(first[0], first[1]).replace(/^([\w$]+|\{[^}]*\}|\[[^\]]*\])\s*:[^]*$/, "$1") : fn.params[0];
+      if (pattern) out.push({ body: fn.body, list: [startOf(t, dot), dot], pattern });
+    }
+    return out.sort((a, b) => a.body[0] - b.body[0]);
+  };
+  const each = (file: string, at: number, run: () => void): void => {
+    const loops = loopsAround(file, at);
+    const go = (i: number): void => {
+      const loop = loops[i];
+      if (!loop) return run();
+      const items = itemsOf(file, loop.list[0], loop.list[1]);
+      const named = items?.slice(0, MOST_ITEMS).map((item) => namesFor(loop.pattern, item));
+      // One Sentinly can't go over is read as it's written.
+      if (!named?.length || named.some((n) => !n)) return go(i + 1);
+      for (const names of named) {
+        const before = [bound, known] as const;
+        bound = [...bound, { file, body: loop.body, names: names! }];
+        // What the names made of each other the last time round doesn't count.
+        known = new Map();
+        try {
+          go(i + 1);
+        } finally {
+          [bound, known] = before;
+        }
+      }
+    };
+    go(0);
+  };
+
   /** How a path that can't be read is shown: BASE + "/notes" as ${BASE}/notes. */
   const shown = (t: Text, at: number, end: number): string => {
     const parts: Array<[number, number]> = [];
@@ -570,6 +782,14 @@ export function readRouters(sources: Map<string, string>): Routers {
       // A pattern, like /api/(v1|v2), isn't one path.
       const readable = plain[2] === "" || (plain[2]!.startsWith("/") && !/[*?+()[\]\\]/.test(plain[2]!));
       return [readable ? { text: plain[2]!.replace(/\/+$/, "") } : { text: plain[2]!, unread: true }];
+    }
+    const settings = (asked = new Map<string, string>());
+    const whole = t.bones[at] === "[" || written.startsWith("/") ? undefined : said(file, at, end);
+    asked = undefined;
+    // Express takes one that doesn't start with a slash, and never finds anything under it.
+    if (whole !== undefined && (whole === "" || /^\/[^\s*?+()[\]\\]*$/.test(whole))) {
+      for (const [name, value] of settings) defaults.set(name, value);
+      return [{ text: whole.replace(/\/+$/, "") }];
     }
     const unread = (): MountPath[] => [{ text: shown(t, at, end), unread: true }];
     if (t.bones[at] === "[") {
@@ -595,6 +815,8 @@ export function readRouters(sources: Map<string, string>): Routers {
     },
     pieces: (file, at) => pieces(text(file), at),
     path,
+    each,
+    defaults,
     given,
   };
 }

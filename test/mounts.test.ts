@@ -254,7 +254,7 @@ describe("apps that worked before", () => {
 });
 
 describe("a mount path that can't be read", () => {
-  const UNREAD = 'const BASE = process.env.BASE_PATH || "/v9";\napp.use("/api/auth", require("./routes/auth"));\napp.use(BASE + "/notes", require("./routes/notes"));';
+  const UNREAD = 'const BASE = ["", "v9"].join("/");\napp.use("/api/auth", require("./routes/auth"));\napp.use(BASE + "/notes", require("./routes/notes"));';
   it("is said in the report, with where it is, and never guessed", async () => {
     const dir = notesApp(UNREAD);
     const said: string[] = [];
@@ -277,7 +277,7 @@ describe("a mount path that can't be read", () => {
   }, 60_000);
 
   it("is still found by trying when everything is behind the one", async () => {
-    const dir = notesApp('const BASE = process.env.BASE_PATH || "/api";\napp.use(BASE, require("./routes"));\napp.get("/health", (req, res) => res.json({ ok: true }));', { "routes/index.js": `${NEW_ROUTER}router.use("/auth", require("./auth"));\nrouter.use("/notes", require("./notes"));\nmodule.exports = router;` });
+    const dir = notesApp('const BASE = ["", "api"].join("/");\napp.use(BASE, require("./routes"));\napp.get("/health", (req, res) => res.json({ ok: true }));', { "routes/index.js": `${NEW_ROUTER}router.use("/auth", require("./auth"));\nrouter.use("/notes", require("./notes"));\nmodule.exports = router;` });
     const first = await runAuto({ cwd: dir, env: {} });
     expect(configOf(dir).app.url).toBe("http://localhost:3000/api");
     expect(first.map!.written.lock.entries.filter((e) => e.colour === "red").map((e) => e.action)).toContain("GET /notes/{id}");
@@ -289,12 +289,16 @@ describe("a mount path that can't be read", () => {
     for (const [use, text] of [
       ["app.use(BASE, require('./notes'));", "${BASE}"],
       ["app.use(config.prefix + '/notes', require('./notes'));", "${config.prefix}/notes"],
-      ["app.use(process.env.BASE || '/api', require('./notes'));", "${process.env.BASE || '/api'}"],
+      ["app.use(process.env.BASE, require('./notes'));", "${process.env.BASE}"],
+      ["app.use(process.env.BASE || pick(), require('./notes'));", "${process.env.BASE || pick()}"],
+      ["app.use(`/${process.env.PORT || '/x'}`, require('./notes'));", "/${process.env.PORT || '/x'}"],
+      ["let at = '/a'; if (process.env.B) at = '/b'; app.use(at + '/notes', require('./notes'));", "${at}/notes"],
+      ["const settings = { base: '/a' }; settings.base = pick(); app.use(settings.base, require('./notes'));", "${settings.base}"],
       ["app.use(path.join('/api', 'notes'), require('./notes'));", "${path.join('/api', 'notes')}"],
       ["app.use('/(v1|v2)/notes', require('./notes'));", "/(v1|v2)/notes"],
       ["app.use(/notes/, require('./notes'));", "${/notes/}"],
       ["const { basePath } = require('some-config'); app.use(basePath, require('./notes'));", "${basePath}"],
-      ["[{ path: '/notes', router: require('./notes') }].forEach((r) => app.use(r.path, r.router));", ""],
+      ["[{ path: '/notes', router: require('./notes') }].filter(wanted).forEach((r) => app.use(r.path, r.router));", ""],
     ] as const) {
       const d = read({ "server.js": `${APP}app.use("/orders", require("./orders"));\n${use}`, ...files });
       expect([use, d.routes.map((r) => `${r.method} ${r.path}`)]).toEqual([use, crud("/orders")]);
@@ -304,7 +308,7 @@ describe("a mount path that can't be read", () => {
     expect(read({ "server.js": `${APP}app.use("/orders", require("./orders"));\napp.use("/more", require("./more"));`, ...files, "more.js": NOTES }).hidden!.map((x) => [x.action, x.where, x.why])[0]).toEqual(["GET /", "notes.js line 2", "unmounted"]);
   });
 
-  const LOOP = 'app.use("/", require("./routes/auth"));\nconst defaultRoutes = [{ path: "/notes", route: require("./routes/notes") }, { path: "/orders", route: require("./routes/orders") }];\ndefaultRoutes.forEach((r) => app.use(r.path, r.route));';
+  const LOOP = 'app.use("/", require("./routes/auth"));\nconst defaultRoutes = [{ path: "/notes", route: require("./routes/notes") }, { path: "/orders", route: require("./routes/orders") }];\ndefaultRoutes.filter(Boolean).forEach((r) => app.use(r.path, r.route));';
   const both = { "routes/orders.js": RECORDS("item", true) };
   it("isn't guessed in a loop either, when the rest is on the app itself", async () => {
     const dir = notesApp(LOOP, both);
@@ -319,7 +323,7 @@ describe("a mount path that can't be read", () => {
 
   it.each([
     ["a folder that's read", `const fs = require("fs");\nfs.readdirSync("./routes").forEach((f) => { const name = f.replace(".js", ""); app.use("/" + name, require("./routes/" + f)); });`],
-    ["for … of", `for (const { path, route } of [{ path: "/notes", route: require("./routes/notes") }]) app.use(path, route);`],
+    ["for … of", `for (const { path, route } of [{ path: "/notes", route: require("./routes/notes") }].slice()) app.use(path, route);`],
   ])("is said for a loop: %s", (_name, use) => {
     const d = read({ "server.js": `${APP}app.post("/login", ${h});\n${use}`, "routes/notes.js": NOTES });
     expect(d.routes.map((r) => `${r.method} ${r.path}`)).toEqual(["POST /login"]);
@@ -338,7 +342,7 @@ describe("a mount path that can't be read", () => {
   });
 
   it("finds the hole once the report's advice is followed, and stops listing what's been added", async () => {
-    const dir = notesApp('const BASE = process.env.BASE_PATH || "/shop";\napp.use("/api/auth", require("./routes/auth"));\napp.use(BASE + "/orders", require("./routes/orders"));', { "routes/notes.js": "", ...both });
+    const dir = notesApp('const BASE = ["", "shop"].join("/");\napp.use("/api/auth", require("./routes/auth"));\napp.use(BASE + "/orders", require("./routes/orders"));', { "routes/notes.js": "", ...both });
     const first = await runAuto({ cwd: dir, env: {} });
     const said = first.map!.result.skipped.filter((s) => s.action.includes("orders"));
     expect(said).toHaveLength(3);
@@ -430,4 +434,48 @@ describe("guessing what's public", () => {
     expect(ask("GET /api/orders")).toMatchObject({ public: true, confidence: "high" });
     expect(ask("GET /api/notes").confidence).toBe("low");
   });
+});
+
+describe("a mount path from a list, a setting or a name", () => {
+  const paths = (files: Record<string, string>) => read(files).routes.map((r) => `${r.method} ${r.path}`).sort();
+  const files = { "notes.js": NOTES, "orders.js": NOTES };
+  const two = [...crud("/v1/notes"), ...crud("/orders")].sort();
+  it.each([
+    ["pairs, in for … of", "for (const [at, r] of [['/v1/notes', require('./notes')], ['/orders', require('./orders')]]) app.use(at, r);"],
+    ["Object.entries", "const all = { '/v1/notes': require('./notes'), '/orders': require('./orders') };\nfor (const [at, r] of Object.entries(all)) { app.use(at, r); }"],
+    ["Object.entries, with the file's name", "Object.entries({ '/v1/notes': 'notes', '/orders': 'orders' }).forEach(([at, file]) => app.use(at, require('./' + file)));"],
+    ["objects, with other names", "const routes = [{ path: '/v1/notes', route: require('./notes') }, { path: '/orders', route: require('./orders') }];\nroutes.forEach(({ path: at, route }) => { app.use(at, route); });"],
+    ["objects, by one name", "const routes = [{ path: '/notes', route: require('./notes') }];\nroutes.forEach((r) => app.use(`/v1${r.path}`, r.route));\napp.use('/orders', require('./orders'));"],
+    ["names", "for (const name of ['v1/notes', 'orders']) app.use('/' + name, require(`./${name.split('/').pop()}`));"],
+    ["a name from another file", "const { API } = require('./paths');\napp.use(API.v1 + '/notes', require('./notes'));\napp.use(API.orders, require('./orders'));"],
+    ["a name made of another", "const V = '/v1';\nconst NOTES = `${V}/notes`;\napp.use(NOTES, require('./notes'));\napp.use('/orders/', require('./orders'));"],
+    ["settings with a default", "const base = process.env.API_BASE ?? '/v1';\napp.use(`${base}/notes`, require('./notes'));\napp.use(process.env['ORDERS_AT'] || '/orders', require('./orders'));"],
+  ])("is read: %s", (name, use) => {
+    const got = paths({ "server.js": `${APP}${use}`, ...files, "paths.js": "const ROOT = '/v1';\nmodule.exports = { API: { v1: ROOT, orders: '/orders' } };" });
+    // A file's name that's worked out when the app runs isn't guessed.
+    expect(got).toEqual(name === "names" ? [] : two);
+  });
+
+  it("reads a route's own path the same way, and keeps the ones it can't", () => {
+    const d = read({ "server.js": `${APP}const API = process.env.API_BASE || "/v1";\napp.get(\`\${API}/notes/:id\`, ${h});\napp.post(\`\${API}/login\`, ${h});\napp.get(\`\${pick()}/more\`, ${h});\napp.get(API + "/more/", ${h});\nconst map = new Map();\nmap.get(API, 1);` });
+    expect(d.routes.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /v1/notes/{id}", "POST /v1/login", "GET /v1/more"]);
+    expect([d.dynamic, d.defaults]).toEqual([["GET ${pick()}/more"], { API_BASE: "/v1" }]);
+  });
+
+  it("only remembers settings that are in a path", () => {
+    const d = read({ "server.js": `${APP}const PORT = process.env.PORT || 3000;\nconst title = process.env.TITLE || "/notes";\napp.use(process.env.ORDERS_AT || "/orders", require("./orders"));`, ...files });
+    expect(d.defaults).toEqual({ ORDERS_AT: "/orders" });
+  });
+
+  it("finds sign-in under a setting and the hole in a list, keeps the setting for the copy, and says so in init", async () => {
+    const dir = notesApp('app.use(process.env.AUTH_PATH ?? "/api/auth", require("./routes/auth"));\nfor (const [at, name] of Object.entries({ "/notes": "notes" })) app.use(at, require("./routes/" + name));');
+    const first = await runAuto({ cwd: dir, env: {} });
+    expect(configOf(dir)).toMatchObject({ start: { env: { AUTH_PATH: "/api/auth" } }, accounts: { signup: expect.stringMatching(/^POST \/api\/auth\//) } });
+    expect(first.map!.written.lock.entries.filter((e) => e.colour === "red").map((e) => e.action)).toContain("GET /notes/{id}");
+    // Set to something else where it's run from: the copy still has the path these routes were read with.
+    expect(await runAuto({ cwd: dir, env: { AUTH_PATH: "/other" } })).toMatchObject({ kind: "check", exit: 0 });
+    const other = notesApp('app.use(process.env.AUTH_PATH ?? "/api/auth", require("./routes/auth"));\napp.use("/notes", require("./routes/notes"));');
+    runInit(other, { roles: ["user"] });
+    expect(readFileSync(join(other, "sentinly.yml"), "utf8")).toContain('# AUTH_PATH is in some of these paths. They\'re written for its default, "/api/auth". If you set it, change them.');
+  }, 60_000);
 });

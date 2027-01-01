@@ -49,6 +49,8 @@ export interface AppRoutes {
   under?: { text: string; where: string };
   routes: AppRoute[];
   hidden: HiddenRoute[];
+  /** Settings that are in those paths, with the default each has. */
+  defaults?: Record<string, string>;
   /** Routes with ${…} in their own path. */
   dynamic: string[];
 }
@@ -184,9 +186,22 @@ function work(sources: Map<string, string>): AppRoutes {
       const path = byOpen.has(open) ? undefined : /^(["'`])(\/[^"'`]*)\1/.exec(t.clean.slice(m.index + m[0].length, m.index + m[0].length + 2_000))?.[2];
       if (path !== undefined) byOpen.set(open, { method: m[2]!.toUpperCase(), path, file, at: m.index + m[0].indexOf(m[1]!), byName: false, wide: false, name: m[1]! });
     }
+    // `${API}/notes`, API + "/notes" and PATHS.notes, on something that's known to be a router.
+    for (const m of t.bones.matchAll(/(?<![\w$.])(?:this\s*\.\s*)?([A-Za-z_$][\w$]*)\s*\.\s*(get|post|put|patch|delete)\s*\(\s*(?=[`A-Za-z_$])/g)) {
+      const open = m.index + m[0].lastIndexOf("(");
+      const at = m.index + m[0].indexOf(m[1]!);
+      const args = byOpen.has(open) ? [] : R.pieces(file, open);
+      if (args.length < 2 || !["app", "router"].includes(R.receiver(file, m[1]!, at).kind)) continue;
+      const path = R.path(file, args[0]![0], args[0]![1]);
+      if (path?.length === 1 && path[0]!.text) byOpen.set(open, { method: m[2]!.toUpperCase(), path: path[0]!.text, file, at, byName: false, wide: false, name: m[1]! });
+    }
     for (const [open, r] of [...byOpen].sort(([a], [b]) => a - b)) {
       const router = R.receiver(file, r.name, r.at);
       if (router.kind === "unknown" && !r.byName && !r.wide) continue;
+      // `${API}/notes`, when API is written somewhere.
+      const first = r.path.includes("${") ? R.pieces(file, open)[0] : undefined;
+      const read = first && R.path(file, first[0], first[1]);
+      if (read?.length === 1 && !read[0]!.unread) r.path = read[0]!.text || "/";
       const after = t.bones.slice(t.close.get(open) ?? open, (t.close.get(open) ?? open) + 40);
       const called = router.kind === "unknown" && (/(?:\b(?:await|return)|=>?|[(,:?])\s*$/.test(t.bones.slice(Math.max(0, r.at - 60), r.at)) || /^\)\s*\.\s*(?:then|catch)\b/.test(after) || R.pieces(file, open).length < 2);
       routes.push({ ...r, router, commented: t.bones[r.at] === " ", called });
@@ -196,7 +211,8 @@ function work(sources: Map<string, string>): AppRoutes {
       if (router.kind === "unknown" && !ROUTERISH.test(m[1]!)) continue;
       // app.use(a).use(b)
       for (let open = m.index + m[0].length - 1, at = m.index; ; ) {
-        readUse(file, router, at, open);
+        const [place, from] = [open, at];
+        R.each(file, from, () => readUse(file, router, from, place));
         const next = /^\)\s*\.\s*use\s*\(/.exec(t.bones.slice(t.close.get(open) ?? open, (t.close.get(open) ?? open) + 200));
         if (!next) break;
         at = t.close.get(open)! + 1;
@@ -249,6 +265,7 @@ function work(sources: Map<string, string>): AppRoutes {
     paths,
     routes: list,
     hidden: [],
+    ...(R.defaults.size ? { defaults: Object.fromEntries(R.defaults) } : {}),
     dynamic: [...new Set(list.filter((r) => r.sure && r.path.includes("${")).map((r) => `${r.method} ${r.path}`))],
     ...more,
   });
@@ -257,7 +274,7 @@ function work(sources: Map<string, string>): AppRoutes {
   const placed = live.filter(sure).map((r) => ({ r, at: places(r.router) }));
   const unreadUses = [...mounts, ...loose].filter((m) => m.paths.some((p) => p.unread));
   // A router with no place of its own can be behind a mount nobody can read or follow.
-  const astray = placed.some((x) => !x.at.length) && (unreadUses.length > 0 || unknown > 0);
+  const astray = placed.some((x) => !x.at.length) && (unreadUses.length > 0 || unknown > 0 || loose.length > 1);
   if (!astray && !placed.some((x) => x.at.some((p) => p.text))) return give("written", asWritten());
 
   const onApp = (x: { r: Written; at: Place[] }, path: RegExp) => x.r.method === "GET" && path.test(x.r.path) && x.at.length > 0 && x.at.every((p) => !p.text);

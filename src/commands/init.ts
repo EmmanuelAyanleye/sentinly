@@ -55,6 +55,8 @@ export interface Detected {
   signupFields?: string[];
   /** Routes whose path is built at run time (`${...}`): not listed, as the config would read them from the environment. */
   dynamic?: string[];
+  /** Settings that are in the routes' paths, with the default each has when nobody sets it. */
+  defaults?: Record<string, string>;
   /** Every route has its full path, so there's no prefix left to find. */
   fullPaths?: true;
   /** Routes behind a mount path that can't be read, like app.use(BASE + "/notes", notes). Never tried, always said. */
@@ -274,6 +276,7 @@ export function detect(dir: string, sources = sourcesIn(dir)): Detected {
     ...optional("setRole", find(routes, "PATCH", /admin.*users\/\{/i) ?? find(routes, "PUT", /admin.*users\/\{/i)),
     ...optional("logout", find(routes, "POST", /log-?out|sign-?out/i)),
     ...(dynamic.length ? { dynamic } : {}),
+    ...(app?.defaults ? { defaults: app.defaults } : {}),
     ...(full ? { fullPaths: true as const } : {}),
     ...(app?.hidden.length ? { hidden: app.hidden } : {}),
     ...(app?.under ? { under: app.under } : {}),
@@ -370,6 +373,7 @@ export function writeConfigText(d: Detected, a: Answers): string {
       L.push("  extra:");
       for (const r of listed) L.push(`    - ${q(`${r.method} ${r.path}`)}`);
     }
+    for (const [name, value] of Object.entries(d.defaults ?? {})) L.push(`  # ${name} is in some of these paths. They're written for its default, ${JSON.stringify(value)}. If you set it, change them.`);
     if (d.dynamic?.length) {
       L.push("  # Not listed, as their paths are built at run time. Add each by hand with its real path:");
       for (const r of d.dynamic) L.push(`  #   ${r.replace(/[\r\n]/g, " ")}`);

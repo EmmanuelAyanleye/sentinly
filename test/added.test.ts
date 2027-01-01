@@ -13,7 +13,7 @@ function stillListed(files: Record<string, string[]>, entries: string[], mount?:
   const list = Object.keys(files).map((f) => `require("./${f}")`).join(", ");
   const dir = tempDir({
     "package.json": JSON.stringify({ name: "app", dependencies: { express: "4" } }),
-    "server.js": `const express = require("express");\nconst app = express();\napp.post("/login", (req, res) => res.json({}));\n${mount ?? `for (const r of [${list}]) app.use(r.path, r);`}\napp.listen(3000);\n`,
+    "server.js": `const express = require("express");\nconst app = express();\napp.post("/login", (req, res) => res.json({}));\n${mount ?? `for (const r of [${list}].slice()) app.use(r.path, r);`}\napp.listen(3000);\n`,
     ...Object.fromEntries(Object.entries(files).map(([f, routes]) => [f, router(routes)])),
   });
   const config = { start: { folder: "." }, app: { url: "http://localhost:3000" }, auth: { type: "bearer", login: "POST /login" }, accounts: { method: "list" }, actions: { ignore: [] } };
@@ -46,7 +46,7 @@ describe("what's been added by hand", () => {
     expect(stillListed(files, ["GET /api/notes/{id}"])).toHaveLength(5);
     expect(stillListed(files, [...crud("/api/notes"), ...crud("/api/orders")])).toEqual([]);
     // The same router in two places, and one of them added.
-    const twice = (more: string[]) => stillListed({ "routes/notes.js": ['get("/:id"'] }, ["GET /v1/notes/{id}", ...more], 'const one = process.env.ONE || "/x";\nconst two = process.env.TWO || "/y";\napp.use(one, require("./routes/notes"));\napp.use(two, require("./routes/notes"));');
+    const twice = (more: string[]) => stillListed({ "routes/notes.js": ['get("/:id"'] }, ["GET /v1/notes/{id}", ...more], 'const one = process.env.ONE;\nconst two = process.env.TWO;\napp.use(one, require("./routes/notes"));\napp.use(two, require("./routes/notes"));');
     expect(twice([])).toHaveLength(2);
     expect(twice(["GET /v2/notes/{id}"])).toEqual([]);
   });
