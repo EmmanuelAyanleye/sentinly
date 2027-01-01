@@ -100,6 +100,19 @@ export function toForm(body: unknown): Record<string, string> {
   return out;
 }
 
+const WRAPS = /^(data|result|item|record|payload|response|body|entity)$/i;
+/** What goes beside it, and says how it went: nothing of the record's own. */
+const BESIDE = /^(success|succeeded|ok|status|status_?(code|text)|code|message|msg|errors?|error_?(code|message)|timestamp|time|duration|path|version|api_?version|(request|trace|correlation)_?id)$/i;
+/** The object in an answer like { success: true, code: 200, data: { id: 7 } }. Undefined when there's anything else beside it. */
+export function enveloped(json: unknown): Record<string, unknown> | undefined {
+  if (json === null || typeof json !== "object" || Array.isArray(json)) return undefined;
+  const top = Object.entries(json as Record<string, unknown>);
+  const inner = top.filter(([key]) => WRAPS.test(key));
+  const v = inner[0]?.[1];
+  if (inner.length !== 1 || top.length < 2 || v === null || typeof v !== "object" || Array.isArray(v)) return undefined;
+  return top.every(([key]) => key === inner[0]![0] || BESIDE.test(key)) ? (v as Record<string, unknown>) : undefined;
+}
+
 /** A top-level key that looks like the record's own id under another name: jobId, job_id, _id, uuid. */
 const OWN_ID_KEY = /^(_id|uuid|guid|[a-z][a-zA-Z0-9]*Id|[a-z][a-z0-9_]*_id|[a-z][a-zA-Z0-9]*Uuid|[a-z][a-z0-9_]*_uuid)$/;
 
@@ -107,7 +120,7 @@ const OWN_ID_KEY = /^(_id|uuid|guid|[a-z][a-zA-Z0-9]*Id|[a-z][a-z0-9_]*_id|[a-z]
  * A new record's or account's id: the named field, else (for the default "id") an id one level
  * down, as apps often wrap what they made. Only where it can't be another object's id:
  * - under a key named for what was made: { job: { id } } for jobs;
- * - or an object that is the whole answer: { data: { id } } with nothing beside it.
+ * - or an object that is the whole answer: { data: { id } } with nothing beside it, or only how it went.
  * Never when the answer has an id-like key of its own (jobId, _id, uuid): then the nested id
  * belongs to something else, like { jobId, employer: { id } }. Guessing wrong would aim later
  * tries, deletes included, at another record.
@@ -116,6 +129,8 @@ export function readId(json: unknown, field: string, names: string[] = []): stri
   const scalar = (v: unknown) => (typeof v === "string" || typeof v === "number" ? v : undefined);
   const direct = scalar(readField(json, field));
   if (direct !== undefined || field !== "id" || json === null || typeof json !== "object" || Array.isArray(json)) return direct;
+  const whole = enveloped(json);
+  if (whole) return readId(whole, field, names);
   const top = Object.entries(json as Record<string, unknown>);
   if (top.some(([key, v]) => OWN_ID_KEY.test(key) && scalar(v) !== undefined)) return undefined;
   const idOf = (v: unknown) => (v !== null && typeof v === "object" && !Array.isArray(v) ? scalar((v as Record<string, unknown>).id) : undefined);

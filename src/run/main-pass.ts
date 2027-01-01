@@ -1375,7 +1375,15 @@ export class MainPass {
         if (!this.ownerStatus.has(key)) {
           this.ownerStatus.set(key, (await this.send(this.sessions.get(owner.label), "GET", path))?.status);
         }
-        await this.attempt(action, caller, target, owner.label, { method: "GET", path }, this.ownerStatus.get(key));
+        const { answer, entry } = await this.attempt(action, caller, target, owner.label, { method: "GET", path }, this.ownerStatus.get(key));
+        if (target === "own" || entry.result !== "allowed" || entry.leaks.length || !answer) continue;
+        // The id is a guess: the account's own, as nothing the app made says what goes there. It was a wrong one
+        // when its owner finds nothing at it, or when it leads the caller to something of their own.
+        const theirs = caller ? holdsOf(answer, path, this.marksOf(this.recordOwner(caller).label), this.signedUpWith()) === "own" : false;
+        if (theirs || this.ownerStatus.get(key) === 404) {
+          entry.result = "skipped";
+          entry.reason = `no value for {${action.params.join("}, {")}} that's surely ${owner.label}'s`;
+        }
       }
     }
   }

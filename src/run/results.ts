@@ -1,4 +1,5 @@
 // What one try is, and how its answer is read: result class, field names, leaked markers.
+import { enveloped } from "../auth/template.js";
 import type { Shown } from "../firebase/backend.js";
 import { namesIn, type TheirField } from "./owned.js";
 import type { GotFields } from "./things.js";
@@ -156,6 +157,8 @@ export interface Sent {
 
 /** { "booking": { … } } → the booking. */
 export function unwrap(json: unknown): unknown {
+  const whole = enveloped(json);
+  if (whole) return whole;
   const inner = isObject(json) ? Object.values(json) : [];
   return inner.length === 1 && isObject(inner[0]) ? inner[0] : json;
 }
