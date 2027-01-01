@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.1.4 (2027-01-01)
+
+Please update before January 10, 2027.
+
+- The date Sentinly puts in a form is always about ten months ahead. It was always January 10, 2027, so from that day on an app that refuses past dates would have turned its test records away. If your `sentinly.yml` already has that date in it, change it to a later one.
+- On a Mac with Node.js 24, a bug in Node.js could end Sentinly with `setTypeOfService EINVAL` when the app closed a connection at the wrong moment. It doesn't any more.
+
 ## 0.1.3 (2026-12-28)
 
 Firestore projects get new checks, so `check` may list findings that weren't there before.
