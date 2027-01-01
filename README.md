@@ -148,7 +148,7 @@ The AI stays off for a project that says no to AI help, or mentions it without c
 
 ### What it works for
 
-It works for the same projects as `npx sentinly`: Node.js APIs with a sign-up and a database in a file, and Firestore rules. For anything else it says why it can't. `--start` and `--folder` help when it can't tell how the app starts, and `--verbose` shows every step.
+It works for the same projects as `npx sentinly`: Node.js APIs with a sign-up, or a first admin who adds everybody, and a database in a file, and Firestore rules. For anything else it says why it can't. `--start` and `--folder` help when it can't tell how the app starts, and `--verbose` shows every step.
 
 ## After the first run
 

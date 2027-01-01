@@ -122,6 +122,9 @@ export function loadConfig(path = DEFAULT_CONFIG, cwd = process.cwd(), env = pro
     if (config.accounts.method === "signup" && config.accounts.role_column) {
       throw new ConfigError("--url can't be used with accounts.role_column: roles are only ever written in Sentinly's own copy of the database, never in a running app's");
     }
+    if (config.accounts.method === "signup" && config.accounts.first_admin) {
+      throw new ConfigError("--url can't be used with accounts.first_admin: the first admin is only ever made in Sentinly's own copy of the app, never in a running one");
+    }
     config.app.url = env.SENTINLY_URL;
     // An app that's already running is the one to use, so there's no copy, and nothing only a copy may do.
     delete config.start;

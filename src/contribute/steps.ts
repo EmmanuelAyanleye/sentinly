@@ -153,7 +153,7 @@ export function apiSteps({ config: text, result, entry, found, install }: StepsI
   const label = (who: string) => who.replace(/_/g, " ");
   const caller = found.role === "anonymous" || found.caller === "signed out" ? undefined : found.caller.replace(/ \(.*\)$/, "");
   const known = new Map(result.accounts.map((a) => [a.label, a]));
-  const plainKind = accounts?.method === "signup" && (auth?.type === "token" || auth?.type === "cookie") && !("csrf" in auth && auth.csrf);
+  const plainKind = accounts?.method === "signup" && (auth?.type === "token" || auth?.type === "cookie") && !("csrf" in auth && auth.csrf) && !accounts.first_admin;
 
   // ---------- which records and people it's about ----------
   const ids = new Map<string, string>();
@@ -207,7 +207,11 @@ export function apiSteps({ config: text, result, entry, found, install }: StepsI
   const request = found.request;
   const asSent = `${request.method} ${readable(request.path)}`;
   if (inWords) {
-    if (people.size) words(`Make these test accounts and sign in as each: ${[...people].map(label).join(", ")}.${raised.length ? ` ${raised.map(label).join(" and ")} can't come from the sign-up form, so set the role in the database.` : ""}`);
+    const first = accounts?.method === "signup" ? accounts.first_admin : undefined;
+    if (people.size && first) {
+      words(first.create ? `Make the app's first account with ${first.create}. It's the admin.` : first.settings ? `Start the app with ${Object.keys(first.settings).join(" and ")} set. It makes its first admin from ${Object.keys(first.settings).length === 1 ? "that" : "those"}.` : `Sign in as the admin the app comes with.`);
+      words(`As that admin, make these accounts with ${(accounts as { signup: string }).signup}, and sign in as each: ${[...people].map(label).join(", ")}.${raised.length ? ` Set the role of ${raised.map(label).join(" and ")} in the database.` : ""}`);
+    } else if (people.size) words(`Make these test accounts and sign in as each: ${[...people].map(label).join(", ")}.${raised.length ? ` ${raised.map(label).join(" and ")} can't come from the sign-up form, so set the role in the database.` : ""}`);
     for (const r of made) words(`As ${label(r.owner)}, make a record: ${config.resources![r.resource]!.create}. It's called $${r.name} below.`);
     const path = sentPath.map((s) => (ids.has(decodeURIComponent(s)) ? `$${ids.get(decodeURIComponent(s))}` : s)).join("/");
     words(`${found.role === "broken_token" ? `As ${label(caller ?? "a user")}, with a sign-in token that was changed (${/\((.*)\)/.exec(found.caller)?.[1] ?? "tampered"})` : caller ? `As ${label(caller)}` : "Signed out"}, send ${request.method} ${readable(path)}${request.body === undefined ? "" : ` with ${readable(JSON.stringify(request.body))}`}${Object.keys(request.headers ?? {}).length ? ` and the header ${Object.entries(request.headers!).map(([k, v]) => `${k}: ${v}`).join(", ")}` : ""}.`);

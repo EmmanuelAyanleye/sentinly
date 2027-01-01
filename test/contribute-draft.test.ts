@@ -88,6 +88,21 @@ describe("the steps", () => {
     expect(stepsFor({ result: { records: [] } }).whole).toBe(false);
   });
 
+  it("say who the first admin is and that it makes the accounts, when nobody can sign up alone", () => {
+    const said = (first_admin: object) => {
+      const steps = stepsFor({ config: { accounts: { ...config.accounts, first_admin } } });
+      expect(steps.whole).toBe(false);
+      return stepsToText(steps);
+    };
+    const made = said({ create: "POST /setup", body: { email: "{email}", password: "{password}" } });
+    expect(made).toMatch(/Make the app's first account with POST \/setup\. It's the admin\./);
+    expect(made).toMatch(/As that admin, make these accounts with POST \/signup, and sign in as each: user 2, user 1|As that admin, make these accounts with POST \/signup, and sign in as each: user 1, user 2/);
+    expect(said({ settings: { ADMIN_NAME: "{username}", ADMIN_PASSWORD: "{password}" } })).toMatch(/Start the app with ADMIN_NAME and ADMIN_PASSWORD set\. It makes its first admin from those\./);
+    const builtIn = said({ built_in: { name: "boss", password: "builtin-pass" } });
+    expect(builtIn).toMatch(/Sign in as the admin the app comes with\./);
+    expect(builtIn).not.toContain("builtin-pass");
+  });
+
   it("send only what everybody sends, and the field that stuck", () => {
     const me = { ...found, action: "PATCH /me", target: "own", caller: "user 1", pass: "extra_fields", request: { method: "PATCH", path: "/me", body: { name: "sn-mark-ab12cd-user-1", role: "admin", plan: "pro" } }, stuck: ["role"] };
     delete (me as Partial<Try>).targetOwner;

@@ -33,7 +33,9 @@ export function projectKey(projectDir: string): string {
 
 /** The password of a signup test account, the same every time for the same run and email. */
 export function signupPassword(projectDir: string, runId: string, email: string): string {
-  const password = "Sn-" + createHmac("sha256", projectKey(projectDir)).update(`${runId}\n${email}`).digest("base64url").slice(0, 18);
+  const random = "Sn-" + createHmac("sha256", projectKey(projectDir)).update(`${runId}\n${email}`).digest("base64url").slice(0, 18);
+  // One in twenty has no digit, and some apps want one.
+  const password = /\d/.test(random) ? random : `${random}1`;
   rememberSecret(password);
   return password;
 }

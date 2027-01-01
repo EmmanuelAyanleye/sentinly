@@ -90,7 +90,8 @@ function skipReason(action: Action, config: Config, ignored: Set<string>): strin
   if (config.auth.type !== "header" && shape === shapeOf(...parts(config.auth.login))) {
     return "Sentinly's own sign-in action";
   }
-  if (config.accounts.method === "signup" && shape === shapeOf(...parts(config.accounts.signup))) {
+  // When only an admin may make accounts, who else can is worth knowing.
+  if (config.accounts.method === "signup" && !config.accounts.first_admin && shape === shapeOf(...parts(config.accounts.signup))) {
     return "Sentinly's own sign-up action";
   }
   if (config.auth.csrf && shape === shapeOf(...parts(config.auth.csrf.from))) return "Sentinly's own CSRF token action";

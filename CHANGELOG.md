@@ -17,6 +17,8 @@
 - A change to a record your app only shows in a list is now looked up in that list. If nothing changed, it isn't red.
 - Sentinly follows a route to its controller in another file, and reads the rules `express-validator` is given, so it knows what to send more often.
 - More apps work by themselves: ones that sign in with a short username, ones that need a secret `.env.example` leaves empty, and ones that can use SQLite as well as Postgres or MySQL.
+- Apps where nobody can sign up alone now work: the first account is the admin, who adds everybody else. Sentinly finds out whether that admin comes from a setup page, the first sign-up, your settings or the app itself, makes one in its throwaway copy with a random password, and has it make the test accounts. It never does this on an app that's already running.
+- An app whose sign-in gives back both a cookie and a token, and guards the cookie in a way Sentinly can't follow, is tested with the token.
 - When your app answers "too many requests", the summary says how many tries that cost.
 - When Firebase's emulator loses its port to another program right as it starts, Sentinly tries again on another one. If it stops for some other reason, you see what the emulator itself said.
 - When an app doesn't start, you see the error itself and not the lines of code around it.

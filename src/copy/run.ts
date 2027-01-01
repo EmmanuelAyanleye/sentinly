@@ -1,6 +1,7 @@
 // Running anything that needs the app on its own throwaway copy, when the config has `start`.
 import type { LoadedConfig } from "../config/load.js";
 import { checkStart, makeCopy, startCopy, UnguardedError, type Copy } from "./copy.js";
+import { firstAdminSettings } from "../auth/accounts.js";
 import { RequestError } from "../http.js";
 import { whatFailed } from "../said.js";
 import { redact } from "../secrets.js";
@@ -53,7 +54,7 @@ export async function withCopy<T>(loaded: LoadedConfig, log: (line: string) => v
   try {
     log("Starting a throwaway copy of your app, on an empty database");
     const settings = start.settings === "stand-in" ? settingsFor(writeSettings(loaded.dir, files.dir, [start.folder])) : {};
-    copy = await startCopy(files, { ...start, env: { ...settings, ...start.env } });
+    copy = await startCopy(files, { ...start, env: { ...settings, ...start.env, ...firstAdminSettings(loaded) } });
     const at = new URL(url);
     loaded.config.app.url = `${copy.origin}${at.pathname.replace(/\/+$/, "")}`;
     loaded.urlInFile = url;

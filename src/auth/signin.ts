@@ -10,6 +10,8 @@ export interface Credentials {
   email?: string;
   password?: string;
   token?: string;
+  /** It comes with the app, and its password is in the app's own code: often a common word, and never a secret. */
+  builtIn?: true;
 }
 
 export class SignInError extends Error {}
@@ -55,7 +57,7 @@ async function signInHeaders(
   auth: AuthConfig,
   creds: Credentials,
 ): Promise<Record<string, string>> {
-  rememberSecret(creds.password);
+  if (!creds.builtIn) rememberSecret(creds.password);
   rememberSecret(creds.token);
   if (auth.type === "header") {
     if (!creds.token) throw new SignInError("This account has no token");

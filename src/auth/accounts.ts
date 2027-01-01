@@ -4,7 +4,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { LoadedConfig } from "../config/load.js";
-import { signupGivesRole, signupRoleOf, type Config } from "../config/schema.js";
+import { signupGivesRole, signupRoleOf, type AccountsConfig, type Config } from "../config/schema.js";
 import { during, HttpClient, joinUrl, whyUnread } from "../http.js";
 import { signupPassword } from "../run/keys.js";
 import { rememberSecret, snippet } from "../secrets.js";
@@ -100,6 +100,23 @@ function ok(status: number): boolean {
   return status >= 200 && status <= 299;
 }
 
+type FirstAdmin = NonNullable<Extract<AccountsConfig, { method: "signup" }>["first_admin"]>;
+
+/** The copy's first admin: the same one every time, as each copy starts empty. */
+function firstAdminOf(projectDir: string, first: FirstAdmin): Credentials & { email: string; password: string } {
+  if (first.built_in) return { email: first.built_in.name, password: first.built_in.password, builtIn: true };
+  const email = testEmail("first", 0, "admin");
+  return { email, password: signupPassword(projectDir, "first admin", email) };
+}
+
+/** What a copy is started with, for an app that makes its first admin from its settings. */
+export function firstAdminSettings({ config, dir }: Pick<LoadedConfig, "config" | "dir">): Record<string, string> {
+  const first = config.accounts.method === "signup" ? config.accounts.first_admin : undefined;
+  if (!first?.settings) return {};
+  const { email, password } = firstAdminOf(dir, first);
+  return fillValue(first.settings, { email, username: usernameOf(email), password }) as Record<string, string>;
+}
+
 async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: string): Promise<TestAccount[]> {
   const { config } = loaded;
   if (config.accounts.method !== "signup") throw new Error("unreachable");
@@ -119,13 +136,37 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
     }
   };
 
+  /** Behind a CSRF guard, a request from somebody signed out gets a token and cookie of its own. */
+  const signedOut = async (what: string): Promise<Record<string, string> | undefined> => {
+    if (!config.auth.csrf) return undefined;
+    try {
+      return csrfHeaders(config.auth.csrf, await fetchCsrf(http, base, config.auth.csrf));
+    } catch (err) {
+      if (err instanceof CsrfError) throw new AccountsError(`${what}: ${err.message}`);
+      throw err;
+    }
+  };
+
+  // Before anybody else: the app's first account, which makes the others.
+  const first = acc.first_admin && firstAdminOf(loaded.dir, acc.first_admin);
+  if (first && acc.first_admin?.create) {
+    const { method, path } = splitAction(acc.first_admin.create);
+    const own = await signedOut("Making the first admin");
+    const res = await during("Making the first admin", http.request(method, joinUrl(base, path), {
+      body: fillValue(acc.first_admin.body ?? {}, { email: first.email, username: usernameOf(first.email), password: first.password }),
+      ...(own ? { headers: own } : {}),
+    }));
+    if (!ok(res.status)) throw new AccountsError(`Making the first admin with ${acc.first_admin.create} answered ${res.status} ${snippet(res.text)}`);
+  }
+
   let adminHeaders: Record<string, string> | undefined;
   const asAdmin = async () => {
     if (!adminHeaders) {
       // The config check asks for admin wherever it's needed.
-      if (!acc.admin) throw new AccountsError("accounts.admin is needed to give roles or make test organisations");
+      const admin = acc.admin ?? first;
+      if (!admin) throw new AccountsError("accounts.admin is needed to give roles or make test organisations");
       try {
-        adminHeaders = await signIn(http, base, config.auth, acc.admin);
+        adminHeaders = await signIn(http, base, config.auth, admin);
       } catch (err) {
         throw new AccountsError(`The admin account couldn't sign in: ${(err as Error).message}`);
       }
@@ -166,15 +207,7 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
       const signup = splitAction(acc.signup);
       // Behind a CSRF guard, each signup gets a token and cookie of its own: an app that signs the
       // session in at signup must never sign in a session anyone else (like signed out) uses.
-      let own: Record<string, string> | undefined;
-      if (config.auth.csrf) {
-        try {
-          own = csrfHeaders(config.auth.csrf, await fetchCsrf(http, base, config.auth.csrf));
-        } catch (err) {
-          if (err instanceof CsrfError) throw new AccountsError(`Signing up ${who}: ${err.message}`);
-          throw err;
-        }
-      }
+      const own = first ? await asAdmin() : await signedOut(`Signing up ${who}`);
       const res = await during(`Signing up ${who}`, http.request(signup.method, joinUrl(base, fillPath(signup.path, vars)), {
         body: fillValue(acc.signup_body, vars),
         ...(own ? { headers: own } : {}),
