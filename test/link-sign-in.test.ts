@@ -5,7 +5,8 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { csrfHeaders, fetchCsrf } from "../src/auth/csrf.js";
 import { askForLink, linkTokens, type Printed } from "../src/auth/link.js";
-import { canRun, runAuto } from "../src/commands/auto.js";
+import { whoseIs } from "../src/auth/whose.js";
+import { canRun, formatAuto, runAuto } from "../src/commands/auto.js";
 import { ConfigError, loadConfig, parseConfig } from "../src/config/load.js";
 import { linkSignIn } from "../src/copy/people.js";
 import { findApi } from "../src/copy/project.js";
@@ -92,6 +93,47 @@ describe("an app that prints its sign-in links", () => {
     expect(out.map!.result.accounts.map((a) => a.userId)).toHaveLength(2);
     expect(new Set(out.map!.result.accounts.map((a) => a.userId)).size).toBe(2);
     expect(out.map!.written.lock.entries.find((e) => e.action === "GET /notes/{id}" && e.target === "other")?.result).toBe("denied");
+  });
+
+  /** Prints the link of whoever asked before, and the address of whoever asks now. */
+  const BEFORE = "const had = last; last = token; console.log(`Sign-in link: ${base}/verify?token=${had ?? token}`);";
+  const LAST = "let last;\n";
+  /** Says nothing about who it signed in. */
+  const QUIET = VERIFY.replace("{ id: user.id, email: user.email }", "{}");
+  const ME = (path: string, body: string) => `
+app.get("${path}", (req, res) => (req.user ? res.json(200, ${body}) : res.json(401, {})));
+`;
+  it.each([
+    ["what it answers", VERIFY, ""],
+    ["the account's own page", QUIET, ME("/me", "{ email: req.user.email }")],
+    ["the account's own page, where the person is further in", QUIET, ME("/account/profile", "{ data: { user: { email: req.user.email } } }")],
+  ])("stops when the link signed in somebody else, by %s", async (_name, verify, me) => {
+    const dir = smallApp(START + LAST + SEND(BEFORE) + verify + me + NOTES(true) + END);
+    await expect(runAuto({ cwd: dir, env: {} })).rejects.toThrow(/POST \/auth\/verify signed in a different account from the one the link was for/);
+    expect(existsSync(join(dir, "sentinly.lock"))).toBe(false);
+  }, 60_000);
+
+  /** HOLE: anybody can read all the notes, signed out too. */
+  const EXPORT = `
+app.get("/export", (req, res) => res.json(200, { notes }));
+`;
+  it("says so when nothing tells whose account it is, and is only sure of what signed out gets", async () => {
+    const { dir, out, red, said } = await first(START + SEND(PRINT) + QUIET + NOTES() + EXPORT + END);
+    expect(red).toEqual(["anonymous GET /export", "broken_token GET /export"]);
+    const note = out.map!.written.lock.entries.find((e) => e.action === "GET /notes/{id}" && e.target === "other")!;
+    expect(note).toMatchObject({ colour: "yellow", why: expect.stringMatching(/^unsure: .*nothing says whose account the sign-in link opened$/) });
+    for (const text of [said.join("\n"), formatAuto(out), readFileSync(join(dir, "sentinly", "report.html"), "utf8").replaceAll("&#39;", "'")]) expect(text).toContain("nothing in it says whose account a link opened");
+    expect(await runAuto({ cwd: dir, env: {} })).toMatchObject({ kind: "check", exit: 0 });
+  });
+
+  it("is sure again when a page says it, and not when it says the same to anybody", async () => {
+    const me = await first(START + SEND(PRINT) + QUIET + ME("/session", "{ user: { email: req.user.email } }") + NOTES() + END);
+    expect(me.red).toEqual(["user GET /notes/{id}"]);
+    const newest = `
+app.get("/newest", (req, res) => res.json(200, { email: users.at(-1)?.email }));
+`;
+    const anybody = await first(START + SEND(PRINT) + QUIET + newest + NOTES() + END);
+    expect(anybody.red.filter((r) => r.startsWith("user"))).toEqual([]);
   });
 
   it("works when the link is opened with GET, with its token in the path or the address, and a guarded cookie", async () => {
@@ -188,6 +230,28 @@ describe("waiting for a link", () => {
     const since = Date.now();
     expect(await askForLink(printed, "me@example.com", async () => ({ status: 429, text: "" }) as HttpResponse, 5_000)).toEqual({ res: { status: 429, text: "" } });
     expect(Date.now() - since).toBeLessThan(2_000);
+  });
+});
+
+describe("whose account it is", () => {
+  const me = { email: "sentinly-me@example.com", userId: 7, others: [8] };
+  const other = "sentinly-other@example.com";
+  it.each([
+    [{ email: "Sentinly-Me@example.com" }, "theirs"],
+    [{ data: { user: { email: me.email } } }, "theirs"],
+    [{ email: other }, "somebody else's"],
+    [{ email: "help@company.example" }, undefined],
+    [[{ email: other }], undefined],
+    [{ latest: { email: other } }, undefined],
+    [{ user_id: "7" }, "theirs"],
+    [{ user: { id: 8 } }, "somebody else's"],
+    [{ user: { id: 9 } }, undefined],
+    [{ id: 8 }, undefined],
+    [null, undefined],
+  ])("%j", (json, whose) => {
+    expect(whoseIs(json, me, true)).toBe(whose);
+    // A page about somebody else may name them.
+    if (whose !== "theirs") expect(whoseIs(json, me, false)).toBeUndefined();
   });
 });
 

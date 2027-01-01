@@ -218,6 +218,7 @@ export async function collectActions(loaded: LoadedConfig, http: HttpClient): Pr
 
   actions.sort(compareActions);
   skipped.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  loaded.reads = actions.filter((a) => a.method === "GET" && a.kind === "plain" && !a.requiredQuery?.length).map((a) => a.path);
   return {
     actions,
     skipped,

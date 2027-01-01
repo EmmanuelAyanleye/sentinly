@@ -13,7 +13,7 @@ import { makeDjangoAccounts, removeDjangoAccounts } from "../helpers/django.js";
 import { isSupabaseProject, makeSupabaseAccounts, removeSupabaseAccounts, supabaseStatus } from "../helpers/supabase.js";
 import { HelperError } from "../helpers/python.js";
 import { csrfHeaders, CsrfError, fetchCsrf } from "./csrf.js";
-import { signIn, SignInError, type Credentials } from "./signin.js";
+import { signIn, SignInError, type Credentials, type SignInHelp } from "./signin.js";
 import { fillPath, fillValue, readField, readId, splitAction } from "./template.js";
 import { testEmail, usernameOf } from "./test-email.js";
 import { setRole } from "../copy/database.js";
@@ -35,7 +35,12 @@ export interface TestAccount extends Credentials {
 export interface Session extends TestAccount {
   /** Headers that make a request come from this account. */
   headers: Record<string, string>;
+  /** Signed in with a link, and nothing in the app says whose account that opened. */
+  unknown?: true;
 }
+
+/** What signing in can use of this run's app. */
+export const helpIn = (loaded: LoadedConfig): SignInHelp => ({ printed: loaded.copy?.printed, reads: loaded.reads });
 
 export class AccountsError extends Error {}
 
@@ -167,7 +172,7 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
       const admin = acc.admin ?? first;
       if (!admin) throw new AccountsError("accounts.admin is needed to give roles or make test organisations");
       try {
-        adminHeaders = await signIn(http, base, config.auth, admin, { printed: loaded.copy?.printed });
+        adminHeaders = await signIn(http, base, config.auth, admin, helpIn(loaded));
       } catch (err) {
         throw new AccountsError(`The admin account couldn't sign in: ${(err as Error).message}`);
       }
@@ -257,7 +262,7 @@ async function makeKeys(loaded: LoadedConfig, http: HttpClient, accounts: TestAc
     for (const owner of accounts.filter((a) => a.role === key.of)) {
       let headers: Record<string, string>;
       try {
-        headers = await signIn(http, config.app.url, config.auth, owner, { printed: loaded.copy?.printed });
+        headers = await signIn(http, config.app.url, config.auth, owner, helpIn(loaded));
       } catch (err) {
         throw new AccountsError(`${owner.label} couldn't sign in to make a ${role} key: ${(err as Error).message}`);
       }
@@ -390,11 +395,15 @@ export async function signInAll(
       if (typeof id === "string" || typeof id === "number") account.userId = id;
     }
   };
+  // An id from asking for a link may be the link's own.
+  const known = (account: TestAccount) => (made.method === "signup" && "link" in auth && auth.link && auth.link.send !== made.signup ? account.userId : undefined);
+  const ids = new Map(accounts.filter((a) => !a.keyOf).map((a) => [a.label, known(a)]));
   for (const account of accounts) {
+    let unknown: true | undefined;
     try {
       const headers =
-        keyHeaders(loaded.config, account) ?? (await during(`Signing in ${account.label}`, signIn(http, loaded.config.app.url, auth, account, { printed: loaded.copy?.printed, answer: answer(account) })));
-      sessions.push({ ...account, headers });
+        keyHeaders(loaded.config, account) ?? (await during(`Signing in ${account.label}`, signIn(http, loaded.config.app.url, auth, account, { ...helpIn(loaded), userId: ids.get(account.label), others: [...ids].flatMap(([label, id]) => (label === account.label || id === undefined ? [] : [id])), unknown: () => (unknown = true), answer: answer(account) })));
+      sessions.push({ ...account, headers, ...(unknown ? { unknown } : {}) });
     } catch (err) {
       if (!(err instanceof SignInError)) throw err;
       failures.push({ account, reason: err.message });

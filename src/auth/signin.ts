@@ -1,10 +1,11 @@
 // Sign in as one account and return the headers every later request should carry.
-import { TEST_EMAIL_DOMAIN, usernameOf } from "./test-email.js";
+import { usernameOf } from "./test-email.js";
 import type { AuthConfig } from "../config/schema.js";
 import { HttpClient, joinUrl, whyUnread, type HttpResponse } from "../http.js";
 import { rememberHeaders, rememberSecret, snippet } from "../secrets.js";
 import { csrfHeaders, fetchCsrf, mergeCookies, CsrfError } from "./csrf.js";
 import { askForLink, type Printed } from "./link.js";
+import { whoseSession } from "./whose.js";
 import { fillPath, fillValue, readField, splitAction, toForm } from "./template.js";
 
 export interface Credentials {
@@ -40,6 +41,13 @@ export function cookieHeader(headers: Headers): string {
 export interface SignInHelp {
   /** What the copy prints, for an app that prints its sign-in links there. */
   printed?: Printed | undefined;
+  /** Pages with nothing to fill in, like /api/me. They tell whose account a sign-in link opened. */
+  reads?: string[] | undefined;
+  /** The account's id and the other accounts', when a sign-up of its own gave them. */
+  userId?: string | number | undefined;
+  others?: Array<string | number> | undefined;
+  /** Told when nothing says whose account the link opened. */
+  unknown?: () => void;
   /** Told the answer, which may be the only place a new account's id is. */
   answer?: (json: unknown) => void;
 }
@@ -83,11 +91,6 @@ export async function sendLogin(http: HttpClient, appUrl: string, auth: Extract<
   const res = login.method === "GET"
     ? await http.request("GET", joinUrl(appUrl, `${path}${Object.keys(body).length ? `?${new URLSearchParams(toForm(body))}` : ""}`), headers)
     : await http.request(login.method, joinUrl(appUrl, path), { ...(auth.encoding === "form" ? { form: toForm(body) } : { body }), ...headers });
-  // Whoever it signed in has to be who asked.
-  const others = (res.text.match(/[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g) ?? []).map((a) => a.toLowerCase());
-  if (succeeded(res) && others.some((a) => a.startsWith("sentinly-") && a.endsWith(`@${TEST_EMAIL_DOMAIN}`)) && !others.includes(email.toLowerCase())) {
-    throw new SignInError(`${auth.login} signed in a different account from the one the link was for`);
-  }
   return res;
 }
 
@@ -125,6 +128,12 @@ async function signInHeaders(
     const cookie = cookieHeader(res.headers);
     if (!cookie) throw new SignInError(`${auth.login} answered ${res.status} but didn't set a cookie`);
     headers = { Cookie: cookie };
+  }
+  if (auth.link) {
+    // Whoever it signed in has to be who asked.
+    const whose = await whoseSession(http, appUrl, headers, { email: creds.email, userId: help.userId, others: help.others }, res.json, help.reads ?? []);
+    if (whose === "somebody else's") throw new SignInError(`${auth.login} signed in a different account from the one the link was for`);
+    if (!whose) help.unknown?.();
   }
   if (!auth.csrf) return headers;
   // Apps often hand out a new token at sign-in: ask again, as the signed-in account.

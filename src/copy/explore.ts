@@ -302,6 +302,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   };
   /** What following a link said about who it is, when asking for one said nothing. */
   let signInAnswer: unknown;
+  const pages = routes.filter((r) => r.method === "GET" && !r.path.includes("{") && !/log-?out|sign-?out/i.test(r.path)).map((r) => r.path);
   const signInAs = async (who: Account, builtIn = false): Promise<{ auth: Found["auth"]; headers: Record<string, string> }> => {
     const byLink = (err: unknown): never => {
       throw link && err instanceof SignInError ? new ExploreError(err.message) : err;
@@ -313,7 +314,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
     if (!tokenField && !session.length) throw new ExploreError(`${loginRoute} worked, but gave back no cookie or token to stay signed in with${whyUnread(res)}`);
     const byToken = tokenField ? { type: "token" as const, ...shared, token_field: tokenField, header: "Authorization", scheme: "Bearer" } : undefined;
     const auth: Found["auth"] = byToken && (!session.length || (await tokenIsBetter(readField(res.json, tokenField!)))) ? byToken : { type: "cookie", ...shared };
-    return { auth, headers: await signIn(http, base, auth, { ...who, ...(builtIn ? { builtIn: true as const } : {}) }, { printed: copy.printed, answer: (json) => (signInAnswer ??= json) }).catch(byLink) };
+    return { auth, headers: await signIn(http, base, auth, { ...who, ...(builtIn ? { builtIn: true as const } : {}) }, { printed: copy.printed, reads: pages, answer: (json) => (signInAnswer ??= json) }).catch(byLink) };
   };
 
   const refused = (m: Tried) => m.status >= 400 && m.status <= 499 && m.status !== 429;
@@ -610,7 +611,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
       const fresh = account();
       const by = admin?.headers ?? (await guard());
       const up = await ask(signupRoute, fresh.email, () => http.request("POST", joinUrl(base, splitAction(signupRoute).path), { headers: by, body: fillValue(signupBody, { ...fresh, role: roles[0]! }) }));
-      if (up.status >= 200 && up.status <= 299) me = await signIn(http, base, auth, fresh, { printed: copy.printed }).catch(() => me);
+      if (up.status >= 200 && up.status <= 299) me = await signIn(http, base, auth, fresh, { printed: copy.printed, reads: pages }).catch(() => me);
     }
     const headers = me;
     let last: Record<string, unknown> = {};

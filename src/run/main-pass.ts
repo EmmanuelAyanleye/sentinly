@@ -2,7 +2,7 @@
 // account on its own records, other accounts' records and nothing at all.
 import type { FoundAction } from "../actions/collect.js";
 import { shapeOf } from "../actions/types.js";
-import type { Session, TestAccount } from "../auth/accounts.js";
+import { helpIn, type Session, type TestAccount } from "../auth/accounts.js";
 import { signIn } from "../auth/signin.js";
 import { fillPath, fillValue, readField, splitAction, readId, withFreshUnique, type Vars } from "../auth/template.js";
 import type { LoadedConfig } from "../config/load.js";
@@ -10,7 +10,7 @@ import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl, RequestError, sayDepth, whyUnread, type HttpResponse } from "../http.js";
 import type { Journal } from "./journal.js";
 import { fillDays, otherDays } from "../actions/sample-date.js";
-import { ANY_PAGE, TOO_DEEP, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
+import { ANY_PAGE, TOO_DEEP, WHOSE_UNKNOWN, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
 import { AN_ID, classify, comparedFields, compareRecord, differences, fieldsOf, findLeaks, holdsOf, isObject, tookIt, topOf, unwrap, type Beside, type Marked, type ReadBack, type Try, type TryRequest, type Unanswered } from "./results.js";
 import { ACCOUNT, movedToNow, Things, type GotFields } from "./things.js";
@@ -817,6 +817,8 @@ export class MainPass {
       this.learn(caller, action, answer);
       this.collectLinks(answer, targetOwner ?? (caller ? this.recordOwner(caller).label : undefined));
     }
+    // Any one that isn't known may be any other. A broken token is nobody's, whoever it was made from.
+    if (caller && caller.role !== "broken_token" && entry.pass !== "broken_token" && [...this.sessions.values()].some((s) => s.unknown)) entry.notes = [...(entry.notes ?? []), WHOSE_UNKNOWN];
     this.tries.push(entry);
     // Sent with a broken token, the app may have taken it as signed out: the record isn't the account's.
     const broken = options.as !== undefined || caller?.role === "broken_token";
@@ -1119,7 +1121,7 @@ export class MainPass {
       }
       try {
         // Some apps end the sign-in before this one, so the rest of the run goes on with the new one.
-        who.headers = await signIn(this.http, this.config.app.url, this.config.auth, who, { printed: this.loaded.copy?.printed });
+        who.headers = await signIn(this.http, this.config.app.url, this.config.auth, who, helpIn(this.loaded));
       } catch {
         return false;
       }

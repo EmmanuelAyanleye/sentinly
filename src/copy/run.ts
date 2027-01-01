@@ -1,4 +1,5 @@
 // Running anything that needs the app on its own throwaway copy, when the config has `start`.
+import { WHOSE_NOT_SAID } from "../auth/whose.js";
 import type { LoadedConfig } from "../config/load.js";
 import { checkStart, makeCopy, startCopy, UnguardedError, type Copy } from "./copy.js";
 import { firstAdminSettings } from "../auth/accounts.js";
@@ -19,9 +20,10 @@ export const sayUnanswered = (u: Unanswered): string =>
   `${u.action} as ${u.who === "signed out" ? "someone signed out" : u.who}${u.whose ? `, on a record of ${u.whose}` : ""}: ${u.why}${u.readBack ? `. Reading that record again as its owner, it was ${u.readBack}${u.whose ? ", so there may be a hole in it" : ""}` : ""}`;
 
 /** What a run on the copy left untested, and what Sentinly couldn't watch, in sentences. */
-export function copyLimits(run: { refused?: string[]; blocked?: string[]; unwatched?: string[]; rolesNotTried?: string[]; notTested?: string[]; warnings?: string[]; gone?: string; kept?: number; unanswered?: Unanswered[]; partly?: Array<{ action: string }>; tries?: Array<{ op?: string; result?: string; status?: number }> }): string[] {
+export function copyLimits(run: { refused?: string[]; blocked?: string[]; unwatched?: string[]; rolesNotTried?: string[]; notTested?: string[]; whoseUnknown?: true; warnings?: string[]; gone?: string; kept?: number; unanswered?: Unanswered[]; partly?: Array<{ action: string }>; tries?: Array<{ op?: string; result?: string; status?: number }> }): string[] {
   const lines: string[] = (run.notTested ?? []).map((s) => `Not tested: ${s}${/[.]$/.test(s) ? "" : "."}`);
   if (run.unanswered?.length) lines.unshift(`${run.unanswered.length === 1 ? "One request" : `${run.unanswered.length} requests`} got no answer, so Sentinly can't tell what ${run.unanswered.length === 1 ? "it" : "they"} did:`, ...run.unanswered.slice(0, 5).map((u) => `  - ${sayUnanswered(u)}`), ...(run.unanswered.length > 5 ? [`  - and ${run.unanswered.length - 5} more, in the report`] : []));
+  if (run.whoseUnknown) lines.unshift(WHOSE_NOT_SAID);
   if (run.kept) lines.unshift(sayKept(run.kept));
   if (run.gone) lines.unshift(sayGone(run.gone));
   if (run.warnings?.length) lines.unshift(`Firebase warns about your rules: ${run.warnings.slice(0, 5).join("; ")}.`);

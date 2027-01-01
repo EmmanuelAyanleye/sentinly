@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { compareActions, shapeOf } from "../actions/types.js";
 import { splitAction } from "../auth/template.js";
 import type { Config } from "../config/schema.js";
-import { ANY_PAGE, TOO_DEEP } from "../run/answers.js";
+import { ANY_PAGE, TOO_DEEP, WHOSE_UNKNOWN } from "../run/answers.js";
 import { sameField } from "../run/owned.js";
 import type { Checked, Holds, ReadBack, ResultClass, RuleRef, Try } from "../run/results.js";
 import { gotIn, type GotFields } from "../run/things.js";
@@ -120,6 +120,11 @@ interface Context {
 /** The colour of an entry, and why. Red rules first, then yellow, then the rest. */
 export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" | "approved">, ctx: Context): { colour: Colour; why: string } {
   const { config } = ctx;
+  // Who got somebody else's thing may be that somebody: nothing says whose account the sign-in link opened.
+  if (e.notes?.includes(WHOSE_UNKNOWN)) {
+    const as = colourOf({ ...e, notes: e.notes.filter((n) => n !== WHOSE_UNKNOWN) }, ctx);
+    return as.colour === "red" ? { colour: "yellow", why: `unsure: ${as.why}, but nothing says whose account the sign-in link opened` } : as;
+  }
   // It got a page, and the app didn't say whether any address gets that one. That matters where getting through would.
   if (e.result === "unclear" && e.readBack !== "unchanged" && e.notes?.includes(ANY_PAGE)) {
     const { colour } = colourOf({ ...e, result: "allowed" }, ctx);

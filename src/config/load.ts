@@ -25,6 +25,8 @@ export interface LoadedConfig {
   dir: string;
   /** The throwaway copy this run uses, once it's up. */
   copy?: { dir: string; databases: () => string[]; printed: import("../auth/link.js").Printed };
+  /** The app's pages with nothing to fill in, once they're known: they tell whose account a sign-in link opened. */
+  reads?: string[];
   /** Services that copy tried to reach and was kept from, once it's gone. */
   refused?: string[];
   /** Files and programs it was kept from, and what it ran that Sentinly can't see inside. */
