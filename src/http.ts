@@ -1,6 +1,26 @@
 // One small wrapper around fetch, so every request has a timeout and tests can swap fetch out.
 
+import { Socket } from "node:net";
+
 export type FetchLike = typeof fetch;
+
+/**
+ * Before each request, fetch tells the connection how urgent it is. When the other side has just closed it, macOS
+ * says no to that, and Node.js throws it where nothing can catch it: the whole program ends. An app that crashes
+ * closes connections like that. Without the hint, the request finds out by itself and fails as any other does.
+ */
+const sockets = Socket.prototype as unknown as { setTypeOfService?: (this: Socket, tos: number) => Socket };
+const setHint = sockets.setTypeOfService;
+if (setHint) {
+  sockets.setTypeOfService = function (tos) {
+    try {
+      return setHint.call(this, tos);
+    } catch (err) {
+      if ((err as NodeJS.ErrnoException).syscall === "setTypeOfService") return this;
+      throw err;
+    }
+  };
+}
 
 export interface HttpResponse {
   status: number;
