@@ -16,6 +16,7 @@ import { rememberSecret, snippet } from "../secrets.js";
 import type { RouteBody } from "./bodies.js";
 import type { Copy } from "./copy.js";
 import { canReadDatabases, namesOfPeople, NEEDS_NODE, rolesNamedIn, userTableOf } from "./database.js";
+import { whyNoAccounts } from "./cant.js";
 import { linkSignIn, MAIL_FIELD, PASSWORD_FIELD, peopleOf, WHO_FIELD, type LinkSignIn } from "./people.js";
 import type { ApiProject } from "./project.js";
 import type { HiddenRoute } from "./routes.js";
@@ -58,6 +59,9 @@ interface Account {
 
 /** Nobody can make an account in it the way it was started. */
 export class ClosedError extends ExploreError {}
+
+/** Nothing anybody can set up changes it: the app itself has no test users to make. The message is whole. */
+export class CantTestError extends ExploreError {}
 
 const SIGN = /log-?in|log-?out|sign-?in|sign-?up|sign-?out|register|session/i;
 const PRIVILEGE = /^(role|roles|is_?admin|is_?staff|is_?superuser|plan|scope|permissions?|user_?id|owner_?id|org_?id|tenant_?id|id)$/i;
@@ -125,6 +129,8 @@ export function needsSignIn(project: Pick<ApiProject, "detected" | "sources">): 
   };
   if (!d.login) unread("sign-in", /log-?in|sign-?in|session|auth\/token/i);
   if (!ways) unread("sign-up", /sign-?up|register/i);
+  const why = d.login && ways ? undefined : whyNoAccounts(project);
+  if (why) throw new CantTestError(why);
   if (!d.login) throw new ExploreError("no sign-in route was found in the code (like POST /login)");
   if (!ways) throw new ExploreError("no sign-up route was found in the code (like POST /signup), nor one where an admin makes accounts (like POST /users), so there's no way to make test users");
   return { login: d.login };

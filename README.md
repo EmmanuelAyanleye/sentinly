@@ -40,6 +40,14 @@ With `--yes` or `--json` nobody is asked. What Sentinly isn't sure about is mark
 
 If your app has several kinds of user and keeps them in SQLite, Sentinly needs Node 22.13 or newer to make one of each. On an older Node it stops and says so. If it can't make one of the kinds your code names for another reason, it says that at the end and in the report.
 
+Sentinly makes its own test users, so your app has to let it. Any of these will do:
+
+- People sign up and sign in with a password.
+- The first account is the admin, who adds the others. It can come from a setup page, the first sign-up, your settings or the app itself.
+- People sign in with a link, and the app prints that link in its console on a developer's computer.
+
+Some apps can't be tested this way, and Sentinly says which of these it is before it starts anything: no accounts at all, one password everybody shares, only Google or another service to sign in with (a test user there would be a real account, and Sentinly never uses those), nearly everything over WebSockets, a desktop app, or a server that isn't Node.js.
+
 If your app starts in an unusual way, say how: `npx sentinly --start "node server.js"`.
 
 When your app answers "too many requests" (429), Sentinly waits and sends that request again, up to three times. It takes a 429 to mean the app did nothing with it. If yours saves something first and answers 429 after that, the same thing is saved more than once. A request that gets no answer at all is never sent again.
@@ -148,7 +156,7 @@ The AI stays off for a project that says no to AI help, or mentions it without c
 
 ### What it works for
 
-It works for the same projects as `npx sentinly`: Node.js APIs with a sign-up, or a first admin who adds everybody, and a database in a file, and Firestore rules. For anything else it says why it can't. `--start` and `--folder` help when it can't tell how the app starts, and `--verbose` shows every step.
+It works for the same projects as `npx sentinly`: Node.js APIs where it can make test users (a sign-up, a first admin who adds everybody, or sign-in links the app prints) and a database in a file, and Firestore rules. For anything else it says why it can't. `--start` and `--folder` help when it can't tell how the app starts, and `--verbose` shows every step.
 
 ## After the first run
 

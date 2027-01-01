@@ -13,7 +13,8 @@ import { DEFAULT_CONFIG, loadConfig, type LoadedConfig } from "../config/load.js
 import { runsApart } from "../config/schema.js";
 import { routeBodies } from "../copy/bodies.js";
 import { checkStart, CopyError, makeCopy, NotStartedError, startCopy, UnguardedError, unwatchedIn } from "../copy/copy.js";
-import { adminFromSettings, ClosedError, configFrom, explore, ExploreError, needsSignIn, StopError } from "../copy/explore.js";
+import { isExample, otherLanguage } from "../copy/cant.js";
+import { adminFromSettings, CantTestError, ClosedError, configFrom, explore, ExploreError, needsSignIn, StopError } from "../copy/explore.js";
 import { cantGuard } from "../copy/scripts.js";
 import { apiIn, findApi, withoutServer, type ApiProject } from "../copy/project.js";
 import { startFolder } from "../copy/folder.js";
@@ -112,6 +113,10 @@ function projectOf(dir: string, given?: string): ApiProject {
   const there = folder === undefined ? undefined : apiIn(dir, folder);
   if (there) return there;
   const project = findApi(dir);
+  const language = given === undefined ? otherLanguage(dir) : undefined;
+  if (project && language && isExample(project.folder)) {
+    throw new AutoError(`This project is written in ${language}, and the one-command way only knows Node.js servers so far. The only Node.js server in it is an example, in ${project.folder}. To test that one, run ${ME} --folder ${project.folder}. ${GUIDED}`);
+  }
   if (project && folder !== undefined) project.folder = folder;
   if (project) return project;
   const framework = detectFramework(dir);
@@ -125,12 +130,16 @@ function projectOf(dir: string, given?: string): ApiProject {
   if (none === "firebase") throw new AutoError(`This is a Firebase project without Firestore rules in it. Of Firebase, Sentinly tests Firestore's security rules so far, not Realtime Database or Storage, so there's nothing here for it to run. If your Firestore rules are only in the Firebase console, copy them into firestore.rules and run ${ME} again. ${elsewhere}`);
   if (none === "functions") throw new AutoError(`This is a Firebase project whose server code is Cloud Functions, without Firestore rules in it. Of Firebase, Sentinly tests Firestore's security rules so far, so there's nothing here for it to run. If your Firestore rules are only in the Firebase console, copy them into firestore.rules and run ${ME} again. ${elsewhere}`);
   if (none === "pages") throw new AutoError(`These are web pages without a server of their own. Sentinly tests what each kind of user may do in an API, so there's nothing here for it to run. ${elsewhere}`);
+  if (language) throw new AutoError(`This project is written in ${language}, and the one-command way only knows Node.js servers so far. If it has one too, run ${ME} in that folder. ${GUIDED}`);
   throw new CantStartError(`Sentinly couldn't find an API here: a Node.js server with routes like app.get("/things"). Run it in the project's folder. ${GUIDED}`);
 }
+
+const desktopOnly = (what: string) => `This is a desktop app: its server only starts with the app's window, in ${what}, and Sentinly can only start a plain Node.js server. If the server can start without the window, say how: ${ME} --start "node server.js". ${GUIDED}`;
 
 /** The commands Sentinly may try: the ones it can run with its protection on. Decided before anything is started. */
 function startsOf(dir: string, project: ApiProject, options: AutoOptions): string[] {
   const all = options.start ? [options.start] : project.commands;
+  if (project.desktop && !options.start) throw new CantStartError(desktopOnly(project.desktop));
   if (!all.length) throw new CantStartError(`Sentinly couldn't tell how your app starts. Say how, like: ${ME} --start "node server.js"`);
   let why: string | undefined;
   const commands = all.filter((command) => {
@@ -364,6 +373,7 @@ export function canRun(dir: string, options: Pick<AutoOptions, "folder" | "start
   if (firebaseOf(dir, options)) return { folder: ".", firebase: true };
   const project = projectOf(dir, options.folder);
   if (project.serverDatabase) throw new AutoError(needsDatabase(project.serverDatabase));
+  if (project.desktop && !options.start) throw new CantStartError(desktopOnly(project.desktop));
   if (!options.start && !project.commands.length) throw new CantStartError(`Sentinly couldn't tell how your app starts. Say how, like: ${ME} --start "node server.js"`);
   // Bun and Deno need no packages to be recognised. Any other command might be one an install brings.
   const other = (options.start ? [options.start] : project.commands).map((command) => cantGuard(command, project.folder, dir));
@@ -371,6 +381,7 @@ export function canRun(dir: string, options: Pick<AutoOptions, "folder" | "start
   try {
     needsSignIn(project);
   } catch (err) {
+    if (err instanceof CantTestError) throw new AutoError(err.message);
     throw err instanceof ExploreError ? new AutoError(`Sentinly signs itself up as test users, and ${err.message}. ${GUIDED}`) : err;
   }
   return { folder: project.folder, firebase: false };
@@ -415,6 +426,13 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
     throw new AutoError(needsDatabase(project.serverDatabase));
   }
   startsOf(dir, project, options);
+  // The code says so already: there's no need to start anything to find out.
+  try {
+    needsSignIn(project);
+  } catch (err) {
+    if (err instanceof CantTestError) throw new AutoError(err.message);
+    if (!(err instanceof ExploreError)) throw err;
+  }
   const unplaced = project.detected.hidden?.length ?? 0;
   log(`Found your API${project.folder === "." ? "" : ` in ${project.folder}/`}: ${project.detected.routes.length} routes${unplaced ? `, and ${unplaced} more it can't place (the report says why)` : ""}`);
   log("Starting a throwaway copy of it, on an empty database. Your own app and data aren't used");
