@@ -120,6 +120,10 @@ describe("other kinds of app", () => {
     const said = await why(tempDir({ "go.mod": "module example.com/thing", "main.go": "package main", ...example }));
     expect(said).toMatch(/written in Go,.*only Node\.js server in it is an example, in examples\/web.*--folder examples\/web/);
     expect(await why(tempDir({ "Cargo.toml": "[package]", "src/main.rs": "fn main() {}" }))).toMatch(/written in Rust/);
+    // A package.json at the top makes it a JavaScript project, whatever else is there.
+    const mixed = await why(tempDir({ "package.json": PACKAGE, "server.js": "start();", "requirements.txt": "mkdocs", "go.mod": "module x" }));
+    expect(mixed).toMatch(/couldn't find an API here/);
+    expect(mixed).not.toMatch(/written in/);
     // With --folder, that example is what's asked for.
     expect(() => canRun(tempDir({ "go.mod": "module x", ...example }), { folder: "examples/web" })).toThrow("This app has no accounts");
   });

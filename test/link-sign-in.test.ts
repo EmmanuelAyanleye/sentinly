@@ -223,10 +223,20 @@ describe("waiting for a link", () => {
     say(link("token-of-a"));
     expect((await askForLink(printed, "a@example.com", async () => (say(link("token-of-a")), ok), 100)).token).toBeUndefined();
   });
+  it("lets what was asked for before be printed first", async () => {
+    const { printed, say } = output();
+    // Somebody else's, on its way already when this one is asked for.
+    setTimeout(() => say("Sending\n"), 20);
+    setTimeout(() => say(link("token-of-other")), 60);
+    const got = await askForLink(printed, "me@example.com", async () => (setTimeout(() => say(link("token-of-mine")), 200), ok), 2_000);
+    expect(got.token).toBe("token-of-mine");
+  });
   it("takes the one beside the address, and waits for none when asking was refused", async () => {
     const { printed, say } = output();
     const got = await askForLink(printed, "me@example.com", async () => (say(`${link("token-of-other")}for ME@example.com: ${link("token-of-mine")}`), ok), 1_000);
     expect(got.token).toBe("token-of-mine");
+    const first = await askForLink(printed, "me@example.com", async () => (say(`for me@example.com: ${link("token-of-mine-2")}${link("token-of-other-2")}`), ok), 1_000);
+    expect(first.token).toBe("token-of-mine-2");
     const since = Date.now();
     expect(await askForLink(printed, "me@example.com", async () => ({ status: 429, text: "" }) as HttpResponse, 5_000)).toEqual({ res: { status: 429, text: "" } });
     expect(Date.now() - since).toBeLessThan(2_000);

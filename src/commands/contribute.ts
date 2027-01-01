@@ -43,6 +43,8 @@ export interface ContributeOutcome extends Proof {
   untried: Untried[];
   /** The app stopped answering before a run was over, and at which request. */
   gone?: string;
+  /** Nothing in the app says whose account a sign-in link opened, so nobody can say who got what. */
+  whoseUnknown?: true;
   /** Requests that got no answer, in sentences. */
   unanswered: string[];
   /** What wasn't tested, in sentences. */
@@ -172,6 +174,7 @@ async function finish(repo: Repo, files: string, folder: string, docker: boolean
     ...proof,
     tried: { actions: result.actions.length, roles: clean(result.roles), tries: result.tries.filter((t) => t.result !== "skipped").length },
     ...(first.result.gone || result.gone ? { gone: clean((first.result.gone ?? result.gone)!) } : {}),
+    ...(first.result.whoseUnknown || result.whoseUnknown ? { whoseUnknown: true as const } : {}),
     // An AI's body that got nothing isn't a sign that the action is safe: there may be others.
     untried: clean(untriedIn(result).filter((u) => !silent.has(`${u.action}: ${u.why}`)).map((u) => (tested.ideas?.tried.some((t) => t.result === "nothing" && t.action === u.action) ? { ...u, why: "only a body from the AI was tried, and nothing came of that one" } : u))),
     limits: [...clean(sayNothingShown(second.lock.entries, false)), ...copyLimits({ ...result, unanswered: [], ...(first.result.gone ? { gone: first.result.gone } : {}) }).map(forContribute)],
@@ -205,7 +208,7 @@ export function formatContribute(o: ContributeOutcome): string {
     for (const r of o.reports.filter((x) => x.level === "hole")) lines.push(`  ${r.n}. ${r.sentence}${r.place ? `\n     ${r.place.file}:${r.place.line}` : ""}`);
     lines.push("", ...sayMarks(o.reports.filter((x) => x.level === "hole")), "");
     lines.push("Sentinly can't know what a project shares on purpose. Check each one against its README and docs first.");
-  } else lines.push(o.unsettled.length || o.untried.length || unsure.length || o.gone || o.unanswered.length ? "Unsure: no hole proved for sure" : "No holes found");
+  } else lines.push(o.unsettled.length || o.untried.length || unsure.length || o.gone || o.whoseUnknown || o.unanswered.length ? "Unsure: no hole proved for sure" : "No holes found");
   if (o.unsettled.length) {
     lines.push("", `${many(o.unsettled.length, "result")} you'd have to judge: it works, both times, and it could be on purpose`);
     for (const u of o.unsettled) lines.push(`  ${u.n}. ${u.sentence} ${u.kind === "role" ? `Fine if ${u.about} is staff.` : u.kind === "field" ? `Fine if anybody may choose ${u.about}.` : u.kind === "public" ? "Fine if that's meant to be public." : u.kind === "shared" ? "The app's own list shows it to everyone signed in. Fine if that's meant." : "Fine if that's meant for everyone signed in."}`);
@@ -221,7 +224,7 @@ export function formatContribute(o: ContributeOutcome): string {
     if (o.unanswered.length > 10) lines.push(`  - and ${o.unanswered.length - 10} more, in the results`);
   }
   if (unsure.length) {
-    lines.push("", `${many(unsure.length, "result")} Sentinly is unsure about: the rules let it through, and whether that's a hole depends on the code that reads it`);
+    lines.push("", `${many(unsure.length, "result")} Sentinly is unsure about: ${o.whoseUnknown ? "nothing in the app says whose account its sign-in link opened" : "the rules let it through, and whether that's a hole depends on the code that reads it"}`);
     for (const f of unsure) lines.push(`  ${f.n}. ${f.sentence}`);
   }
   if (o.dropped.length) {

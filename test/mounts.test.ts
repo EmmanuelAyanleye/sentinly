@@ -291,6 +291,8 @@ describe("a mount path that can't be read", () => {
       ["app.use(config.prefix + '/notes', require('./notes'));", "${config.prefix}/notes"],
       ["app.use(process.env.BASE, require('./notes'));", "${process.env.BASE}"],
       ["app.use(process.env.BASE || pick(), require('./notes'));", "${process.env.BASE || pick()}"],
+      ["app.use(process.env.PORT || '/x', require('./notes'));", "${process.env.PORT || '/x'}"],
+      ["app.use(process.env['HOST'] ?? '/x', require('./notes'));", "${process.env['HOST'] ?? '/x'}"],
       ["app.use(`/${process.env.PORT || '/x'}`, require('./notes'));", "/${process.env.PORT || '/x'}"],
       ["let at = '/a'; if (process.env.B) at = '/b'; app.use(at + '/notes', require('./notes'));", "${at}/notes"],
       ["const settings = { base: '/a' }; settings.base = pick(); app.use(settings.base, require('./notes'));", "${settings.base}"],

@@ -325,13 +325,13 @@ describe("the words for it", () => {
 
 describe("sentinly contribute verify and pr", () => {
   const t = (e: LockEntry): Try => ({ action: e.action, role: e.role, target: e.target, pass: e.pass, caller: "user 1", ...(e.target === "other" ? { targetOwner: "user 2" } : {}), request: { method: "DELETE", path: "/notes/7" }, status: e.status!, result: e.result, fields: [], leaks: [], ...(e.holds ? { holds: e.holds } : {}), ...(e.got ? { got: e.got } : {}), readBack: e.result === "allowed" ? "gone" : "unchanged" });
-  const tested = (entries: LockEntry[], gone?: string, unanswered?: Unanswered[]): Tested => ({ config: "version: 1\n", lock: { entries } as Tested["lock"], result: { roles: ["anonymous", "user"], accounts: [], records: [], actions: ["DELETE /notes/{id}"], tries: entries.map(t), skipped: [], leftovers: [], ...(gone ? { gone } : {}), ...(unanswered ? { unanswered } : {}) } as unknown as Tested["result"], assumptions: [], firebase: false });
+  const tested = (entries: LockEntry[], gone?: string, unanswered?: Unanswered[], whoseUnknown?: true): Tested => ({ config: "version: 1\n", lock: { entries } as Tested["lock"], result: { roles: ["anonymous", "user"], accounts: [], records: [], actions: ["DELETE /notes/{id}"], tries: entries.map(t), skipped: [], leftovers: [], ...(gone ? { gone } : {}), ...(unanswered ? { unanswered } : {}), ...(whoseUnknown ? { whoseUnknown } : {}) } as unknown as Tested["result"], assumptions: [], firebase: false });
   const setUp = async (files: Record<string, string> = {}) => {
     const cwd = clone(tempDir({ "package.json": JSON.stringify({ scripts: { start: "node server.js" }, dependencies: { express: "5" } }), "server.js": 'app.delete("/notes/:id", (req, res) => res.json({}));\napp.post("/login", login);\napp.post("/signup", signup);\n', ...files }), "https://github.com/some-one/notes");
     const home = tempDir();
     const said: string[] = [];
-    const now: { entries: LockEntry[]; runs: number; gone?: string; unanswered?: Unanswered[] } = { entries: before, runs: 0 };
-    const options: ContributeOptions = { cwd, home, yes: true, log: (l) => said.push(l), docker: async () => undefined, github: { fetch: (async () => new Response("[]")) as unknown as typeof fetch }, runs: (_repo, use) => use(async () => (now.runs++, tested(now.entries, now.gone, now.unanswered))) };
+    const now: { entries: LockEntry[]; runs: number; gone?: string; unanswered?: Unanswered[]; whoseUnknown?: true } = { entries: before, runs: 0 };
+    const options: ContributeOptions = { cwd, home, yes: true, log: (l) => said.push(l), docker: async () => undefined, github: { fetch: (async () => new Response("[]")) as unknown as typeof fetch }, runs: (_repo, use) => use(async () => (now.runs++, tested(now.entries, now.gone, now.unanswered, now.whoseUnknown))) };
     await runContribute(options);
     now.runs = 0;
     const change = (text = "// fixed\n") => writeFileSync(join(cwd, "server.js"), readFileSync(join(cwd, "server.js"), "utf8") + text);
@@ -525,6 +525,12 @@ describe("sentinly contribute verify and pr", () => {
     expect(again.exit).toBe(2);
     delete s.now.gone;
     expect(formatContribute(await runContribute(s.options))).toMatch(/No holes found/);
+    // Nor when nobody can say whose account anybody was signed in to.
+    s.now.whoseUnknown = true;
+    s.now.entries = [entry({ colour: "yellow", why: "unsure: allowed on another account's record, but nothing says whose account the sign-in link opened" })];
+    const whose = await runContribute(s.options);
+    expect(whose.exit).toBe(0);
+    expect(formatContribute(whose)).toMatch(/Unsure: no hole proved for sure\n\n1 result Sentinly is unsure about: nothing in the app says whose account its sign-in link opened\n/);
   });
 
   it("fails a fix that opens another hole, and says when nothing could be told", async () => {

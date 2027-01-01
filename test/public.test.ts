@@ -20,7 +20,10 @@ describe("guessing what's public on purpose", () => {
       for (const method of ["POST", "PUT", "PATCH", "DELETE"]) expect([method, path, guess(`${method} ${path}`, up(method, path)).public]).toEqual([method, path, false]);
     }
     // Only when that's the whole path: a patient's health is the patient's.
-    for (const path of ["/patients/health", "/health-records", "/orders/ping"]) expect([path, guess(`GET ${path}`, up("GET", path)).public]).toEqual([path, false]);
+    for (const path of ["/patients/health", "/health-records", "/orders/ping"]) {
+      expect([path, guess(`GET ${path}`, up("GET", path)).public]).toEqual([path, false]);
+      for (const method of ["PUT", "PATCH", "DELETE"]) expect([method, path, guess(`${method} ${path}`, up(method, path))]).toEqual([method, path, expect.objectContaining(SURE_NO)]);
+    }
   });
 
   it("is never sure from a missing sign-in check alone: that's what a hole looks like", () => {

@@ -312,3 +312,14 @@ describe("actions that close the caller's own account", () => {
     for (const [m, p] of [["GET", "/api/v1/users/me"], ["PATCH", "/api/v1/users/me"], ["DELETE", "/api/v1/users/{user_id}"], ["DELETE", "/api/items/{id}"], ["POST", "/api/me/avatar"]]) expect(endsOwnAccount(m!, p!)).toBe(false);
   });
 });
+
+describe("a test account's password", () => {
+  it("is the same every time, and always has a digit, a capital and a small letter", () => {
+    const dir = tempDir();
+    const emails = Array.from({ length: 400 }, (_, i) => `sentinly-user-${i}@example.com`);
+    const all = emails.map((e) => signupPassword(dir, "run1", e));
+    expect(all.filter((p) => !/\d/.test(p) || !/[A-Z]/.test(p) || !/[a-z]/.test(p))).toEqual([]);
+    expect(emails.map((e) => signupPassword(dir, "run1", e))).toEqual(all);
+    expect(new Set(all).size).toBe(all.length);
+  });
+});
