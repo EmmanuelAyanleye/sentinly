@@ -3,6 +3,7 @@
 import type { FoundAction } from "../actions/collect.js";
 import { shapeOf } from "../actions/types.js";
 import type { Session, TestAccount } from "../auth/accounts.js";
+import { signIn } from "../auth/signin.js";
 import { fillPath, fillValue, readField, splitAction, readId, withFreshUnique, type Vars } from "../auth/template.js";
 import type { LoadedConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
@@ -1050,11 +1051,12 @@ export class MainPass {
     entry.readBack = await this.compared(rec, before, after, body);
     if (entry.status === undefined) {
       // No answer is no yes and no no. But when somebody else's record is gone or changed after it, that's what it did,
-      // as long as another one of that owner's is still there: then the app didn't just lose everything.
+      // as long as the app didn't just lose everything: another one of that owner's is still there, or the accounts are.
       if (entry.target === "own" || !["gone", "changed"].includes(entry.readBack)) return;
       const other = this.mainRecord(rec.resource, rec.owner);
       const there = other && other.id !== rec.id ? await this.lookAt(other) : undefined;
-      if (there && there.status >= 200 && there.status < 300) entry.result = "allowed";
+      const kept = there && there.status >= 200 && there.status < 300;
+      if (kept || (await this.canSignIn([rec.owner, entry.caller]))) entry.result = "allowed";
       return;
     }
     const reader = this.readerFor(rec.resource);
@@ -1070,6 +1072,28 @@ export class MainPass {
       entry.checked = { read: (reader ?? this.listFor(rec.resource)!).key, fields: fields.filter((f) => !moving.has(f)), ...(unseen.length ? { unseen } : {}), ...(children.length ? { children } : {}) };
       if (this.ownerNoEffect.has(`${action.key}|${rec.owner}`)) entry.noEffect = true;
     }
+  }
+
+  /** Do these accounts still exist? An app that restarted without its data has lost them too. Who's signed out has none. */
+  private async canSignIn(labels: string[]): Promise<boolean> {
+    for (const label of new Set(labels)) {
+      const caller = this.sessions.get(label);
+      if (!caller) continue;
+      const who = this.sessions.get(this.recordOwner(caller).label)!;
+      if (this.config.auth.type === "header") {
+        // Its token came with the config, so there's nothing to sign in with. The app has to know whose it is.
+        const own = await this.lookAtAccount(who.label);
+        if (!own || own.status < 200 || own.status > 299) return false;
+        continue;
+      }
+      try {
+        // Some apps end the sign-in before this one, so the rest of the run goes on with the new one.
+        who.headers = await signIn(this.http, this.config.app.url, this.config.auth, who);
+      } catch {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** What a write to one of somebody's records did to anything else. */
