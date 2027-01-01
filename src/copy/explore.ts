@@ -619,7 +619,8 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
       // The run says what became of it, with what it was sent here.
       if (Object.keys(last).length) found.bodies[route] = last;
     } else if (got.ok || ![400, 415, 422].includes(got.status)) {
-      if (Object.keys(got.body).length) found.bodies[route] = got.body;
+      // With no fields in its code, an edit the app takes with nothing in it is tried that way: PATCH /ping.
+      if (Object.keys(got.body).length || (got.ok && !info && r.method !== "POST" && !r.path.includes("{"))) found.bodies[route] = got.body;
     } else if (/pass(word|code)/i.test(r.path) && info) found.bodies[route] = got.body;
     else found.unsure.push(route);
   }

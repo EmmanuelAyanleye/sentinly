@@ -29,7 +29,7 @@
 - When Sentinly can't tell a record's ID and tries the account's own instead, an answer that turns out to be the caller's own record isn't called a hole. That action is listed as one it couldn't try.
 - The date Sentinly puts in a form is always about ten months ahead. It was always January 10, 2027, so from that day on an app that refuses past dates would have turned its test records away. A `sentinly.yml` that already has that date in it needs a new one.
 - On a Mac with Node.js 24, a bug in Node.js could end Sentinly with `setTypeOfService EINVAL` when the app closed a connection at the wrong moment. It doesn't any more.
-- Somebody signed out who can send DELETE or PUT to `/health` or `/ping` isn't a hole.
+- Only reading `/health`, `/ping` and the like is taken for public. Somebody signed out who can send a POST there is now a hole, like a DELETE or a PUT already was.
 - Sentinly reads more of your routes' paths: ones that come from a list or a loop, from a name that's set elsewhere, and from a setting with a default, like `process.env.API_BASE ?? "/api"`. The throwaway copy is started with that default. A path that could be more than one thing is still listed as one it couldn't try.
 - When your app answers "too many requests", the summary says how many tries that cost.
 - When Firebase's emulator loses its port to another program right as it starts, Sentinly tries again on another one. If it stops for some other reason, you see what the emulator itself said.
