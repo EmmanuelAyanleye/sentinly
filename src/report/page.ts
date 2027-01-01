@@ -199,7 +199,7 @@ export function renderReport({ run, lock, project, command = ME, review, framewo
   const rowColour = (a: string) => worst(entries.filter((e) => e.action === a)) ?? "grey";
 
   const notTried = [
-    ...(run.rolesNotTried ?? []).map((r) => `<li>Everything as <code>${esc(r)}</code>: your code names this kind of user, but Sentinly couldn't make one</li>`),
+    ...(run.rolesNotTried ?? []).map((r) => `<li>Everything as <code>${esc(r)}</code>: your code names this kind of user, but Sentinly couldn't make one to test with</li>`),
     ...(run.gone ? [`<li>${esc(sayGone(run.gone))}</li>`] : []),
     ...(run.kept ? [`<li>${esc(sayKept(run.kept))}</li>`] : []),
     ...(run.unanswered ?? []).map((u) => `<li>No answer to ${esc(sayUnanswered(u))}</li>`),

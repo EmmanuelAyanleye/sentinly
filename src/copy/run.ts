@@ -30,7 +30,7 @@ export function copyLimits(run: { refused?: string[]; blocked?: string[]; unwatc
   const limited = run.tries?.filter((t) => t.result === "skipped" && t.status === 429).length ?? 0;
   if (limited) lines.push(`Your app limits how often it can be asked. It answered ${limited} of ${run.tries!.length} tries with "too many requests", so those weren't tested.`);
   const roles = run.rolesNotTried ?? [];
-  if (roles.length) lines.push(`Nothing was tried as ${roles.join(" or ")}. Your code names ${roles.length === 1 ? "that kind" : "those kinds"} of user, but Sentinly couldn't make one, so what only ${roles.length === 1 ? "it" : "they"} can reach wasn't tested.`);
+  if (roles.length) lines.push(`Nothing was tried as ${roles.join(" or ")}. Your code names ${roles.length === 1 ? "that kind" : "those kinds"} of user, but Sentinly couldn't make one to test with, so what only ${roles.length === 1 ? "it" : "they"} can reach wasn't tested.`);
   const them = (list: string[]) => (list.length === 1 ? "it" : "them");
   const some = (list: string[]) => `${list.slice(0, 5).join(", ")}${list.length > 5 ? ` and ${list.length - 5} more` : ""}`;
   if (run.refused?.length) lines.push(`Your app tried to reach ${some(run.refused)}. The copy isn't allowed to, so whatever needs ${them(run.refused)} wasn't really tested.`);
