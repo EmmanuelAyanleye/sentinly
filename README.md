@@ -220,6 +220,7 @@ The full config is described in [docs/config.md](docs/config.md).
 - Runs only against your own machine (`localhost`, `127.0.0.1` or `::1`), and refuses any other address before sending anything.
 - With `npx sentinly`, runs only on its own throwaway copy: a new database, none of your settings, and no connection to anything else.
 - With an app you started yourself (a `sentinly.yml` with no `start`), asks you to confirm it uses a test database before it writes anything, and says at the end that it ran there and what it couldn't remove.
+- On an app where fields change by themselves, like a view counter or the time a record was last read, a run sends more requests and makes a few more records of each kind for every account. That's how it tells those changes from what a request did. Keep it in mind before you put your own app's address in `sentinly.yml`, where those records go in the database that app uses.
 - Only touches records it created itself, and cleans up after each run, or runs your `reset` command.
 - Keeps passwords, tokens and keys out of everything you read or commit: the lock, the report, the raw results and its output. Its own project key stays in `sentinly/state.json`, which git ignores.
 - Never changes your code or permissions. It reports, shows proof and suggests a fix. A person decides.
