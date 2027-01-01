@@ -15,6 +15,9 @@ export function plain(schema: Schema | undefined): Described {
 export const canBeNull = (schema: Schema | undefined): boolean =>
   Boolean(schema && (schema.nullable || (Array.isArray(schema.type) && schema.type.includes("null")) || (schema.anyOf ?? schema.oneOf)?.some((c) => c.type === "null")));
 
+/** One most rules for a new one take. */
+export const STRONG = "Sentinly-{unique}-1a";
+
 const typeOf = (s: Described): string | undefined => (Array.isArray(s.type) ? s.type.find((t) => t !== "null") : s.type) ?? (s.properties ? "object" : undefined);
 
 const NUMBER_NAME = /(^|_)(seats?|count|quantity|qty|amount|price|total|age|rating|score|stars|size|number|num|year|hours?|minutes?|days?|limit|stock|capacity|duration|weight|height|width|points|cents)$/i;
@@ -37,7 +40,7 @@ function textsFor(name: string, s: Described): string[] {
   if (/currency/.test(n)) first.push("USD");
   if (/country/.test(n)) first.push("US");
   if (/colou?r/.test(n)) first.push("#336699");
-  if (/pass/.test(n)) first.push("Sentinly-{unique}-1a");
+  if (/pass/.test(n)) first.push(STRONG);
   if (NUMBER_NAME.test(n)) first.push("1");
   const rest = ["sentinly", "Sentinly test", "1", "10", unique, "https://example.com/sentinly", "2027-01-10", "+14155550123", "A few words Sentinly wrote to test this field, long enough for a minimum length."];
   const fits = (v: string) => {

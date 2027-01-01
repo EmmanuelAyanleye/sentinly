@@ -20,7 +20,7 @@ import { whyNoAccounts } from "./cant.js";
 import { linkSignIn, MAIL_FIELD, PASSWORD_FIELD, peopleOf, WHO_FIELD, type LinkSignIn } from "./people.js";
 import type { ApiProject } from "./project.js";
 import type { HiddenRoute } from "./routes.js";
-import { markerField, workOut, type Tried } from "./values.js";
+import { markerField, STRONG, workOut, type Tried } from "./values.js";
 import { ME } from "../version.js";
 
 /** Sentinly couldn't work the app out. The message says what was missing, in plain words. */
@@ -503,7 +503,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   const own = new Map<string, Array<string | number>>();
   // Who may make accounts is worth testing, when it isn't everybody.
   const used = new Set<string>([loginRoute, ...(admin ? [] : [signupRoute]), ...(link ? [key(link.send)] : []), ...(csrf?.from ? [csrf.from] : [])]);
-  const someone = { email: `sentinly-{unique}@${TEST_EMAIL_DOMAIN}`, username: "sn{unique}", password: "Sentinly-{unique}-1a", role: String(signedUp.body[roleInBody?.[0] ?? ""] ?? "user") };
+  const someone = { email: `sentinly-{unique}@${TEST_EMAIL_DOMAIN}`, username: "sn{unique}", password: STRONG, role: String(signedUp.body[roleInBody?.[0] ?? ""] ?? "user") };
   const accountBody = fillValue(signupBody, someone) as Record<string, unknown>;
   const newAccount = new Map<string, Record<string, unknown>>();
   if (admin) {
