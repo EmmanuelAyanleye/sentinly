@@ -1,6 +1,7 @@
-// Fill {placeholders} like {email}, {password}, {role}, {user_id}, {marker} and {unique}.
+// Fill {placeholders} like {email}, {password}, {role}, {user_id}, {marker}, {unique} and {in_25_days}.
 
 import { randomBytes } from "node:crypto";
+import { dayNamed } from "../actions/sample-date.js";
 
 export type Vars = Record<string, string | number | undefined>;
 
@@ -57,9 +58,10 @@ export function withFreshUnique<T>(value: T): T {
 
 function fill(value: unknown, vars: Vars): unknown {
   if (typeof value === "string") {
+    const of = (name: string) => vars[name] ?? dayNamed(name);
     const whole = /^\{([A-Za-z_][A-Za-z0-9_]*)\}$/.exec(value);
-    if (whole && vars[whole[1]!] !== undefined) return vars[whole[1]!];
-    return value.replace(PLACEHOLDER, (match, name: string) => (vars[name] === undefined ? match : String(vars[name])));
+    if (whole && of(whole[1]!) !== undefined) return of(whole[1]!);
+    return value.replace(PLACEHOLDER, (match, name: string) => String(of(name) ?? match));
   }
   if (Array.isArray(value)) return value.map((v) => fill(v, vars));
   if (value !== null && typeof value === "object") {

@@ -57,6 +57,21 @@ describe("the steps", () => {
     expect(all).toContain("it'\\''s me");
   });
 
+  it("work a day out when they're followed, as one that's written down goes by", () => {
+    const resources = { trips: { create: "POST /trips", body: { date: "{in_25_days}", at: "{in_25_days}T10:00:00Z", note: "it's {marker}" }, id_field: "id", routes: ["PATCH /trips/{id}"] } };
+    const edit = { ...found, action: "PATCH /trips/{id}", request: { method: "PATCH", path: "/trips/7", body: { date: "2027-03-26", note: "x" } } };
+    const steps = stepsFor({ config: { resources }, entry: { action: "PATCH /trips/{id}" }, found: edit, result: { startedAt: "2027-03-01T09:00:00.000Z", actions: [], records: [{ resource: "trips", id: 7, owner: "user 2", parentIds: [], copy: false }], tries: [{ ...edit, action: "POST /trips", answer: '{"id":7}' }] } });
+    const all = code(steps);
+    expect(all.match(/IN_25_DAYS=\$\(node/g)).toHaveLength(1);
+    expect(all).not.toMatch(/in_25_days|2027-03/);
+    // The shell makes JSON of it, with the day it is then.
+    const sent = [...all.matchAll(/ -d ('(?:[^']|'"[^"]*"'|'\\'')*')/g)].map((m) => m[1]!).filter((d) => d.includes("IN_25_DAYS"));
+    const day = all.split("\n").find((l) => l.startsWith("IN_25_DAYS="))!;
+    const said = sent.map((d) => JSON.parse(spawnSync("sh", ["-c", `${day}\nprintf %s ${d}`], { encoding: "utf8" }).stdout));
+    const then = new Date(Date.now() + 25 * 864e5).toISOString().slice(0, 10);
+    expect(said).toEqual([{ date: then, at: `${then}T10:00:00Z`, note: expect.stringContaining("it's hello") }, { date: then, note: "x" }]);
+  });
+
   it("warn where they run the project's code: for an app and for functions, and not for rules alone", () => {
     const warned = (s: ReturnType<typeof apiSteps>) => s.lines.map((l) => /runs the project's own code on your computer, outside Docker\. Only do that if you trust it\.$/.test(l.say));
     expect(warned(stepsFor())).toEqual([true, false, false, false, false, false]);

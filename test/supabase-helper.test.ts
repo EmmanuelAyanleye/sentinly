@@ -1,4 +1,4 @@
-import { SAMPLE_DAY } from "../src/actions/sample-date.js";
+import { dayAhead } from "../src/actions/sample-date.js";
 import { chmodSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -83,7 +83,7 @@ describe("the Supabase helper", () => {
   });
 
   it("puts values Postgres accepts in new rows, and quotes text", () => {
-    expect(sampleValue("date", "m")).toBe(`'${SAMPLE_DAY}'`);
+    expect(sampleValue("date", "m")).toBe(`'${dayAhead(25)}'`);
     expect(sampleValue("integer", "m")).toBe("2");
     expect(sampleValue("text", "it's")).toBe("'it''s'");
   });

@@ -1,7 +1,7 @@
 // The Supabase helper: talks to the local Supabase stack the CLI runs, never a hosted one.
 // It reads the schema, makes test users with the local admin key, and checks row-level
 // security as each user inside transactions that are rolled back straight after.
-import { SAMPLE_DAY, SAMPLE_TIME } from "../actions/sample-date.js";
+import { fillDays, SAMPLE_DAY, SAMPLE_TIME } from "../actions/sample-date.js";
 import { runEmailSuffix } from "../auth/test-email.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
@@ -194,8 +194,8 @@ export function sampleValue(type: string, marker: string): string {
   if (/^(text|character varying|varchar|character|citext)/.test(type)) return quote(marker);
   if (/^(integer|bigint|smallint|numeric|real|double precision)/.test(type)) return "2";
   if (/^boolean/.test(type)) return "false";
-  if (/^date/.test(type)) return `'${SAMPLE_DAY}'`;
-  if (/^timestamp/.test(type)) return `'${SAMPLE_TIME}'`;
+  if (/^date/.test(type)) return `'${fillDays(SAMPLE_DAY)}'`;
+  if (/^timestamp/.test(type)) return `'${fillDays(SAMPLE_TIME)}'`;
   if (/^uuid/.test(type)) return "gen_random_uuid()";
   if (/^jsonb?/.test(type)) return quote(JSON.stringify({ note: marker }));
   return quote(marker);
