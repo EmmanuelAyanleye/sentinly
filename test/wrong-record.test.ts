@@ -64,9 +64,46 @@ app.get("/reports/:id", (req, res) => {
   return report ? res.json(200, report) : res.json(404, {});
 });
 `;
-  it("isn't another account's because the caller finds their own there", async () => {
+  it("isn't another account's when the one it was tried for finds nothing there", async () => {
     const { red, tries } = await first(REPORTS("r.owner === req.user.id"));
     expect(red).toEqual([]);
     expect(tries.filter((t) => t.action === "GET /reports/{id}" && t.role === "member" && t.target === "other" && t.pass === "main").map((t) => t.reason)).toEqual([expect.stringContaining("no value for {id} that's surely member 2's")]);
+  });
+  it("isn't another account's when the caller finds their own there", async () => {
+    // It answers everybody with something, and with their own report when the id is the other one's.
+    const { red, tries } = await first(REPORTS("r.owner === req.user.id").replace("report ? res.json(200, report) : res.json(404, {})", 'res.json(200, report ?? { empty: true })'));
+    expect(red).toEqual([]);
+    expect(tries.some((t) => t.action === "GET /reports/{id}" && t.target === "other" && t.result === "skipped" && t.reason?.includes("no value for {id} that's surely"))).toBe(true);
+  });
+  it("is another account's when all the caller has in common with it is what every account signed up with", async () => {
+    const { red } = await first(REPORTS("true").replace("res.json(200, report)", 'res.json(200, { id: report.id, name: users[0].name, state: "open" })'));
+    expect(red).toEqual(["member GET /reports/{id}"]);
+  });
+});
+
+describe("an account's page at its own id", () => {
+  // Every test account signs up with the same name, so an answer always has something the caller has too.
+  const PROFILE = (route: string, answer: string, check = "true") => `
+app.get("${route}", (req, res) => {
+  if (!req.user) return res.json(401, {});
+  const u = users.find((x) => x.id === Number(Object.values(req.params)[0]));
+  return u && (${check}) ? res.json(200, ${answer}) : res.json(404, {});
+});
+`;
+  const ROUTES: Array<[string, string]> = [
+    ["/users/:user_id", '{ id: u.id, name: u.name, role: "member" }'],
+    ["/users/:user_id/settings", '{ theme: "dark", digest: true, name: u.name }'],
+    ["/users/:id", '{ name: u.name, role: "member" }'],
+    ["/accounts/:id/settings", '{ theme: "dark", name: u.name }'],
+    ["/settings/:userId", '{ theme: "dark", name: u.name }'],
+  ];
+  it.each(ROUTES)("is a hole when anybody signed in can read it: %s", async (route, answer) => {
+    const { red } = await first(PROFILE(route, answer));
+    expect(red).toEqual([`member GET ${route.replace(/:(\w+)/, "{$1}")}`]);
+  });
+  it.each(ROUTES)("and not when only they can: %s", async (route, answer) => {
+    const { red, tries } = await first(PROFILE(route, answer, "u.id === req.user.id"));
+    expect(red).toEqual([]);
+    expect(tries.filter((t) => t.target === "other" && t.pass === "main").map((t) => t.result)).toContain("denied");
   });
 });

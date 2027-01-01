@@ -112,6 +112,8 @@ export function endsOwnAccount(method: string, path: string): boolean {
 }
 
 const PERSON = /^(users?|owners?|authors?|assign(ed|ee)s?(_?to)?|helpers?|agents?|staff|members?|customers?|clients?|employees?|managers?|drivers?|creators?|(created|updated|posted|approved)_?by|by|senders?|recipients?|contacts?|admins?|hosts?|guests?|sellers?|buyers?|reps?|reviewers?|couriers?|riders?|participants?|accounts?|profile)$/i;
+/** Where an account's own id goes in an address: /users/{id}. */
+const OF_PEOPLE = /^(users?|accounts?|members?|profiles?|people|persons?)$/i;
 const PERSONAL = /^(email|username|user_?name|first_?name|last_?name|full_?name|display_?name|phone\w*|avatar\w*)$/i;
 /** Whoever has it can act as somebody: next to a plain name, that's a person's. */
 const SIGNS_IN = /(api|access|auth|refresh|session|login|bearer|id)_?(token|key)/i;
@@ -1353,6 +1355,16 @@ export class MainPass {
     return undefined;
   }
 
+  /**
+   * Is this placeholder about the account itself, so that its value is surely theirs? {user_id} and {email} are, and
+   * so is {id} in /users/{id}. In /reports/{id} nothing says which report it is, and the account's own id is a guess.
+   */
+  private surely(path: string, param: string): boolean {
+    if (!/^_?(id|uuid|guid|key|slug|code|name|number|ref|type|token|hash)$/i.test(param)) return true;
+    const before = path.slice(0, path.indexOf(`{${param}}`)).split("/").filter(Boolean).at(-1) ?? "";
+    return OF_PEOPLE.test(before);
+  }
+
   async tryUnmatchedAction(action: FoundAction): Promise<void> {
     if (action.method !== "GET") {
       this.skipped.push({ action: action.key, reason: "changes a record Sentinly didn't make and can't put back" });
@@ -1377,9 +1389,10 @@ export class MainPass {
         }
         const { answer, entry } = await this.attempt(action, caller, target, owner.label, { method: "GET", path }, this.ownerStatus.get(key));
         if (target === "own" || entry.result !== "allowed" || entry.leaks.length || !answer) continue;
-        // The id is a guess: the account's own, as nothing the app made says what goes there. It was a wrong one
-        // when its owner finds nothing at it, or when it leads the caller to something of their own.
-        const theirs = caller ? holdsOf(answer, path, this.marksOf(this.recordOwner(caller).label), this.signedUpWith()) === "own" : false;
+        // A guessed value was a wrong one when its owner finds nothing at it, or when it leads the caller to
+        // something of their own. Only what nobody else has says so: every test account signs up with the same name.
+        if (action.params.every((p) => this.surely(action.path, p))) continue;
+        const theirs = caller !== undefined && holdsOf(answer, path, this.marksOf(this.recordOwner(caller).label)) === "own";
         if (theirs || this.ownerStatus.get(key) === 404) {
           entry.result = "skipped";
           entry.reason = `no value for {${action.params.join("}, {")}} that's surely ${owner.label}'s`;
