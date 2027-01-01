@@ -19,6 +19,8 @@ export interface AppRoute {
   sure: boolean;
   /** A sign-in check in front of its router: app.use("/notes", requireAuth, notes). */
   guard?: string;
+  /** From router.route(path).get(…): the path isn't in the call itself. */
+  chained?: true;
 }
 
 /** A route whose full path can't be worked out from the code. */
@@ -101,6 +103,10 @@ interface Written {
   file: string;
   at: number;
   router: Router;
+  /** router.route(path).get(…): the path isn't in the call itself. */
+  chained?: true;
+  /** A sign-in check on the whole chain. */
+  guard?: string;
   byName: boolean;
   /** Only read by one of the wider names. */
   wide: boolean;
@@ -195,6 +201,25 @@ function work(sources: Map<string, string>): AppRoutes {
       const path = R.path(file, args[0]![0], args[0]![1]);
       if (path?.length === 1 && path[0]!.text) byOpen.set(open, { method: m[2]!.toUpperCase(), path: path[0]!.text, file, at, byName: false, wide: false, name: m[1]! });
     }
+    // router.route("/notes/:id").all(requireAuth).get(read).put(edit)
+    for (const m of t.bones.matchAll(/(?<![\w$.])(?:this\s*\.\s*)?([A-Za-z_$][\w$]*)\s*\.\s*route\s*\(/g)) {
+      const open = m.index + m[0].length - 1;
+      const at = m.index + m[0].indexOf(m[1]!);
+      const args = R.pieces(file, open);
+      const router = R.receiver(file, m[1]!, at);
+      if (args.length !== 1 || (router.kind === "unknown" && !ROUTERISH.test(m[1]!))) continue;
+      const path = R.path(file, args[0]![0], args[0]![1]);
+      if (path?.length !== 1 || (path[0]!.unread && !path[0]!.text.includes("${"))) continue;
+      let guard: string | undefined;
+      for (let end = t.close.get(open); end !== undefined; ) {
+        const next = /^\)\s*\.\s*(all|get|post|put|patch|delete)\s*\(/.exec(t.bones.slice(end, end + 5_000));
+        if (!next) break;
+        const from = end + next[0].length - 1;
+        if (next[1] === "all") guard ??= R.pieces(file, from).map(([a, b]) => guardName(t.clean.slice(a, b))).find(Boolean);
+        else byOpen.set(from, { method: next[1]!.toUpperCase(), path: path[0]!.text || "/", file, at: end + next[0].indexOf(next[1]!), byName: false, wide: true, name: m[1]!, chained: true, ...(guard ? { guard } : {}) });
+        end = t.close.get(from);
+      }
+    }
     for (const [open, r] of [...byOpen].sort(([a], [b]) => a - b)) {
       const router = R.receiver(file, r.name, r.at);
       if (router.kind === "unknown" && !r.byName && !r.wide) continue;
@@ -259,7 +284,7 @@ function work(sources: Map<string, string>): AppRoutes {
   const live = kept.filter((r) => !r.commented && !r.called);
   const sure = (r: Written) => r.byName || known(r);
 
-  const entry = (r: Written, path: string, guard?: string): AppRoute => ({ method: r.method, path, written: braced(r.path), file: r.file, at: r.at, sure: sure(r), ...(r.router.kind === "unknown" ? {} : { router: r.router.id }), ...(guard ? { guard } : {}) });
+  const entry = (r: Written, path: string, guard?: string): AppRoute => ({ method: r.method, path, written: braced(r.path), file: r.file, at: r.at, sure: sure(r), ...(r.router.kind === "unknown" ? {} : { router: r.router.id }), ...(r.chained ? { chained: true as const } : {}), ...((r.guard ?? guard) ? { guard: r.guard ?? guard! } : {}) });
   /** Every route with this path, but the ones that are only known when the app runs. */
   const give = (paths: AppRoutes["paths"], list: AppRoute[], more: Partial<AppRoutes> = {}): AppRoutes => ({
     paths,

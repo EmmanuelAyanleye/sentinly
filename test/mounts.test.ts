@@ -462,6 +462,15 @@ describe("a mount path from a list, a setting or a name", () => {
     expect([d.dynamic, d.defaults]).toEqual([["GET ${pick()}/more"], { API_BASE: "/v1" }]);
   });
 
+  it("reads router.route(path) and what's chained to it, with its sign-in check", () => {
+    const d = read({ "server.js": `${APP}const notes = express.Router();\nconst ONE = "/:id";\nnotes.route("/").get(${h}).post(${h});\nnotes\n  .route(ONE) // each\n  .all(requireAuth)\n  .get(${h})\n  .put(valid, ${h})\n  .delete(${h});\napp.use("/notes", notes);\napp.route("/health").get(${h});\nconst plan = trip.route("/a").get("b");` });
+    expect(d.routes.map((r) => `${r.method} ${r.path}`)).toEqual(["GET /notes", "POST /notes", "GET /notes/{id}", "PUT /notes/{id}", "DELETE /notes/{id}", "GET /health"]);
+    const dir = tempDir({ "package.json": PACKAGE, "server.js": `${APP}app.route("/reports").all(requireAuth).get((req, res) => res.json(all));\napp.route("/news").get((req, res) => res.json(news));` });
+    const ask = publicGuesser(dir, ".");
+    expect([ask("GET /reports").public, ask("GET /reports").reason]).toEqual([false, expect.stringContaining("requireAuth")]);
+    expect(ask("GET /news").reason).not.toContain("requireAuth");
+  });
+
   it("only remembers settings that are in a path", () => {
     const d = read({ "server.js": `${APP}const PORT = process.env.PORT || 3000;\nconst title = process.env.TITLE || "/notes";\napp.use(process.env.ORDERS_AT || "/orders", require("./orders"));`, ...files });
     expect(d.defaults).toEqual({ ORDERS_AT: "/orders" });

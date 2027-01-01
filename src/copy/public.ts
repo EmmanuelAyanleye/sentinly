@@ -371,7 +371,7 @@ function routesIn(sources: Map<string, string>, prefix: string): Map<string, () 
     same.push(once(() => {
       const open = code.indexOf("(", r.at);
       const end = closing(code, open);
-      const parts = args(code.slice(open + 1, end)).slice(1);
+      const parts = args(code.slice(open + 1, end)).slice(r.chained ? 0 : 1);
       const written = parts.at(-1) ?? "";
       const place = find(file, written);
       const handler = place ? bodyAt(sources.get(place.file)!, place.at) : written;
@@ -943,6 +943,7 @@ function readPages(files: Map<string, string>, prefix: string): Pages {
 
 /** Public when they're all there is to the path: /status is the app's, /patients/status is a patient's. */
 const PLAIN_PATH = /^(?:health|healthz|ping|status|version|sitemap(?:\.xml)?|robots\.txt|rss|feed)$/i;
+const UP_PATH = /^(?:health|healthz|ping)$/i;
 /** Something a visitor sends. Reading them gives what everybody else sent. */
 export const SENT_WORD = /^(?:contact|newsletter|subscribe|unsubscribe)$/i;
 /** Said by the last word of a path: nobody can be signed in before they've done it. */
@@ -1014,7 +1015,8 @@ export function publicGuesser(dir: string, folder: string, prefix = ""): (action
     if (seen.privateFields && method === "GET") sign("private", "says", "its answer has fields that look private");
     // A word in the path isn't enough for these: a feed can be everybody's.
     if (seen.accountData && method === "GET") sign("private", "suggests", "its answer has an account's data in it");
-    if (["PUT", "PATCH", "DELETE"].includes(method)) sign("private", "says", `it ${method === "DELETE" ? "deletes" : "changes"} a record that's already there`);
+    // Nothing at /health or /ping is anybody's record.
+    if (["PUT", "PATCH", "DELETE"].includes(method) && !(UP_PATH.test(parts.at(-1) ?? "") && publicPath(method, path)?.weight === "named")) sign("private", "says", `it ${method === "DELETE" ? "deletes" : "changes"} a record that's already there`);
 
     const guard = route?.guard;
     if (guard) sign("private", "says", `the route has a sign-in check (${guard}), but it let someone signed out through`);
