@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import type { HelperItem } from "../run/journal.js";
+import { ask, during, readJson, type Service } from "../http.js";
 import { HelperError, hostsOf, isLocalHost } from "./python.js";
 
 export interface SupabaseStatus {
@@ -209,6 +210,9 @@ export interface SupabaseAccount {
 
 const admin = (status: SupabaseStatus) => ({ apikey: status.serviceKey, Authorization: `Bearer ${status.serviceKey}`, "Content-Type": "application/json" });
 
+/** What to look at when the local Supabase doesn't answer. */
+export const SUPABASE: Service = { it: "Supabase", look: "Look at what its containers printed, with docker logs", start: "Check that it runs, with supabase status, and start it with supabase start" };
+
 /**
  * Make each account as a confirmed user, then give it its role: in the role column the
  * config names (like public.profiles.role), else in the user's app_metadata.
@@ -217,25 +221,17 @@ export async function makeSupabaseAccounts(status: SupabaseStatus, accounts: Sup
   const api = status.apiUrl.replace(/\/+$/, "");
   const ids: string[] = [];
   for (const a of accounts) {
-    const res = await fetch(`${api}/auth/v1/admin/users`, {
-      method: "POST",
-      headers: admin(status),
-      body: JSON.stringify({ email: a.email, password: a.password, email_confirm: true, ...(roleColumn ? {} : { app_metadata: { role: a.role } }) }),
-      signal: AbortSignal.timeout(30_000),
-    });
-    const user = (await res.json().catch(() => ({}))) as { id?: string; msg?: string; message?: string };
-    if (!res.ok || !user.id) throw new HelperError(`Supabase didn't make test user ${a.email}: ${res.status} ${user.msg ?? user.message ?? ""}`.trim());
+    const body = JSON.stringify({ email: a.email, password: a.password, email_confirm: true, ...(roleColumn ? {} : { app_metadata: { role: a.role } }) });
+    const res = await during(`Making test user ${a.email}`, ask(`${api}/auth/v1/admin/users`, { method: "POST", headers: admin(status), body }, { ms: 30_000, of: SUPABASE }));
+    const user = (readJson(res.text).json ?? {}) as { id?: string; msg?: string; message?: string };
+    if (res.status > 299 || !user.id) throw new HelperError(`Supabase didn't make test user ${a.email}: ${res.status} ${user.msg ?? user.message ?? ""}`.trim());
     ids.push(user.id);
     if (roleColumn) {
       const [schema, table, column] = roleColumn.split(".");
       const key = await keyColumn(status, schema!, table!);
-      const set = await fetch(`${api}/rest/v1/${table}?${key}=eq.${user.id}`, {
-        method: "PATCH",
-        headers: { ...admin(status), ...(schema === "public" ? {} : { "Content-Profile": schema! }), Prefer: "return=minimal" },
-        body: JSON.stringify({ [column!]: a.role }),
-        signal: AbortSignal.timeout(30_000),
-      });
-      if (!set.ok) throw new HelperError(`Supabase didn't give ${a.email} the role ${a.role} in ${roleColumn}: ${set.status}`);
+      const headers = { ...admin(status), ...(schema === "public" ? {} : { "Content-Profile": schema! }), Prefer: "return=minimal" };
+      const set = await during(`Giving ${a.email} its role`, ask(`${api}/rest/v1/${table}?${key}=eq.${user.id}`, { method: "PATCH", headers, body: JSON.stringify({ [column!]: a.role }) }, { ms: 30_000, of: SUPABASE }));
+      if (set.status > 299) throw new HelperError(`Supabase didn't give ${a.email} the role ${a.role} in ${roleColumn}: ${set.status}`);
     }
   }
   return ids;
@@ -257,8 +253,8 @@ export async function removeSupabaseAccounts(status: SupabaseStatus, runId: stri
   // Find them all first: deleting while paging would skip some.
   const ours: Array<{ id: string; email: string }> = [];
   for (let page = 1; page < 50; page++) {
-    const res = await fetch(`${api}/auth/v1/admin/users?page=${page}&per_page=200`, { headers: admin(status), signal: AbortSignal.timeout(30_000) });
-    const body = (await res.json().catch(() => ({}))) as { users?: Array<{ id: string; email?: string }> };
+    const res = await during("Looking for the run's test users", ask(`${api}/auth/v1/admin/users?page=${page}&per_page=200`, { headers: admin(status) }, { ms: 30_000, of: SUPABASE }));
+    const body = (readJson(res.text).json ?? {}) as { users?: Array<{ id: string; email?: string }> };
     const users = body.users ?? [];
     ours.push(...users.filter((x) => x.email?.endsWith(runEmailSuffix(runId))).map((u) => ({ id: u.id, email: u.email! })));
     if (users.length < 200) break;

@@ -8,7 +8,8 @@ import { stringify } from "yaml";
 import { draftBoxes, draftText, isHarmless, makeDraft, whatsWrong } from "../src/contribute/draft.js";
 import type { Finding } from "../src/contribute/prove.js";
 import { installFor, placesIn, sayMark } from "../src/contribute/report.js";
-import { apiSteps, idPath, readable, ruleSteps, shownAnswer, stepsToText } from "../src/contribute/steps.js";
+import { apiSteps, idPath, jobSteps, readable, ruleSteps, shownAnswer, stepsToText } from "../src/contribute/steps.js";
+import type { Shown } from "../src/firebase/backend.js";
 import type { LockEntry } from "../src/lock/entries.js";
 import type { RunResult } from "../src/run/engine.js";
 import type { Try } from "../src/run/results.js";
@@ -46,12 +47,26 @@ describe("the steps", () => {
     expect(steps.whole).toBe(true);
     const all = code(steps);
     expect(all).toContain("npm ci\ncd server\nnpm start");
+    expect(steps.lines[0]!.say).toBe("Start the app, with an empty database. Here it's at http://localhost:3000/api. Installing the packages and starting the app runs the project's own code on your computer, outside Docker. Only do that if you trust it.");
+    expect(stepsToText(steps).match(/outside Docker/g)).toHaveLength(1);
     const order = ["TEAM_OF_USER_2=$(curl", 'NOTE_OF_USER_2=$(curl -s -X POST "$APP/teams/$TEAM_OF_USER_2/notes" -H "$USER_2"', '-X DELETE "$APP/teams/$TEAM_OF_USER_2/notes/$NOTE_OF_USER_2" -H "$USER_1"', '"$APP/teams/$TEAM_OF_USER_2/notes/$NOTE_OF_USER_2" -H "$USER_2"'].map((c) => all.indexOf(c));
     expect(order.every((at, i) => at >= 0 && (i === 0 || at > order[i - 1]!))).toBe(true);
     // Where the answer has its id, and the token, however deep.
     expect(all).toContain('JSON.parse(require("fs").readFileSync(0)).note.id');
     expect(all).toContain('.data["access-token"]');
     expect(all).toContain("it'\\''s me");
+  });
+
+  it("warn where they run the project's code: for an app and for functions, and not for rules alone", () => {
+    const warned = (s: ReturnType<typeof apiSteps>) => s.lines.map((l) => /runs the project's own code on your computer, outside Docker\. Only do that if you trust it\.$/.test(l.say));
+    expect(warned(stepsFor())).toEqual([true, false, false, false, false, false]);
+    expect(warned(stepsFor({ found: undefined }))[0]).toBe(true);
+    const doc = { path: "notes/u-1", fields: {}, write: {} };
+    const job = (install: string[]) => jobSteps({ run: "tidy", bad: doc, needs: [], good: doc, error: "x" } as unknown as Shown, "firestore.rules", install);
+    expect(warned(job(["npm ci"]))[0]).toBe(true);
+    expect([job(["npm ci"]).lines[0]!.say, job([]).lines[0]!.say]).toEqual([expect.stringContaining("Installing the packages, and running a function further down, runs"), expect.stringMatching(/8080\. Running a function further down runs/)]);
+    // The emulator is Firebase's own, and rules are only read.
+    expect(warned(ruleSteps({ entry: entry({ action: "GET /notes/{id}", op: "get" }), found: undefined }, "firestore.rules"))).toEqual([false, false]);
   });
 
   it("use a cookie jar when that's how the app signs people in, and an account's own id", () => {
@@ -158,6 +173,14 @@ describe("a draft", () => {
     // What's for somebody's own settings file is no use to a maintainer.
     expect(text).not.toMatch(/sentinly\.yml/);
     expect(text.trimEnd().endsWith("Found with Sentinly 9.9.9, on commit aaaaaaaaaaaa.")).toBe(true);
+  });
+
+  it("says so when there was no answer, and what became of the record", () => {
+    const { status: _s, answer: _a, ...silent } = found;
+    const { status: _t, ...e } = entry({ action });
+    const { proof } = draft({ ...finding({ action }), entries: [e] }, { found: silent });
+    expect(proof).toContain("There was no answer. Reading it again as its owner, it's gone.");
+    expect(proof).not.toContain("The answer was");
   });
 
   it("fits GitHub's four boxes, with nothing left out", () => {

@@ -8,7 +8,7 @@ import { copyLimits } from "../copy/run.js";
 import type { FetchLike } from "../http.js";
 import type { RunResult } from "../run/engine.js";
 import { readLockForMap, writeMapLock, type WrittenLock } from "../lock/file.js";
-import { mergeScoped, type Scope } from "../lock/scope.js";
+import { keepUntried, mergeScoped, type Scope } from "../lock/scope.js";
 import { runAndBuild, type RunOptionsBase } from "./check.js";
 import { frameworkOf } from "./init.js";
 import { writeReport } from "../report/write.js";
@@ -48,7 +48,9 @@ export async function runMap(options: MapOptions = {}): Promise<MapOutcome> {
   // Read the old lock first: one that can't be read stops here, before any request.
   const old = readLockForMap(loaded.dir, options.force);
   const { result, saved, entries } = await runAndBuild(loaded, { ...options, ...(old ? { old } : {}) });
-  const all = old && options.scope ? mergeScoped(old.entries, entries, options.scope, loaded.config) : entries;
+  const merged = old && options.scope ? mergeScoped(old.entries, entries, options.scope, loaded.config) : entries;
+  const { entries: all, kept } = keepUntried(old?.entries ?? [], merged, old ? result : { ...result, gone: "" }, loaded.config);
+  if (kept) result.kept = kept;
   const written = writeMapLock(loaded.dir, loaded.config, all, options.force, old);
   const assumptions = assumptionsOf(loaded.config, written.lock.entries);
   const report = writeReport(loaded.dir, { run: result, project: projectName(loaded.dir), lock: written.lock, assumptions, framework: frameworkOf(loaded.dir, loaded.config.framework) });

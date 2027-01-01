@@ -1,5 +1,6 @@
 // report.html: one self-contained page with the results built in. No server,
 // no outside scripts or fonts, readable on a phone (build spec, "Report page").
+import { sayGone, sayKept, sayUnanswered } from "../copy/run.js";
 import { isUnplaced } from "../actions/types.js";
 import type { ProjectName } from "./project.js";
 import type { Assumption } from "../config/assumptions.js";
@@ -7,7 +8,7 @@ import { NO_EFFECT, showedNothing, type LockEntry } from "../lock/entries.js";
 import type { Lock } from "../lock/file.js";
 import type { RunResult } from "../run/engine.js";
 import type { Try } from "../run/results.js";
-import { groupFindings, together, withNothingShown, withoutEffect } from "./findings.js";
+import { groupFindings, together, withNothingShown, withoutEffect, withTooDeep } from "./findings.js";
 import { checkedText, hint, ruleAt, ruleSentence, sentence } from "./hints.js";
 import { ME } from "../version.js";
 
@@ -71,6 +72,10 @@ export interface ReportInput {
   assumptions?: Assumption[];
 }
 
+/** What came back, or what became of the record when nothing did. */
+export const answerText = (e: Pick<LockEntry, "result" | "status" | "readBack">): string =>
+  e.status !== undefined ? `${e.status} (${e.result})` : e.result === "allowed" && e.readBack ? `none, and reading the record back showed it was ${e.readBack}` : e.result;
+
 /** A try's request as sent: the line, a variant's own headers, then the body. */
 export function requestText(t: Try): string {
   const headers = Object.entries(t.request.headers ?? {}).map(([k, v]) => `${k}: ${v}`);
@@ -107,7 +112,9 @@ export function renderReport({ run, lock, project, command = ME, review, framewo
   const groups = groupFindings(findings);
   const looks = groupFindings(yellow);
   const tried = run.tries.filter((t) => t.result !== "skipped").length;
-  const triedActions = new Set(run.tries.filter((t) => t.result !== "skipped").map((t) => t.action));
+  // One that the run stopped in the middle of wasn't tried, whatever came before.
+  const halfway = new Set(run.gone ? run.tries.filter((t) => t.result === "skipped" && t.status === undefined).map((t) => t.action) : []);
+  const triedActions = new Set(run.tries.filter((t) => t.result !== "skipped" && !halfway.has(t.action)).map((t) => t.action));
   const allActions = new Set([...run.actions, ...run.skipped.map((s) => s.action)]);
   const coverage = allActions.size ? Math.round((100 * [...allActions].filter((a) => triedActions.has(a)).length) / allActions.size) : 0;
 
@@ -122,8 +129,7 @@ export function renderReport({ run, lock, project, command = ME, review, framewo
       pass: e.pass,
       colour: e.colour,
       why: e.why,
-      result: e.result,
-      status: e.status ?? null,
+      answer: answerText(e),
       fields: e.fields,
       leaks: e.leaks,
       notes: e.notes ?? [],
@@ -147,8 +153,12 @@ export function renderReport({ run, lock, project, command = ME, review, framewo
   const unsure = guesses.filter((a) => a.confidence === "low").length;
   // Clean only because of a guess isn't clean yet.
   const leaning = guesses.some((a) => a.hides > 0);
+  // Nor is a run that didn't get to everything.
+  const short = run.gone ? "the app stopped answering before the end" : run.unanswered?.length ? `${run.unanswered.length} request${run.unanswered.length === 1 ? "" : "s"} got no answer` : "";
   const verdictLine = groups.length
-    ? `${groups.length} finding${groups.length === 1 ? "" : "s"} to fix`
+    ? `${groups.length} finding${groups.length === 1 ? "" : "s"} to fix${short ? `, and ${short}` : ""}`
+    : short
+      ? `Nothing looks risky so far, but ${short}`
     : leaning
       ? "Nothing looks risky, if Sentinly's guesses are right"
       : "Nothing looks risky";
@@ -190,6 +200,9 @@ export function renderReport({ run, lock, project, command = ME, review, framewo
 
   const notTried = [
     ...(run.rolesNotTried ?? []).map((r) => `<li>Everything as <code>${esc(r)}</code>: your code names this kind of user, but Sentinly couldn't make one</li>`),
+    ...(run.gone ? [`<li>${esc(sayGone(run.gone))}</li>`] : []),
+    ...(run.kept ? [`<li>${esc(sayKept(run.kept))}</li>`] : []),
+    ...(run.unanswered ?? []).map((u) => `<li>No answer to ${esc(sayUnanswered(u))}</li>`),
     ...(run.warnings ?? []).map((s) => `<li>Firebase warns about your rules, ${esc(s)}</li>`),
     ...(run.notTested ?? []).map((s) => `<li>${esc(s)}</li>`),
     ...run.skipped.map((s) => `<li><code>${esc(s.action)}</code>: ${esc(s.reason)}</li>`),
@@ -197,6 +210,7 @@ export function renderReport({ run, lock, project, command = ME, review, framewo
     ...(run.blocked ?? []).map((s) => `<li>Anything that needs <code>${esc(s)}</code>: it's outside Sentinly's copy of the app, so the copy was kept from it</li>`),
     ...(run.unwatched ?? []).map((s) => `<li>What <code>${esc(s)}</code> does: your app ran it, and Sentinly only watches Node.js code</li>`),
     ...(run.partly ?? []).map((s) => `<li><code>${esc(s.action)}</code>, only in part: ${esc(s.reason)}</li>`),
+    ...withTooDeep(entries).map((e) => `<li><code>${esc(e.action)}</code>: the JSON it answers with is nested too deep to read, so who else gets something from it couldn't be told. Try it by hand.</li>`),
     ...withNothingShown(entries).map((e) => `<li><code>${esc(e.action)}</code>: a new record had nothing in it to see, not even for its owner, so who else can read it wasn't checked. Try it by hand on a record that has some.</li>`),
     ...withoutEffect(entries).map((e) => `<li><code>${esc(e.action)}</code>: no effect to check. ${esc(checkedText(e))} ${esc(hint(e, framework))}</li>`),
     ...[...new Map(run.tries.filter((t) => t.result === "skipped").map((t) => [`${t.action}|${t.reason}`, t])).values()].map(
@@ -276,7 +290,7 @@ a { color: var(--accent); }
 .headline .project { color: #b9b0ff; overflow-wrap: anywhere; }
 .headline p { margin: 0; opacity: .8; }
 .verdict { display: inline-flex; align-items: center; gap: 8px; padding: 6px 12px; border-radius: 99px; font-weight: 600; font-size: 13px; margin-bottom: 12px; }
-.verdict.bad { background: rgba(229,72,77,.18); color: #ffb4b6; } .verdict.ok { background: rgba(48,164,108,.2); color: #9ee6be; }
+.verdict.bad { background: rgba(229,72,77,.18); color: #ffb4b6; } .verdict.ok { background: rgba(48,164,108,.2); color: #9ee6be; } .verdict.part { background: rgba(245,165,36,.18); color: #ffd38a; }
 .verdict i { width: 8px; height: 8px; border-radius: 50%; background: currentColor; box-shadow: 0 0 0 4px rgba(255,255,255,.08); }
 .meter { background: rgba(255,255,255,.08); border-radius: 12px; padding: 14px; backdrop-filter: blur(4px); }
 .meter .label { display: flex; justify-content: space-between; font-size: 12px; opacity: .8; margin-bottom: 8px; }
@@ -448,9 +462,9 @@ ${review ? '<div class="reviewbar">Review mode: mark each entry Expected or Wron
     </div>
     <div class="headline">
       <div>
-        <div class="verdict ${groups.length ? "bad" : "ok"}"><i></i>${esc(verdictLine)}</div>${guesses.length ? `<a class="verdict" href="#assumptions"><i></i>${guesses.length} guess${guesses.length === 1 ? "" : "es"} to check${unsure ? `, ${unsure} unsure` : ""}</a>` : ""}
+        <div class="verdict ${groups.length ? "bad" : short ? "part" : "ok"}"><i></i>${esc(verdictLine)}</div>${guesses.length ? `<a class="verdict" href="#assumptions"><i></i>${guesses.length} guess${guesses.length === 1 ? "" : "es"} to check${unsure ? `, ${unsure} unsure` : ""}</a>` : ""}
         <h1>Who can do what in ${project ? `<span class="project">${esc(project.name)}</span>` : "your app"}</h1>
-        <p>Sentinly signed in as every kind of user, tried every action on their own and others' records, and wrote down what got through.</p>
+        <p>Sentinly signed in as every kind of user, ${run.gone ? "tried actions on their own and others' records until the app stopped answering" : "tried every action on their own and others' records"}, and wrote down what got through.</p>
       </div>
       <div class="meter">
         <div class="label"><span>All ${entries.length} results</span><span>${counts.red} risky · ${counts.yellow} need a look</span></div>
@@ -495,7 +509,9 @@ ${
 <ol class="findings" id="findinglist">
 ${findingCards.join("\n")}
 </ol>`
-    : `<div class="empty">Nothing looks risky. Every red rule passed.${unplaced ? ` But ${unplaced} of your routes ${unplaced === 1 ? "wasn't" : "weren't"} tried, as Sentinly can't tell where ${unplaced === 1 ? "it is" : "they are"}. They're under “Not tried”, with how to have them tried.` : ""}</div>`
+    : short
+      ? `<div class="empty">Nothing looks risky so far, but this run isn't complete: ${esc(short)}. ${run.gone ? "What came after that wasn't tried." : "Sentinly can't tell what that did."} It's under “Not checked”.${unplaced ? ` ${unplaced} of your routes ${unplaced === 1 ? "wasn't" : "weren't"} tried either.` : ""}</div>`
+      : `<div class="empty">Nothing looks risky. Every red rule passed.${unplaced ? ` But ${unplaced} of your routes ${unplaced === 1 ? "wasn't" : "weren't"} tried, as Sentinly can't tell where ${unplaced === 1 ? "it is" : "they are"}. They're under “Not tried”, with how to have them tried.` : ""}</div>`
 }
 </div></section>
 
@@ -586,7 +602,7 @@ ${review ? `<script type="application/json" id="review">${scriptJson({ token: re
     if (d.rule) kv(dl, "Rule", d.rule);
     if (d.checked) kv(dl, "Before and after", d.checked);
     kv(dl, "Target", d.target + (d.pass !== "main" ? " (" + d.pass.replace(/_/g, " ") + ")" : ""));
-    kv(dl, "Answer", d.status === null ? d.result : d.status + " (" + d.result + ")");
+    kv(dl, "Answer", d.answer);
     if (d.fields.length) kv(dl, "Fields returned", d.fields.join(", "));
     if (d.theirs.length || d.leaks.length) kv(dl, "Others' data in it", (d.theirs.length ? d.theirs : d.leaks).join(", "));
     if (d.notes.length) kv(dl, "Notes", d.notes.join(", ").replace(/_/g, " "));

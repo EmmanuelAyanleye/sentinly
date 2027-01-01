@@ -6,6 +6,7 @@ import { templatePath } from "../actions/har.js";
 import { makeAction, type Method } from "../actions/types.js";
 import type { Session, TestAccount } from "../auth/accounts.js";
 import { fillPath, fillValue, readField } from "../auth/template.js";
+import { readJson } from "../http.js";
 import { endsOwnAccount, MainPass, SIGNED_OUT, type Caller, type RecordRef } from "./main-pass.js";
 import type { Try } from "./results.js";
 
@@ -87,7 +88,7 @@ export function variantsFor(method: string, onRecord: boolean, id?: string | num
 const b64 = (obj: unknown) => Buffer.from(JSON.stringify(obj)).toString("base64url");
 const unb64 = (s: string): unknown => {
   try {
-    return JSON.parse(Buffer.from(s, "base64url").toString("utf8"));
+    return readJson(Buffer.from(s, "base64url").toString("utf8")).json;
   } catch {
     return undefined;
   }

@@ -9,6 +9,7 @@ import type { LockEntry } from "../lock/entries.js";
 import { article, partsOf } from "../report/hints.js";
 import type { RunResult } from "../run/engine.js";
 import type { Try } from "../run/results.js";
+import { block } from "./markdown.js";
 
 export interface StepLine {
   /** In words. */
@@ -124,6 +125,8 @@ const join = (parts: Array<string | Filled>): Array<string | Filled> =>
   parts.reduce<Array<string | Filled>>((all, p) => (typeof p === "string" && typeof all.at(-1) === "string" ? [...all.slice(0, -1), `${all.at(-1) as string}${p}`] : [...all, p]), []);
 
 const PASSWORD = "Example-pass-1";
+/** Sentinly ran it all in Docker. Whoever follows the steps doesn't. */
+const RUNS_ITS_CODE = "runs the project's own code on your computer, outside Docker. Only do that if you trust it.";
 
 /** A finding in an API. */
 export function apiSteps({ config: text, result, entry, found, install }: StepsInput): Steps {
@@ -137,7 +140,7 @@ export function apiSteps({ config: text, result, entry, found, install }: StepsI
   const url = (config.app?.url ?? "http://localhost:3000").replace(/\/+$/, "");
   const cd = config.start?.folder && config.start.folder !== "." ? [`cd ${/^[\w./-]+$/.test(config.start.folder) ? config.start.folder : quote(config.start.folder)}`] : [];
   lines.push({
-    say: `Start the app, with an empty database${config.start?.settings === "stand-in" ? " and any values for the settings it asks for" : ""}. Here it's at ${url}.`,
+    say: `Start the app, with an empty database${config.start?.settings === "stand-in" ? " and any values for the settings it asks for" : ""}. Here it's at ${url}. ${install.length ? "Installing the packages and starting the app" : "Starting the app"} ${RUNS_ITS_CODE}`,
     code: [...install, ...cd, ...(config.start?.prepare ? [config.start.prepare] : []), config.start?.command ?? "npm start"].join("\n"),
     start: true,
   });
@@ -298,7 +301,7 @@ export function jobSteps(s: Shown, rules: string, install: string[]): Steps {
   const post = (writes: object[], as: string) => `curl -s -w ${quote("\\n%{http_code}\\n")} -X POST "$DB:commit" -H ${as} -H 'Content-Type: application/json' -d ${quote(JSON.stringify({ writes }))}`;
   const idOf = (path: string) => path.split("/").at(-1)!;
   const placeOf = (path: string) => path.split("/").slice(0, -1).join("/");
-  const lines: StepLine[] = [{ say: `Install the functions' packages, and start Firestore's emulator with ${rules}. Here it's at localhost:8080.`, code: [...install, "npx firebase-tools emulators:start --only firestore --project demo-test"].join("\n"), start: true }];
+  const lines: StepLine[] = [{ say: `Install the functions' packages, and start Firestore's emulator with ${rules}. Here it's at localhost:8080. ${install.length ? "Installing the packages, and running a function further down," : "Running a function further down"} ${RUNS_ITS_CODE}`, code: [...install, "npx firebase-tools emulators:start --only firestore --project demo-test"].join("\n"), start: true }];
   lines.push({ say: s.needs.length ? `Put ${s.needs.map((d) => d.path).join(" and ")} in the database, past the rules.` : "Say where the database is.", code: [`DB=${quote(`http://localhost:8080/v1/${STEPS_ROOT}`)}`, ...(s.needs.length ? [post(s.needs.map((d) => d.write!), "'Authorization: Bearer owner'")] : [])].join("\n") });
   const add = (d: Doc, name: string, what: string) => {
     const uid = idOf(d.path);
@@ -350,4 +353,4 @@ export function ruleSteps({ entry, found, install = [] }: Pick<StepsInput, "entr
 }
 
 export const stepsToText = (steps: Steps): string =>
-  steps.lines.map((l, i) => `${i + 1}. ${l.say}${l.code ? `\n\n   \`\`\`bash\n${l.code.split("\n").map((c) => `   ${c}`).join("\n")}\n   \`\`\`\n` : ""}`).join("\n");
+  steps.lines.map((l, i) => `${i + 1}. ${l.say}${l.code ? `\n\n${block(l.code, "bash").split("\n").map((c) => `   ${c}`).join("\n")}\n` : ""}`).join("\n");

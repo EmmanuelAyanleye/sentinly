@@ -5,7 +5,7 @@ import { parseConfig } from "../src/config/load.js";
 import { buildEntries, type LockEntry } from "../src/lock/entries.js";
 import { makeLock } from "../src/lock/file.js";
 import { hint, sentence, thingOf } from "../src/report/hints.js";
-import { BLIND_SPOTS, esc, FEEDBACK_URL, renderReport, requestText } from "../src/report/page.js";
+import { answerText, BLIND_SPOTS, esc, FEEDBACK_URL, renderReport, requestText } from "../src/report/page.js";
 import { projectName } from "../src/report/project.js";
 import type { RunResult } from "../src/run/engine.js";
 import type { Try } from "../src/run/results.js";
@@ -47,6 +47,39 @@ function run(tries: Try[], skipped: RunResult["skipped"] = []): RunResult {
 }
 
 const entry = (over: Partial<LockEntry>): LockEntry => ({ ...buildEntries([t({})], config)[0]!, ...over });
+
+describe("a run that isn't complete", () => {
+  const page = (over: Partial<RunResult>, tries: Try[] = [t({ target: "own", leaks: [] }), t({ action: "GET /api/me", target: "none", leaks: [] })]) => {
+    const r = { ...run(tries), ...over };
+    return renderReport({ run: r, lock: makeLock(config, buildEntries(r.tries, config)) });
+  };
+  const badge = (html: string) => /<div class="verdict (\w*)"><i><\/i>([^<]*)</.exec(html)!.slice(1);
+  const box = (html: string) => /<div class="empty">([^<]*)/.exec(html)![1];
+  const covers = (html: string) => /<b>(\d+)%<\/b><span>of actions tried/.exec(html)![1];
+
+  it("says nothing of the kind when it is", () => {
+    expect([badge(page({})), box(page({})), covers(page({}))]).toEqual([["ok", "Nothing looks risky"], "Nothing looks risky. Every red rule passed.", "100"]);
+  });
+
+  it("says so in the badge and the findings when the app stopped, and counts only what was tried to the end", () => {
+    const gone = "GET /api/me got no answer within 10 seconds, and nothing after it got an answer either";
+    const html = page({ gone }, [t({ target: "own", leaks: [] }), t({ action: "GET /api/me", target: "none", leaks: [] }), t({ action: "GET /api/me", role: "staff", caller: "staff 1", target: "none", result: "skipped", status: undefined, reason: gone, leaks: [] })]);
+    expect(badge(html)).toEqual(["part", "Nothing looks risky so far, but the app stopped answering before the end"]);
+    expect(box(html)).toBe("Nothing looks risky so far, but this run isn't complete: the app stopped answering before the end. What came after that wasn't tried. It's under “Not checked”.");
+    expect(covers(html)).toBe("50");
+    expect(html).not.toMatch(/Every red rule passed|tried every action/);
+    expect(html).toContain(esc(gone));
+    // What it did find is still a finding.
+    expect(badge(page({ gone }, [t({})]))).toEqual(["bad", "1 finding to fix, and the app stopped answering before the end"]);
+  });
+
+  it("says so when one request got no answer", () => {
+    const html = page({ unanswered: [{ action: "DELETE /api/bookings/{id}", who: "customer 1", whose: "customer 2", why: "no answer within 10 seconds", readBack: "gone" }] });
+    expect(badge(html)).toEqual(["part", "Nothing looks risky so far, but 1 request got no answer"]);
+    expect(box(html)).not.toMatch(/Every red rule/);
+    expect(html).toContain("No answer to DELETE /api/bookings/{id} as customer 1, on a record of customer 2: no answer within 10 seconds. Reading that record again as its owner, it was gone, so there may be a hole in it");
+  });
+});
 
 describe("sentences and fixes", () => {
   it("says who did what to whose record, in plain words", () => {
@@ -112,6 +145,18 @@ describe("the report page", () => {
     const data = /<script type="application\/json" id="data">([\s\S]*?)<\/script>/.exec(html)![1]!;
     expect(data).not.toContain("<");
     expect(Object.keys(JSON.parse(data))).toHaveLength(lock.entries.length);
+  });
+
+  it("shows the answer of each one, and what became of the record where there was none", () => {
+    const none = { result: "allowed", status: undefined, readBack: "gone" } as unknown as LockEntry;
+    expect(answerText(none)).toBe("none, and reading the record back showed it was gone");
+    expect(answerText({ ...none, readBack: "changed" })).toBe("none, and reading the record back showed it was changed");
+    expect(answerText({ ...none, result: "error" })).toBe("error");
+    expect(answerText({ result: "denied", status: 404, readBack: "unchanged" })).toBe("404 (denied)");
+    const page = renderReport({ run: run(tries), lock: makeLock(config, lock.entries.map((e) => (e.colour === "red" ? { ...e, ...none } : e))) });
+    const data = JSON.parse(/<script type="application\/json" id="data">([\s\S]*?)<\/script>/.exec(page)![1]!) as Record<string, { answer: string }>;
+    expect(data[lock.entries.find((e) => e.colour === "red")!.id]!.answer).toBe(answerText(none));
+    expect(page).toContain('kv(dl, "Answer", d.answer);');
   });
 
   it("shows the summary, the findings with replay commands, the grid and the not-checked list", () => {

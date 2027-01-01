@@ -2,7 +2,7 @@
 // refuses any write that doesn't echo it in a header. Sentinly fetches one for signed out
 // and one for each account, so a refusal means "not allowed", never "no token".
 import type { AuthConfig } from "../config/schema.js";
-import { HttpClient, joinUrl } from "../http.js";
+import { HttpClient, joinUrl, whyUnread } from "../http.js";
 import { rememberHeaders, snippet } from "../secrets.js";
 import { readField, splitAction } from "./template.js";
 
@@ -47,7 +47,7 @@ export async function fetchCsrf(http: HttpClient, appUrl: string, csrf: CsrfConf
   const cookies = mergeCookies(cookie, setCookies(res.headers));
   const token = csrf.field !== undefined ? readField(res.json, csrf.field) : new Map(pairs(cookies)).get(csrf.cookie!);
   if (typeof token !== "string" || token === "") {
-    throw new CsrfError(csrf.field !== undefined ? `${csrf.from} answered without a "${csrf.field}" field for the CSRF token` : `${csrf.from} didn't set the "${csrf.cookie}" cookie for the CSRF token`);
+    throw new CsrfError(csrf.field !== undefined ? `${csrf.from} answered without a "${csrf.field}" field for the CSRF token${whyUnread(res)}` : `${csrf.from} didn't set the "${csrf.cookie}" cookie for the CSRF token`);
   }
   return { cookie: cookies, token };
 }

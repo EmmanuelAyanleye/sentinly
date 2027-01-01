@@ -115,6 +115,7 @@ export interface Tried {
   status: number;
   text: string;
   json: unknown;
+  tooDeep?: number;
 }
 
 const leftOut = Symbol("left out");

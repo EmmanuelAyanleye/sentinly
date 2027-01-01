@@ -2,13 +2,14 @@
 // the test left them, and so does whether it's a hole. The developer reads all of it before it goes anywhere.
 import { z } from "zod";
 import type { Draft, Place } from "../contribute/draft.js";
+import { outsideBlocks } from "../contribute/markdown.js";
 import { clean } from "../contribute/text.js";
 import type { Ai } from "./ask.js";
 import { filesAbout } from "./setup.js";
 
-const outsideCode = (text: string): string => text.replace(/```[\s\S]*?```/g, "").replace(/`[^`\n]*`/g, "");
+const outsideCode = (text: string): string => outsideBlocks(text).lines.join("\n").replace(/(`+)(?!`)[^\n]*?(?<!`)\1(?!`)/g, "");
 /** Nothing in a report that leads somewhere, calls somebody or loads something. A closed block of code is code. */
-const isPlain = (text: string): boolean => (text.match(/```/g) ?? []).length % 2 === 0 && !/https?:\/\/|www\.|!\[|\]\(|<\/?[a-z!]|(^|\s)@[\w-]+/i.test(outsideCode(text));
+const isPlain = (text: string): boolean => outsideBlocks(text).open === undefined && !/https?:\/\/|www\.|!\[|\]\(|<\/?[a-z!]|(^|\s)@[\w-]+/i.test(outsideCode(text));
 const words = (most: number) => z.string().trim().min(10).max(most).refine(isPlain, "no links, HTML or @names outside code");
 
 const WORDS = z.object({ wrong: words(400).refine((t) => !t.includes("\n"), "one paragraph"), matters: words(1200), fix: words(4000) });

@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 import { parse } from "yaml";
 import type { LoadedConfig } from "../config/load.js";
 import { assertLocalAddress } from "../config/safety.js";
-import { HttpClient, joinUrl } from "../http.js";
+import { HttpClient, joinUrl, sayDepth } from "../http.js";
 import { makeAction, METHODS, type Action, type Method, type Schema } from "./types.js";
 
 export class OpenApiError extends Error {}
@@ -29,6 +29,7 @@ export async function loadOpenApi(loaded: LoadedConfig, http: HttpClient, source
     assertLocalAddress(url);
     const res = await http.request("GET", url);
     if (res.status < 200 || res.status > 299) throw new OpenApiError(`${url} answered ${res.status}`);
+    if (res.tooDeep) throw new OpenApiError(`${url} is ${sayDepth(res.tooDeep)}`);
     doc = res.json ?? parse(res.text);
   } else {
     try {

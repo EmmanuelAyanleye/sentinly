@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { findingOf, placesIn } from "../contribute/report.js";
+import { sayGone, sayUnanswered } from "../copy/run.js";
 import { pullText, pullTitle } from "../contribute/pull.js";
 import { lookAt, withTests, type ContributeOptions } from "../contribute/run.js";
 import { changedSince, ContributeError, printOf, repoAt, untracked } from "../contribute/source.js";
@@ -12,7 +13,7 @@ import type { Tested } from "../contribute/test.js";
 import { clean } from "../contribute/text.js";
 import { holeIn, judge, rowsFor, sayOthers, sentOf, type After, type Judged, type Row } from "../contribute/verify.js";
 import { againOn, withJobs, type SavedJob } from "../contribute/jobs.js";
-import { entryKey, type LockEntry } from "../lock/entries.js";
+import { entryKey, gaveNoAnswer, type LockEntry } from "../lock/entries.js";
 import { listed } from "../report/hints.js";
 import type { RunResult } from "../run/engine.js";
 import { plain } from "../said.js";
@@ -78,24 +79,31 @@ export async function runVerify(n: string, options: ContributeOptions = {}): Pro
     const first = beside(await test(input, { log: detail, detail, ...(hooks.ask ? { ask: hooks.ask } : {}) }), 0);
     let judged: Judged;
     let latest = first;
-    if (holeIn(found, as(first), sent, gone) === "open") judged = { hole: "open", opened: [], broken: [], smaller: [] };
+    if (holeIn(found, as(first), sent, gone) === "open") judged = { hole: "open", opened: [], broken: [], unsure: [], smaller: [] };
     else {
       log("Trying it all again on a fresh copy, to be sure");
       latest = beside(await test(input, { log: detail, detail }), 1);
       judged = judge(found, entries, [as(first), as(latest)], proofOf(first, latest), sent, gone);
     }
-    const passed = judged.hole === "closed" && !judged.opened.length && !judged.broken.length;
+    // Whatever else opened or broke, nobody saw it.
+    const stopped = first.result.gone ?? latest.result.gone;
+    if (stopped) judged.unsure.push(sayGone(stopped));
+    // Those that got none before the fix either aren't the fix's doing.
+    const silent = new Set([...(before.unanswered ?? []).map((u) => u.action), ...entries.flat().filter(gaveNoAnswer).map((e) => e.action)]);
+    const unanswered = [...(first.result.unanswered ?? []), ...(latest.result.unanswered ?? [])].filter((u) => !silent.has(u.action) && !(judged.hole !== "closed" && found.entries.some((e) => e.action === u.action)));
+    judged.unsure.push(...new Set(unanswered.map((u) => `A request got no answer: ${sayUnanswered(u)}.`)));
+    const passed = judged.hole === "closed" && !judged.opened.length && !judged.broken.length && !judged.unsure.length;
     const outcome: VerifyOutcome = {
       n: report.n,
       repo: plain(repo.name),
       sentence: report.sentence,
       passed,
       ...clean(judged),
-      rows: clean(rowsFor(found, before, latest.result, sent.length ? latest.result.again : undefined)),
+      rows: clean(rowsFor(found, before, latest.result, sent.length ? latest.result.again : undefined, judged.owner)),
       tried: { actions: latest.result.actions.length, tries: latest.result.tries.filter((t) => t.result !== "skipped").length },
       untracked: left,
       print,
-      exit: passed ? 0 : judged.hole === "untested" && !judged.opened.length && !judged.broken.length ? 2 : 1,
+      exit: passed ? 0 : judged.hole === "untested" && !judged.opened.length && !judged.broken.length && !judged.unsure.length ? 2 : 1,
     };
     saveBeside(folder, savedAs(report.n), JSON.stringify(outcome, null, 2) + "\n");
     return outcome;
@@ -117,6 +125,7 @@ export function formatVerify(o: VerifyOutcome): string {
   if (o.hole === "untested") lines.push("", "The request that showed it couldn't be sent again, or its answer doesn't show any more what it did. A field that's only left out of the answers can still be saved. Check that part yourself.");
   if (o.opened.length) lines.push("", `${o.opened.length === 1 ? "Something" : `${o.opened.length} things`} opened that ${o.opened.length === 1 ? "wasn't" : "weren't"} there before:`, ...o.opened.map((s) => `  - ${s}`));
   if (o.broken.length) lines.push("", `${o.broken.length === 1 ? "Something" : `${o.broken.length} things`} stopped working:`, ...o.broken.map((s) => `  - ${s}`));
+  if (o.unsure.length) lines.push("", "Sentinly can't tell whether this still works, so it doesn't pass your fix:", ...o.unsure.map((s) => `  - ${s}`), ...(o.unsure.some((s) => /^A/.test(s)) ? ["  Try it yourself, as the one it belongs to."] : []));
   if (o.smaller.length) lines.push("", "New, and not a hole by itself:", ...o.smaller.map((s) => `  - ${s}`));
   if (o.passed) lines.push("", `Everything else was tried too, ${o.tried.actions} actions, twice. ${sayOthers(o.removed)}.`, `For the pull request's text: ${ME} contribute pr ${o.n}`);
   else if (o.exit === 1) lines.push("", `Change the fix and run this again: ${ME} contribute verify ${o.n}`);
@@ -143,7 +152,7 @@ export function runPr(n: string, options: Pick<ContributeOptions, "cwd" | "home"
   const verify = `${ME} contribute verify ${report.n}`;
   if (!checked) throw new ContributeError(`Your fix for finding ${report.n} hasn't been checked yet. Run this first: ${verify}`);
   if (checked.print !== lookAt(repo.root).print) throw new ContributeError(`The code has changed since your fix was checked. Check it again: ${verify}`);
-  if (!checked.passed) throw new ContributeError(`The last check of your fix didn't pass. Change it and run this again: ${verify}`);
+  if (!checked.passed) throw new ContributeError(`The last check of your fix didn't pass, or couldn't tell. Change it and run this again: ${verify}`);
 
   const files = changedSince(repo.root, last!.commit);
   const text = clean(pullText({ draft: report.draft, mark: report.mark, rows: checked.rows, ...(files ? { files } : {}), tried: checked.tried, ...(checked.removed ? { removed: checked.removed } : {}), version: version(), commit: last!.commit, firebase: last!.firebase }));

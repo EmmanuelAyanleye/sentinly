@@ -35,6 +35,18 @@ const ABOUT = /^(has|is|needs|no)_|(type|kind|name|count|used|left|limit|total|s
 const BESIDE = /^(id|label|title|note|description|email|user\w*|owner|by|scopes?|roles?|status|state|active|enabled|device|platform|browser|os|ip|location|provider|issuer|audience|algo\w*|rounds|iterations|cost|version|created|updated|changed|issued|rotated|last_?(4|four|used|changed|seen)|prefix|strength|policy|rules?|min\w*|max\w*|url)$|(created|updated|changed|issued|rotated)/i;
 
 /**
+ * Is this field a password, its hash or its salt, going by the names in the answer? "hash" by itself can be a file's
+ * or a payment's, so it only counts right beside a person's sign-in.
+ */
+export function isNobodys(field: string, all: string[]): boolean {
+  const cut = field.lastIndexOf(".") + 1;
+  const [where, name] = [field.slice(0, cut), field.slice(cut)];
+  if (ABOUT.test(name)) return false;
+  if (PASSWORD.test(name) || /(^|_)salt$|Salt$/.test(name)) return true;
+  return name.toLowerCase() === "hash" && all.some((f) => f.startsWith(where) && /^(salt|passw(or)?d\w*|e-?mail|user_?name|login)$/i.test(f.slice(cut)));
+}
+
+/**
  * Private-looking values anywhere in a JSON answer. A null, a yes or no, or a word too short to be a
  * key isn't one. Inside something named like a secret, every value is: tokens: { access, refresh }.
  */

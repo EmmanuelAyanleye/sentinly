@@ -16,7 +16,8 @@ import { configFrom, explore, ExploreError, needsSignIn, StopError } from "../co
 import { cantGuard } from "../copy/scripts.js";
 import { apiIn, findApi, withoutServer, type ApiProject } from "../copy/project.js";
 import { startFolder } from "../copy/folder.js";
-import { copyLimits } from "../copy/run.js";
+import { copyLimits, withWhatItPrinted } from "../copy/run.js";
+import { RequestError } from "../http.js";
 import { publicGuesser } from "../copy/public.js";
 import { settingsFor, writeSettings } from "../copy/settings.js";
 import { readProject } from "../firebase/check.js";
@@ -80,7 +81,8 @@ export interface AutoOutcome {
   /** What --fix and --right saved, in sentences. */
   saved?: string[];
   report: string;
-  exit: 0 | 1;
+  /** 2 when the app stopped answering before the end, and there's nothing else to say. */
+  exit: 0 | 1 | 2;
 }
 
 export async function askInTerminal(question: string): Promise<string> {
@@ -164,6 +166,7 @@ async function workOutApp(dir: string, project: ApiProject, options: AutoOptions
           if (copy.problem()) throw new UnguardedError(copy.problem());
           return { found, command, standIn };
         } catch (err) {
+          withWhatItPrinted(err, copy);
           throw copy.problem() ? new UnguardedError(copy.problem()) : err;
         } finally {
           await copy.stop();
@@ -172,8 +175,8 @@ async function workOutApp(dir: string, project: ApiProject, options: AutoOptions
         if (err instanceof NotStartedError) throw new AutoError(`${err.message}.\nNothing was started or changed. ${GUIDED}`);
         if (err instanceof StopError) throw new AutoError(`${err.message}. Nothing of yours was changed. Run Sentinly with a newer Node, or use its single-file download, which has one inside: https://github.com/EmmanuelAyanleye/sentinly/releases/latest`);
         if (err instanceof UnguardedError) throw new AutoError(`${err.message}. ${GUIDED}`);
-        if (!(err instanceof CopyError || err instanceof ExploreError)) throw err;
-        (err instanceof ExploreError ? started : problems).push(err.message);
+        if (!(err instanceof CopyError || err instanceof ExploreError || err instanceof RequestError)) throw err;
+        (err instanceof CopyError ? problems : started).push(err.message);
         detail(err.message);
       } finally {
         for (const name of unwatchedIn(files)) unwatched.add(name);
@@ -337,7 +340,7 @@ async function startFirebase(dir: string, project: FirebaseProject, options: Aut
     if (err instanceof EmulatorError) rmSync(path, { force: true });
     throw err;
   }
-  return { kind: "map", map, copy: true, firebase: true, assumptions: map.assumptions, report: map.report, exit: 0 };
+  return { kind: "map", map, copy: true, firebase: true, assumptions: map.assumptions, report: map.report, exit: map.result.gone ? 2 : 0 };
 }
 
 const needsDatabase = (database: string): string =>
@@ -391,7 +394,7 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
       return { kind: "check", check, ...where, assumptions: check.assumptions, report: check.report, exit: check.exit };
     }
     const map = await runMap({ ...shared, ...(options.again ? { again: options.again } : {}), decide });
-    return { kind: "map", map, ...where, assumptions: map.assumptions, report: map.report, exit: 0 };
+    return { kind: "map", map, ...where, assumptions: map.assumptions, report: map.report, exit: map.result.gone ? 2 : 0 };
   }
 
   if (corrections) throw new FixError(`There's nothing to correct yet: Sentinly hasn't mapped this app. Run ${ME} first.`);
@@ -412,7 +415,7 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
   writeFileSync(path, HEADER + stringify(configFrom(project, { command, standIn }, found, guessRoles(found.roles)), { lineWidth: 0 }));
   log(`Trying every action as two of each kind of user (${found.roles.join(", ")}) and as someone signed out`);
   const map = await runMap({ cwd: dir, env, log: detail, force: true, ...(options.keepAnswers ? { keepAnswers: true } : {}), decide: settlePublic({ first: true, ask: options.yes ? undefined : options.ask, log }) });
-  return { kind: "map", map, copy: true, assumptions: map.assumptions, report: map.report, exit: 0 };
+  return { kind: "map", map, copy: true, assumptions: map.assumptions, report: map.report, exit: map.result.gone ? 2 : 0 };
 }
 
 const many = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : one.endsWith("s") ? "es" : "s"}`;
@@ -436,10 +439,10 @@ const unplaced = (skipped: Array<{ reason: string }>): string[] => {
   return n ? [`But ${n} of your routes ${n === 1 ? "wasn't" : "weren't"} tried, as Sentinly can't tell where ${n === 1 ? "it is" : "they are"}. The report says how to have ${n === 1 ? "it" : "them"} tried.`] : [];
 };
 
-function sayRisky(entries: LockEntry[], assumptions: Assumption[], skipped: Array<{ reason: string }>): string[] {
+function sayRisky(entries: LockEntry[], assumptions: Assumption[], skipped: Array<{ reason: string }>, { gone, unanswered }: Pick<RunResult, "gone" | "unanswered">): string[] {
   const red = entries.filter((e) => e.colour === "red");
   // Clean only because of a guess isn't clean yet.
-  if (!red.length) return [assumptions.some((a) => a.by === "guess" && a.hides) ? "Nothing looks risky, as long as Sentinly's guesses are right." : "Nothing looks risky.", ...unplaced(skipped)];
+  if (!red.length) return [!gone && !unanswered?.length && assumptions.some((a) => a.by === "guess" && a.hides) ? "Nothing looks risky, as long as Sentinly's guesses are right." : gone ? "Nothing looks risky so far, but Sentinly didn't get to everything." : unanswered?.length ? "Nothing looks risky so far, but not every request got an answer." : "Nothing looks risky.", ...unplaced(skipped)];
   if (red.some((e) => e.op)) {
     const groups = groupFindings(red);
     return ["", `${many(groups.length, "thing")} look${groups.length === 1 ? "s" : ""} risky:`, ...groups.slice(0, 10).map((list) => `  ✗ ${ruleSentence(list)}${list[0]!.rule ? ` (${ruleAt(list[0]!)})` : ""}`), ...(groups.length > 10 ? [`  … and ${groups.length - 10} more, in the report`] : [])];
@@ -458,7 +461,7 @@ export function formatAuto(o: AutoOutcome): string {
   const guesses = sayAssumptions(o.assumptions);
   if (o.kind === "check") {
     // After a correction, what's risky now is the news. Otherwise it's only what changed.
-    const now = o.saved ? [...sayRisky(o.check!.now, o.assumptions, o.check!.result.skipped), ""] : [];
+    const now = o.saved ? [...sayRisky(o.check!.now, o.assumptions, o.check!.result.skipped, o.check!.result), ""] : [];
     return [...now, formatCheck(o.check!), ...(o.copy ? [] : [own]), ...guesses].join("\n").replace(/^\n+/, "");
   }
   const { result, written } = o.map!;
@@ -466,7 +469,7 @@ export function formatAuto(o: AutoOutcome): string {
   const yellow = entries.filter((e) => e.colour === "yellow");
   const lines = ["", `${many(result.actions.length, "action")} tried in ${many(result.tries.filter((t) => t.result !== "skipped").length, "way")}.`];
   if (o.firebase && !result.actions.length) lines.push("Your rules don't let anybody do anything, and your code doesn't use any collection Sentinly could find, so there was nothing to try.");
-  else lines.push(...sayRisky(entries, o.assumptions, result.skipped));
+  else lines.push(...sayRisky(entries, o.assumptions, result.skipped, result));
   const looks = groupFindings(yellow).length;
   if (looks) lines.push(`${many(looks, "thing")} worth a look, in the report.`);
   const quiet = withoutEffect(entries).length;

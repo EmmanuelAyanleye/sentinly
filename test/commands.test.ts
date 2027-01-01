@@ -2,6 +2,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 import { ApproveError, formatApprove, runApprove } from "../src/commands/approve.js";
+import type { LockEntry } from "../src/lock/entries.js";
 import { CheckError, formatCheck, runCheck } from "../src/commands/check.js";
 import { runMap } from "../src/commands/map.js";
 import { formatReplay, runReplay } from "../src/commands/replay.js";
@@ -113,6 +114,27 @@ describe("sentinly check and approve", () => {
     expect(outcome.from).toMatch(/^sentinly map, /);
     expect(formatApprove(outcome)).toContain("already matches the last sentinly map");
     expect((await runCheck(opts(dir))).exit).toBe(0);
+  });
+
+  it("--all leaves a risky one that wasn't tested as it was, and its id still approves it", async () => {
+    const dir = await mapped();
+    const proposed = join(dir, "sentinly", "runs", "proposed.lock");
+    const path = join(dir, "sentinly", "sentinly.lock");
+    const [red, green] = ["red", "green"].map((c) => lockOf(dir).entries.find((e) => e.colour === c)!);
+    await runCheck(opts(dir));
+    const untested = (e: LockEntry): LockEntry => ({ ...e, result: "skipped", colour: "grey", why: "not tried" });
+    writeFileSync(proposed, readFileSync(path, "utf8").split("\n").map((l) => {
+      const e = [red, green].find((x) => l.includes(`"id":"${x!.id}"`));
+      return e ? JSON.stringify(untested(e)) + (l.endsWith(",") ? "," : "") : l;
+    }).join("\n"));
+    const all = runApprove({ all: true, ...opts(dir) });
+    expect([all.approved.map((a) => a.id), all.left.map((e) => e.id)]).toEqual([[green!.id], [red!.id]]);
+    expect(formatApprove(all)).toMatch(new RegExp(`Left 1 as it was\\. It was risky before, and the last run got no answer about it or didn't try it:\\n  ${red!.id}  red`));
+    expect(formatApprove(all)).not.toContain("not approved yet");
+    expect(lockOf(dir).entries.find((e) => e.id === red!.id)!.colour).toBe("red");
+    expect(formatApprove(runApprove({ all: true, ...opts(dir) }))).toMatch(/^Left 1 as it was/);
+    expect(runApprove({ ids: [red!.id], ...opts(dir) }).approved).toHaveLength(1);
+    expect(lockOf(dir).entries.find((e) => e.id === red!.id)!.colour).toBe("grey");
   });
 
   it("only approves ids it knows, and says what to do with none", async () => {

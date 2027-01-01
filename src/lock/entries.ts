@@ -4,9 +4,10 @@ import { createHash } from "node:crypto";
 import { compareActions, shapeOf } from "../actions/types.js";
 import { splitAction } from "../auth/template.js";
 import type { Config } from "../config/schema.js";
-import { ANY_PAGE } from "../run/answers.js";
+import { ANY_PAGE, TOO_DEEP } from "../run/answers.js";
 import { sameField } from "../run/owned.js";
 import type { Checked, Holds, ReadBack, ResultClass, RuleRef, Try } from "../run/results.js";
+import { gotIn, type GotFields } from "../run/things.js";
 
 export type Colour = "red" | "yellow" | "expected" | "green" | "grey";
 export type Verdict = "unreviewed" | "expected" | "wrong";
@@ -42,6 +43,12 @@ export interface LockEntry {
   readBack?: ReadBack;
   /** Kept by contribute only: whose things were in what a read answered. */
   holds?: Holds;
+  /** The same: which thing of theirs each field came from. */
+  got?: GotFields;
+  /** The same, for three of the caller's own records as soon as they were made. */
+  fresh?: Try["fresh"];
+  /** What became of another record of theirs, when they wrote to one. */
+  beside?: Try["beside"];
   flaky?: boolean;
   colour: Colour;
   /** Why it has its colour, in a few words. */
@@ -118,6 +125,10 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
     const { colour } = colourOf({ ...e, result: "allowed" }, ctx);
     return colour === "red" || colour === "yellow" ? { colour: "yellow", why: "unclear: answered with a page that any address may get" } : { colour: "grey", why: "not tried" };
   }
+  if (e.result === "unclear" && e.readBack !== "unchanged" && e.notes?.includes(TOO_DEEP)) {
+    const { colour } = colourOf({ ...e, result: "allowed" }, ctx);
+    return colour === "red" || colour === "yellow" ? { colour: "yellow", why: "unclear: answered with JSON too deep to read" } : { colour: "grey", why: "answered with JSON too deep to read" };
+  }
   const through = e.result === "allowed";
   const isPublic = matches(config, config.public, e.action);
   const mayCross = config.can_access_others;
@@ -178,7 +189,7 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
   const nothingShown = showedNothing(e);
   if (e.result === "unclear" && !nothingToSee && !nothingShown) yellows.push("unclear: answered 2xx but nothing changed");
   if (e.result === "rejected" && CROSS.test(e.target)) yellows.push("unclear: rejected the owner's own valid body");
-  if (e.result === "error") yellows.push("server error");
+  if (e.result === "error") yellows.push(e.status !== undefined ? "server error" : e.readBack === "gone" || e.readBack === "changed" ? `no answer, and the record was ${e.readBack} after it` : NO_ANSWER);
   for (const n of e.notes ?? []) if (YELLOW_NOTES.has(n)) yellows.push(n === "private_field" && e.exposed?.length ? `private field: ${e.exposed.join(", ")}` : n.replace(/_/g, " "));
   if (yellows.length) return { colour: "yellow", why: [...new Set(yellows)].join("; ") };
   if (nothingShown) return { colour: "grey", why: NOTHING_SHOWN };
@@ -191,6 +202,10 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
 
 /** Words that say a record is meant to be seen by others while it's set that way. */
 export const SHARED_WORD = /^(is_?|visible_?|show_?)?(public|published|publish|visibility|shared|listed|visible|open|live|active|status|state|approved|draft|private|hidden|access|publicly_?visible|published_?at|publish_?date)$/i;
+
+/** The app gave none, so nobody can say whether it would have been a yes or a no. */
+export const NO_ANSWER = "no answer";
+export const gaveNoAnswer = (e: Pick<LockEntry, "result" | "status">): boolean => e.result === "error" && e.status === undefined;
 
 /** Why a write that had nothing to change isn't judged. */
 export const NO_EFFECT = "no effect to check";
@@ -306,6 +321,9 @@ export function buildEntries(tries: Try[], config: Config, context: EntryContext
       ...(list.some((t) => t.stuck?.length) ? { stuck: union(list.map((t) => t.stuck)) } : {}),
       ...(rep.readBack ? { readBack: rep.readBack } : {}),
       ...(holdsMost(list) ? { holds: holdsMost(list)! } : {}),
+      ...(gotIn(list.map((t) => t.got)) ? { got: gotIn(list.map((t) => t.got))! } : {}),
+      ...(list.find((t) => t.fresh) ? { fresh: list.find((t) => t.fresh)!.fresh! } : {}),
+      ...(rep.beside ? { beside: rep.beside } : {}),
       ...(rep.op ? { op: rep.op } : {}),
       ...(rep.unowned ? { unowned: true as const } : {}),
       ...(rep.granted ? { granted: true as const } : {}),

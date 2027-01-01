@@ -10,14 +10,14 @@ import { TEST_EMAIL_DOMAIN, usernameOf } from "../auth/test-email.js";
 import { guessResources, isHealth, nameApart, readRoles, thingOf, type Route } from "../commands/init.js";
 import type { Decision } from "../config/assumptions.js";
 import type { AuthConfig, Config } from "../config/schema.js";
-import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
+import { during, HttpClient, joinUrl, RequestError, sayDepth, whyUnread, type HttpResponse } from "../http.js";
 import { rememberSecret, snippet } from "../secrets.js";
 import type { RouteBody } from "./bodies.js";
 import type { Copy } from "./copy.js";
 import { canReadDatabases, NEEDS_NODE, rolesNamedIn, userTableOf } from "./database.js";
 import type { ApiProject } from "./project.js";
 import type { HiddenRoute } from "./routes.js";
-import { markerField, workOut } from "./values.js";
+import { markerField, workOut, type Tried } from "./values.js";
 import { ME } from "../version.js";
 
 /** Sentinly couldn't work the app out. The message says what was missing, in plain words. */
@@ -134,14 +134,14 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   let csrf: CsrfConfig | undefined;
   if (d.csrf) {
     const from = d.csrf.from;
-    const res = await http.request("GET", joinUrl(base, splitAction(from).path));
+    const res = await during("Asking for a CSRF token", http.request("GET", joinUrl(base, splitAction(from).path)));
     const field = Object.entries((res.json ?? {}) as Record<string, unknown>).find(([k, v]) => typeof v === "string" && /csrf|xsrf|token/i.test(k))?.[0];
     const cookie = setCookies(res.headers).split("; ").map((c) => c.split("=")[0]!).find((c) => /csrf|xsrf/i.test(c));
     if (field) csrf = { from, field, header: d.csrf.header };
     else if (cookie) csrf = { from, cookie, header: d.csrf.header };
   }
   const guard = async (): Promise<Record<string, string>> => (csrf ? csrfHeaders(csrf, await fetchCsrf(http, base, csrf)) : {});
-  const answerOf = (res: HttpResponse) => ({ status: res.status, text: res.text, json: res.json });
+  const answerOf = (res: HttpResponse) => ({ status: res.status, text: res.text, json: res.json, ...(res.tooDeep ? { tooDeep: res.tooDeep } : {}) });
 
   // 3. Sign up. The values are placeholders, so each account gets its own.
   let n = 0;
@@ -172,7 +172,7 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   const signUp = (also: Record<string, unknown> = {}) =>
     workOut(signupInfo.schema, { ...credentials(signupInfo.schema), ...also }, signupInfo.from === "handler", async (body) => {
       first = account();
-      return answerOf(await http.request("POST", joinUrl(base, d.signup!.path), { headers: await guard(), body: fillValue(body, first) }));
+      return answerOf(await during("Signing a test user up", http.request("POST", joinUrl(base, d.signup!.path), { headers: await guard(), body: fillValue(body, first) })));
     });
   // Signing in is by one name. An app that calls it a username may want a short one, and take an email beside it.
   const name = Object.keys(loginBody).find((f) => loginBody[f] === "{email}")!;
@@ -197,11 +197,11 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   log(`Signed a test user up with ${signupRoute}`);
 
   // 4. Sign in as it.
-  const res = await http.request("POST", joinUrl(base, d.login.path), { headers: await guard(), body: fillValue(loginBody, first) });
+  const res = await during("Signing in as the test user", http.request("POST", joinUrl(base, d.login.path), { headers: await guard(), body: fillValue(loginBody, first) }));
   if (res.status < 200 || res.status > 399) throw new ExploreError(`signing in with ${loginRoute} answered ${res.status} ${snippet(res.text)}`.trim());
   const tokenField = tokenFieldOf(res.json);
   const session = setCookies(res.headers).split("; ").filter((c) => c && !/^[^=]*(csrf|xsrf)/i.test(c));
-  if (!tokenField && !session.length) throw new ExploreError(`${loginRoute} worked, but gave back no cookie or token to stay signed in with`);
+  if (!tokenField && !session.length) throw new ExploreError(`${loginRoute} worked, but gave back no cookie or token to stay signed in with${whyUnread(res)}`);
   const shared = { login: loginRoute, body: loginBody, encoding: "json" as const, ...(csrf ? { csrf } : {}) };
   const auth: Found["auth"] = session.length || !tokenField ? { type: "cookie", ...shared } : { type: "token", ...shared, token_field: tokenField, header: "Authorization", scheme: "Bearer" };
   let me = await signIn(http, base, auth, first);
@@ -246,6 +246,16 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   const own = new Map<string, Array<string | number>>();
   const used = new Set<string>([loginRoute, signupRoute, ...(csrf ? [csrf.from] : [])]);
   const marker = `sn-mark-explore-${randomBytes(3).toString("hex")}`;
+  /** A route that ends without an answer doesn't end the rest, unless it took the app with it. */
+  const unlessGone = async (route: string, work: Promise<Tried & { ok: boolean }>): Promise<(Tried & { ok: boolean }) | undefined> => {
+    try {
+      return await during(`Working out what ${route} expects`, work);
+    } catch (err) {
+      if (!(err instanceof RequestError) || err.down) throw err;
+      log(err.message);
+      return undefined;
+    }
+  };
   const send = async (method: string, path: string, body: unknown, headers = me) =>
     answerOf(await http.request(method, joinUrl(base, path), { headers, ...(body === undefined ? {} : { body: fillValue(body, { marker }) }) }));
   /** Drop what a test must not set by itself: whose record it is, and roles. The extra fields pass tries those. */
@@ -270,8 +280,8 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
     if (!parentIds) continue;
     const params = [...type.create.path.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]!);
     const at = fillPath(type.create.path, Object.fromEntries(params.map((p, i) => [p, parentIds[parentIds.length - params.length + i]])));
-    const made = await workOut(schema, fixed, info?.from !== "schema", (body) => send("POST", at, body));
-    if (!made.ok) continue;
+    const made = await unlessGone(route, workOut(schema, fixed, info?.from !== "schema", (body) => send("POST", at, body)));
+    if (!made?.ok) continue;
     const thing = thingOf(type.create.path);
     let id = readId(made.json, "id", [thing, singular(thing)]);
     let idField: string | undefined;
@@ -284,7 +294,10 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
       const v = idField ? readField(made.json, idField) : undefined;
       if (typeof v === "string" || typeof v === "number") id = v;
     }
-    if (id === undefined) continue;
+    if (id === undefined) {
+      if (made.tooDeep) log(`${route} made something, but its answer is ${sayDepth(made.tooDeep)}. So there's no id to try the rest of its routes with`);
+      continue;
+    }
     own.set(type.name, [...parentIds, id]);
     used.add(route);
     found.resources[type.name] = {
@@ -325,8 +338,12 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
       if (up.status >= 200 && up.status <= 299) me = await signIn(http, base, auth, fresh).catch(() => me);
     }
     const headers = me;
-    const got = await workOut(schema, fixed, info?.from !== "schema", (body) => send(r.method, path, body, r.path.includes("{") ? ownerHeaders : headers));
-    if (got.ok || ![400, 415, 422].includes(got.status)) {
+    let last: Record<string, unknown> = {};
+    const got = await unlessGone(route, workOut(schema, fixed, info?.from !== "schema", (body) => send(r.method, path, (last = body), r.path.includes("{") ? ownerHeaders : headers)));
+    if (!got) {
+      // The run says what became of it, with what it was sent here.
+      if (Object.keys(last).length) found.bodies[route] = last;
+    } else if (got.ok || ![400, 415, 422].includes(got.status)) {
       if (Object.keys(got.body).length) found.bodies[route] = got.body;
     } else if (/pass(word|code)/i.test(r.path) && info) found.bodies[route] = got.body;
     else found.unsure.push(route);

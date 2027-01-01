@@ -8,12 +8,19 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { freePorts, PASSED_ON, stopWithUs } from "../copy/copy.js";
+import { ask, type Service } from "../http.js";
 import { DocPath, isData, LatLng, Time, type Data, type Me, type V } from "./solve.js";
 import { ME } from "../version.js";
 import type { Sent } from "../run/results.js";
 
 /** Something the developer has to install or put right. The message is the whole story. */
 export class EmulatorError extends Error {}
+
+const EMULATOR: Service = {
+  it: "Firebase's emulator",
+  look: "Check that the computer has memory left",
+  start: "Firebase's emulator started and then stopped. Check that the computer has memory left",
+};
 
 const WINDOWS = process.platform === "win32";
 
@@ -267,13 +274,16 @@ export class Emulator {
   private async send(method: string, path: string, body: unknown, as: Asker): Promise<Answer> {
     const token = as === "admin" ? "owner" : as && tokenFor(this.project, as);
     const asked: Asked | undefined = this.docs && as !== "admin" ? { docs: new Map(this.docs), method, path, ...(body === undefined ? {} : { body }) } : undefined;
-    const res = await fetch(`${this.origin}${path}`, {
-      method,
-      headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      signal: AbortSignal.timeout(30_000),
-    });
-    const text = await res.text();
+    const res = await ask(
+      `${this.origin}${path}`,
+      {
+        method,
+        headers: { ...(body === undefined ? {} : { "Content-Type": "application/json" }), ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      },
+      { ms: 30_000, of: EMULATOR },
+    );
+    const { text } = res;
     let json: unknown;
     try {
       json = JSON.parse(text);

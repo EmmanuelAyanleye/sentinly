@@ -3,6 +3,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import type { FoundAction } from "../actions/collect.js";
 import { readField } from "../auth/template.js";
+import { SAME_AS_NONE } from "./answers.js";
 import { FullRun } from "./passes.js";
 import { compareRecord, isObject, unwrap, type Try } from "./results.js";
 import { looksLikeHole } from "./suspect.js";
@@ -124,7 +125,10 @@ export class CheckedRun extends FullRun {
       if (owners === nobodys) {
         t.result = "unclear";
         t.noEffect = true;
-      } else if (owners?.startsWith("2")) t.result = "denied";
+      } else if (owners?.startsWith("2")) {
+        t.result = "denied";
+        t.reason = SAME_AS_NONE;
+      }
     }
   }
 
@@ -230,8 +234,10 @@ export class CheckedRun extends FullRun {
       this.tries.splice(before);
       // Only a real second answer can show the hole didn't happen again. One that was
       // skipped (still 429), timed out or couldn't be judged says nothing: the try stays.
-      const answered = again !== undefined && again.status !== undefined && !["error", "skipped", "unclear", "other"].includes(again.result);
+      const answered = again !== undefined && !["error", "skipped", "unclear", "other"].includes(again.result);
       if (!answered) {
+        // No answer, and what it did seen only once: that isn't enough to say it got through.
+        if (t.status === undefined) t.result = "error";
         this.addNote(t, "not_repeated");
         continue;
       }

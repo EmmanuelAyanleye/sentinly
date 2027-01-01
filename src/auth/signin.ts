@@ -1,7 +1,7 @@
 // Sign in as one account and return the headers every later request should carry.
 import { usernameOf } from "./test-email.js";
 import type { AuthConfig } from "../config/schema.js";
-import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
+import { HttpClient, joinUrl, whyUnread, type HttpResponse } from "../http.js";
 import { rememberHeaders, rememberSecret, snippet } from "../secrets.js";
 import { csrfHeaders, fetchCsrf, mergeCookies, CsrfError } from "./csrf.js";
 import { fillValue, readField, splitAction, toForm } from "./template.js";
@@ -78,7 +78,7 @@ async function signInHeaders(
   if (auth.type === "token") {
     const token = readField(res.json, auth.token_field);
     if (typeof token !== "string" || token === "") {
-      throw new SignInError(`${auth.login} answered without a "${auth.token_field}" field`);
+      throw new SignInError(`${auth.login} answered without a "${auth.token_field}" field${whyUnread(res)}`);
     }
     headers = { [auth.header]: auth.scheme ? `${auth.scheme} ${token}` : token };
   } else {

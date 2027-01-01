@@ -11,7 +11,7 @@ import { loadConfig, type LoadedConfig } from "../config/load.js";
 import { HttpClient, type FetchLike } from "../http.js";
 import { buildEntries, type LockEntry } from "../lock/entries.js";
 import { carryVerdicts, diffLocks, formatLock, lockPath, makeLock, readLock, type Lock } from "../lock/file.js";
-import { contextFromLock, inScope, mergeScoped, type Scope } from "../lock/scope.js";
+import { contextFromLock, inScope, keepUntried, mergeScoped, type Scope } from "../lock/scope.js";
 import { sentence } from "../report/hints.js";
 import { writeReport } from "../report/write.js";
 import { runMainPass, type RunResult } from "../run/engine.js";
@@ -54,7 +54,7 @@ export interface CheckOutcome {
   fixed: Array<{ before: LockEntry; after?: LockEntry }>;
   /** Routes added to the code that couldn't be tried, and why. */
   untried: Array<{ action: string; reason: string }>;
-  exit: 0 | 1;
+  exit: 0 | 1 | 2;
   saved: string;
   report: string;
   result: RunResult;
@@ -90,7 +90,9 @@ export async function runCheck(options: RunOptionsBase = {}): Promise<CheckOutco
   const scope = options.scope ?? {};
   const { result, saved, entries } = await runAndBuild(loaded, { ...options, old: lock });
 
-  const proposed: Lock = makeLock(loaded.config, carryVerdicts(mergeScoped(lock.entries, entries, scope, loaded.config), lock));
+  const all = keepUntried(lock.entries, mergeScoped(lock.entries, entries, scope, loaded.config), result, loaded.config);
+  if (all.kept) result.kept = all.kept;
+  const proposed: Lock = makeLock(loaded.config, carryVerdicts(all.entries, lock));
   ensureGitignore(loaded.dir);
   writeFileSync(join(loaded.dir, STATE_DIR, PROPOSED_FILE), formatLock(proposed));
   const assumptions = assumptionsOf(loaded.config, proposed.entries);
@@ -113,7 +115,7 @@ export async function runCheck(options: RunOptionsBase = {}): Promise<CheckOutco
     else fixed.push({ before: e, ...(n ? { after: n } : {}) });
   }
   const untried = result.skipped.filter((s) => result.fresh?.includes(s.action));
-  return { changes, open, fixed, untried, exit: changes.length || open.length || untried.length ? 1 : 0, saved, report, result, now: proposed.entries, assumptions };
+  return { changes, open, fixed, untried, exit: changes.length || open.length || untried.length ? 1 : result.gone ? 2 : 0, saved, report, result, now: proposed.entries, assumptions };
 }
 
 const mark = { added: "+", removed: "-", changed: "~" } as const;
@@ -121,7 +123,7 @@ const mark = { added: "+", removed: "-", changed: "~" } as const;
 export function formatCheck(o: CheckOutcome): string {
   const lines: string[] = [];
   const news = `${o.untried.length} new route${o.untried.length === 1 ? "" : "s"} in your code couldn't be tried`;
-  if (o.changes.length === 0) lines.push(o.untried.length ? `${news}. Nothing else changed since your last approval.` : "No changes since your last approval.");
+  if (o.changes.length === 0) lines.push(o.untried.length ? `${news}. Nothing else changed since your last approval.` : o.result.gone ? "No changes in what Sentinly got to." : "No changes since your last approval.");
   else lines.push(`${o.changes.length} change${o.changes.length === 1 ? "" : "s"} since your last approval:`);
   for (const c of o.changes) {
     const what = c.kind === "changed" ? `${c.before!.colour} → ${c.entry.colour}` : c.entry.colour;

@@ -42,6 +42,8 @@ If your app has several kinds of user and keeps them in SQLite, Sentinly needs N
 
 If your app starts in an unusual way, say how: `npx sentinly --start "node server.js"`.
 
+When your app answers "too many requests" (429), Sentinly waits and sends that request again, up to three times. It takes a 429 to mean the app did nothing with it. If yours saves something first and answers 429 after that, the same thing is saved more than once. A request that gets no answer at all is never sent again.
+
 ## Firebase projects
 
 If your project has `firestore.rules`, the same command tests those rules:
@@ -90,7 +92,9 @@ That runs somebody else's code, so it's kept away from yours:
 - It's online only while the packages install, and then only to public addresses. While it's being tested it has no network at all.
 - Without Docker it explains the risk and stops, unless you say yes to that by itself. `--yes` isn't enough. It never installs the project's packages on your computer.
 
-Everything is tried twice, on two fresh copies. What doesn't happen both times is dropped, and the summary says so. It ends with a short list of the holes, and exits with 1 when there are any to report, 0 when there are none and 2 when it couldn't test the project. What it couldn't try, what nobody got through (the owner included) and what it can't judge is listed as unsure, and then it doesn't say "No holes found". The details go in `~/.sentinly/contribute/`, not in the clone.
+Everything is tried twice, on two fresh copies. What doesn't happen both times is dropped, and the summary says so. It ends with a short list of the holes, and exits with 1 when there are any to report, 0 when there are none and 2 when it couldn't test the project or the app stopped answering before the end. A 0 also covers "Unsure", so read what it says before you call a project clean. What it couldn't try, what nobody got through (the owner included) and what it can't judge is listed as unsure, and then it doesn't say "No holes found". The same goes for a request that got no answer, and for an app that stopped before the end. The details go in `~/.sentinly/contribute/`, not in the clone.
+
+**An app that's written to fool Sentinly can fool it.** Sentinly's tests run in the same container as the app, as the same user. So the app can get at the test while it runs and change what it reports: hide a hole, or make one up. An app could also just behave while it's being tested. What comes out of the container is only read as data, so this is about whether you can believe the result, and not a way out of Docker. For an ordinary project with ordinary mistakes it makes no difference. But "No holes found" doesn't show that code you don't trust is safe.
 
 Then look at one of them:
 
@@ -108,7 +112,18 @@ If you'd like to fix it as well, change the code in the clone and run:
 npx sentinly contribute verify 1
 ```
 
-That tries the same finding on your changed code, and then everything else. It passes when the hole is closed, nothing else opened, and people can still get to their own things. Taking the whole route out doesn't pass when its owners were using it. `contribute show` also has a prompt you can paste into your own coding agent, unless AI is off for the project. In it, everything from the draft is quoted as information, so nothing written in the repo reads as a task for your agent. Once the check has passed, `npx sentinly contribute pr 1` writes the text of a pull request, with the results before and after your fix. A pull request is public, so agree on the timing with the maintainer first.
+That tries the same finding on your changed code, and then everything else. It passes when the hole is closed, nothing else opened, and people can still get to their own things. Taking the whole route out doesn't pass when its owners were using it. Neither does a fix whose edit or delete now does something else as well, as far as Sentinly can see. After each of those it looks at the owner's account, another user's account, and one other record of every kind for both of them.
+
+There are limits to that check:
+
+- For each user it reads three records of every kind, so a fix that only works for somebody's first three records passes.
+- After an edit or a delete by the owner, it looks at one other record of every kind, for them and one other user. What happens to their other records, or to a third user's, it doesn't see. The same goes for anything the app has no way to read, like a field that isn't in its answers.
+- If the edit or delete already changed a field somewhere else before the fix, that field isn't compared, whatever is in it now.
+- A value that moves with the clock, like "just now" or "3 days ago", isn't compared, because it's different each time anyway. Neither is a field that changes every time it's read, like a view counter.
+
+So read the change yourself too.
+
+`contribute show` also has a prompt you can paste into your own coding agent, unless AI is off for the project. In it, everything from the draft is quoted as information, so nothing written in the repo reads as a task for your agent. Once the check has passed, `npx sentinly contribute pr 1` writes the text of a pull request, with the results before and after your fix. A pull request is public, so agree on the timing with the maintainer first.
 
 **Nothing is sent to anyone.** You read the draft, change what you like and send it yourself. It ends with a line that says it was found with Sentinly, and you can take that out. Sentinly also can't know what a project shares on purpose, like posts anyone may read. Read the project's docs before you report something, and follow its security policy.
 
@@ -137,13 +152,13 @@ It works for the same projects as `npx sentinly`: Node.js APIs with a sign-up an
 
 ## After the first run
 
-Read the report, then commit `sentinly.yml` and `sentinly/sentinly.lock`. The lock file is who can do what today. From then on, run `npx sentinly` again whenever you like to see what changed. These do one part each:
+Read the report, then commit `sentinly.yml` and `sentinly/sentinly.lock`. The lock file is who can do what today. From then on, run `npx sentinly` again whenever you like to see what changed. It exits with 1 when something did. The first run exits with 0 whatever it finds, risky or unsure, and any run exits with 2 when the app couldn't be tested or stopped answering before the end. These do one part each:
 
 | Command | What it's for |
 |---|---|
-| `npx sentinly check` | After you change your code: try everything again and show only what's different from the lock file. Exits with 1 when something is, so it can stop a pull request |
+| `npx sentinly check` | After you change your code: try everything again and show only what's different from the lock file. Exits with 1 when something is, so it can stop a pull request, and with 2 when the app couldn't be tested or stopped answering before the end |
 | `npx sentinly replay <id>` | See one result for yourself: sends that one request again and shows the answer |
-| `npx sentinly approve <id>` | A change is what you wanted: save it in the lock file, so it isn't reported again. `--all` takes every change |
+| `npx sentinly approve <id>` | A change is what you wanted: save it in the lock file, so it isn't reported again. `--all` takes every change, but leaves a risky entry alone when the last run got no answer about it or didn't try it |
 | `npx sentinly review` | Go through the results in your browser and mark each one Expected or Wrong |
 
 An `<id>` is the short code beside each result, in the report and in what `check` prints. `npx sentinly --help` lists every command and option.

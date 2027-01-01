@@ -3,6 +3,7 @@
 import { ME } from "../version.js";
 import { stepsToText } from "./steps.js";
 import type { Draft } from "./draft.js";
+import { inline } from "./markdown.js";
 import type { Mark } from "./github.js";
 import { sayOthers, type Row } from "./verify.js";
 
@@ -54,7 +55,7 @@ const ing = (verb: string): string => `${/^(get|set|put|let|stop)$/.test(verb) ?
 export function pullText(p: PullInput): string {
   const report = p.mark.reports.find((r) => r.open && !r.pull);
   const files = p.files ?? [];
-  const changes = files.slice(0, 10).map((f) => `- \`${f.file}\`${f.added === undefined ? "" : ` (${f.added} added, ${f.removed} removed)`}`);
+  const changes = files.slice(0, 10).map((f) => `- ${inline(f.file)}${f.added === undefined ? "" : ` (${f.added} added, ${f.removed} removed)`}`);
   return [
     p.draft.wrong,
     ...(p.mark.state === "reported" && report ? [`Fixes #${report.number}.`] : []),

@@ -6,11 +6,12 @@ import type { Session, TestAccount } from "../auth/accounts.js";
 import { fillPath, fillValue, readField, splitAction, readId, withFreshUnique, type Vars } from "../auth/template.js";
 import type { LoadedConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
-import { HttpClient, joinUrl, type HttpResponse } from "../http.js";
+import { HttpClient, joinUrl, RequestError, sayDepth, whyUnread, type HttpResponse } from "../http.js";
 import type { Journal } from "./journal.js";
-import { ANY_PAGE, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
+import { ANY_PAGE, TOO_DEEP, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
-import { classify, comparedFields, compareRecord, fieldsOf, findLeaks, holdsOf, type Marked, type Try, type TryRequest } from "./results.js";
+import { AN_ID, classify, comparedFields, compareRecord, differences, fieldsOf, findLeaks, holdsOf, isObject, tookIt, topOf, unwrap, type Beside, type Marked, type ReadBack, type Try, type TryRequest, type Unanswered } from "./results.js";
+import { ACCOUNT, movedToNow, Things, type GotFields } from "./things.js";
 
 export const ANONYMOUS = "anonymous";
 export const SIGNED_OUT = "signed out";
@@ -53,6 +54,14 @@ export interface RecordRef {
 
 export type Caller = Session | undefined;
 
+/** A read of one thing, as whoever it belongs to. */
+type Look = () => Promise<{ status: number; json: unknown } | undefined>;
+/** What changes in something by itself, as far as that's known, and a way to find out more. */
+interface Moves {
+  fields: ReadonlySet<string>;
+  more: () => Promise<boolean>;
+}
+
 export const labelOf = (caller: Caller): string => caller?.label ?? SIGNED_OUT;
 export const roleOf = (caller: Caller): string => caller?.role ?? ANONYMOUS;
 export const scalar = (v: unknown): v is string | number => typeof v === "string" || typeof v === "number";
@@ -72,6 +81,12 @@ export function resourceOrder(config: Config): string[] {
     return d;
   };
   return Object.keys(config.resources).sort((a, b) => depth(a) - depth(b) || (a < b ? -1 : a > b ? 1 : 0));
+}
+
+/** The same body with other numbers in it, and the other yes or no. Never another id: that has to be one the app knows. */
+export function varied(body: unknown, by: number): unknown {
+  if (!isObject(body)) return body;
+  return Object.fromEntries(Object.entries(body).map(([k, v]) => [k, AN_ID.test(k) ? v : typeof v === "number" && Number.isInteger(v) ? v + by : typeof v === "boolean" && by === 1 ? !v : v]));
 }
 
 /** Pair placeholders with values from the end, so the last placeholder gets the last value. */
@@ -195,8 +210,9 @@ export class MainPass {
   protected tryable(action: FoundAction): boolean {
     return !this.onlyActions || this.onlyActions.has(action.key);
   }
-  /** For replay: keep the start of each answer on its try. */
+  /** For replay and contribute: keep the start of each answer on its try, and what was in it. */
   keepAnswers = false;
+  private readonly things = new Things();
 
   /** The account whose records an account works on: itself, or the owner of its API key. */
   protected recordOwner(account: TestAccount): TestAccount {
@@ -211,8 +227,8 @@ export class MainPass {
     return this.main.get(`${resource}|${owner}`);
   }
 
-  /** Make one record of a resource as its owner. */
-  async createRecord(resource: string, owner: Session, copy: boolean): Promise<RecordRef | undefined> {
+  /** Make one record of a resource as its owner. `change` its body, for one that isn't like the others. */
+  async createRecord(resource: string, owner: Session, copy: boolean, change?: (body: unknown) => unknown): Promise<RecordRef | undefined> {
     const res = this.config.resources[resource]!;
     let parentIds: Array<string | number> = [];
     if (res.parent) {
@@ -223,21 +239,28 @@ export class MainPass {
     const { method, path } = splitAction(res.create);
     const params = [...path.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]!);
     const filledPath = fillPath(path, alignFromEnd(params, parentIds));
-    const body = fillValue(res.body, { marker: this.markerFor(owner.label) });
-    const answer = await this.send(owner, method, filledPath, body);
+    // A mark of its own tells this record from everything else of theirs.
+    const body = (change ?? ((b) => b))(fillValue(res.body, { marker: this.keepAnswers && (!copy || change) ? this.writeMarker(owner.label) : this.markerFor(owner.label) }));
+    let unanswered = "";
+    const answer = await this.send(owner, method, filledPath, body, undefined, (why) => (unanswered = why));
+    if (!answer || answer.status >= 500) this.lose(resource, owner.label);
     if (!answer || answer.status < 200 || answer.status > 299) {
-      this.log(`  couldn't create ${resource} as ${owner.label}: ${answer ? answer.status : "no answer"}`);
+      this.log(`  couldn't create ${resource} as ${owner.label}: ${answer ? answer.status : `${res.create} got no answer, ${unanswered}`}`);
       return undefined;
     }
     const id = readId(answer.json, res.id_field, [resource]);
     if (!scalar(id)) {
-      this.log(`  ${res.create} answered without "${res.id_field}"; set resources.${resource}.id_field to where its id is`);
+      this.log(`  ${res.create} answered without "${res.id_field}"${whyUnread(answer) || `; set resources.${resource}.id_field to where its id is`}`);
       return undefined;
     }
     const ref: RecordRef = { resource, id, owner: owner.label, parentIds, copy };
     this.records.push(ref);
     this.note(ref);
     this.noteMade(answer, owner.label, resource);
+    if (this.keepAnswers) {
+      this.things.note(owner.label, `${resource}/${id}`, answer.json);
+      this.things.note(owner.label, `${resource}/${id}`, body, true);
+    }
     if (!copy) this.main.set(`${resource}|${owner.label}`, ref);
     return ref;
   }
@@ -251,6 +274,57 @@ export class MainPass {
     }
   }
 
+  /** What each account got from its reads of its own records right after they were made, by action and account. */
+  private readonly fresh = new Map<string, Array<GotFields | null>>();
+
+  /**
+   * Before anything else is tried: every caller makes two more of each record and reads all three. The one in the
+   * middle is neither their first nor their newest, so an app that goes by whose it is and not by its id shows here.
+   * Numbers and yes or no aren't the same in all of them, where the app takes that: then they tell them apart too.
+   */
+  async readOwn(): Promise<void> {
+    const signedIn = this.callers().filter((c): c is Session => c !== undefined);
+    const owners = [...new Set(signedIn.map((c) => this.recordOwner(c).label))];
+    for (const resource of resourceOrder(this.config)) {
+      const reads = this.actions.filter((a) => a.kind === "record" && a.resource === resource && a.method === "GET" && this.tryable(a));
+      if (!reads.length) continue;
+      for (const label of owners) {
+        const first = this.mainRecord(resource, label);
+        const owner = this.sessions.get(label);
+        if (!first || !owner) continue;
+        const own = [first];
+        for (const by of [1, 2]) {
+          const made = await this.createUnlike(resource, owner, by);
+          if (!made) break;
+          own.push(made);
+        }
+        for (const caller of signedIn.filter((c) => this.recordOwner(c).label === label)) {
+          for (const action of reads) {
+            const got: Array<GotFields | null> = [];
+            for (const rec of own) {
+              const path = this.recordPath(action, rec);
+              const answer = await this.send(caller, "GET", path);
+              if (!answer || answer.tooDeep || answer.status === 429 || answer.status >= 500) break;
+              got.push(classifyAnswer(answer, this.config.denied_when) === "allowed" ? this.things.in(answer, path, label, `${resource}/${rec.id}`, this.marksOf(label)) : null);
+            }
+            if (got.some(Boolean)) this.fresh.set(`${action.key}|${caller.label}`, got);
+          }
+        }
+      }
+    }
+  }
+
+  /** One more record of theirs, with its own mark and other numbers than the rest. The usual ones where the app doesn't take those. */
+  private async createUnlike(resource: string, owner: Session, by: number): Promise<RecordRef | undefined> {
+    const body = this.config.resources[resource]!.body;
+    const other = JSON.stringify(varied(body, by)) === JSON.stringify(body) ? undefined : await this.createRecord(resource, owner, true, (b) => varied(b, by));
+    return other ?? (await this.createRecord(resource, owner, true, (b) => b));
+  }
+
+  private marksOf(label: string): string[] {
+    return this.marked.find((m) => m.label === label)?.marks ?? [];
+  }
+
   // ---------- requests ----------
 
   protected async send(
@@ -259,6 +333,7 @@ export class MainPass {
     path: string,
     body?: unknown,
     headers?: Record<string, string>,
+    failed?: (why: string, down: boolean) => void,
   ): Promise<HttpResponse | undefined> {
     if (this.stop.requested && !this.cleaning) throw new RunStopped();
     for (let tries = 0; ; tries++) {
@@ -268,7 +343,13 @@ export class MainPass {
           headers: { ...(caller?.headers ?? {}), ...headers },
           ...(body === undefined ? {} : { body }),
         });
-      } catch {
+      } catch (err) {
+        // Never sent again: whatever it was meant to change may have changed.
+        const why = err instanceof RequestError ? err.why : `it couldn't be sent (${(err as Error).message})`;
+        const down = err instanceof RequestError && err.down;
+        if (down && !this.cleaning) this.gone ??= why;
+        if (!down && !this.cleaning) this.unanswered.push({ action: this.actionAt(method, path), who: labelOf(caller), why });
+        failed?.(why, down);
         return undefined;
       }
       // Rate limited: wait as asked and try again, within the run's waiting budget.
@@ -277,6 +358,35 @@ export class MainPass {
       this.waitBudgetMs -= wait;
       await new Promise((r) => setTimeout(r, wait));
     }
+  }
+
+  /** At which request the app stopped answering, once it has. */
+  gone: string | undefined;
+
+  /** Every request that got no answer, whatever it was for, and the try it was, if it was one. */
+  private readonly unanswered: Array<Unanswered & { entry?: Try }> = [];
+
+  /** The requests that got no answer, each once. */
+  withoutAnswer(): Unanswered[] {
+    // One that got through all the same, twice, is a finding. Those are told as that.
+    const all = this.unanswered.filter(({ entry }) => entry?.result !== "allowed" || entry.flaky).map(({ entry, ...u }): Unanswered => ({
+      ...u,
+      // Sent another way, like with another method, it's still about that action.
+      ...(entry ? { action: `${entry.action}${entry.pass === "main" ? "" : ` (${entry.pass.replace(/^\w+:/, "").replace(/_/g, " ")})`}` } : {}),
+      ...(entry?.targetOwner && entry.targetOwner !== entry.caller ? { whose: entry.targetOwner } : {}),
+      ...(entry?.readBack === "gone" || entry?.readBack === "changed" ? { readBack: entry.readBack } : {}),
+    }));
+    return [...new Map(all.map((u) => [JSON.stringify(u), u])).values()].filter((u) => u.readBack || !all.some((o) => o.readBack && o.action === u.action && o.who === u.who && o.whose === u.whose));
+  }
+
+  /** The action a request belongs to: DELETE /notes/{id} for DELETE /notes/7. */
+  private actionAt(method: string, path: string): string {
+    const bare = path.split("?")[0]!;
+    const known = [...this.actions.map((a) => a.key), ...Object.values(this.config.resources).map((r) => r.create)];
+    return known.find((key) => {
+      const at = splitAction(key);
+      return at.method === method && new RegExp(`^${at.path.split("?")[0]!.split(/\{[^}]*\}/).map((s) => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("[^/]+")}$`).test(bare);
+    }) ?? `${method} ${bare}`;
   }
 
   /** What's left of the run's time for waiting on 429s. */
@@ -504,6 +614,24 @@ export class MainPass {
     if (s.kind === "owner" && !this.isSomeoneElses(s, this.accounts.find((a) => a.label === owner), action)) this.noteWith(s.value, owner);
   }
 
+  /** Creates that got no answer or a server error, by resource and account. The app may have saved those all the same. */
+  private readonly lost = new Map<string, number>();
+  private lose(resource: string, owner: string): void {
+    this.lost.set(`${resource}|${owner}`, (this.lost.get(`${resource}|${owner}`) ?? 0) + 1);
+  }
+
+  /** Is this item of an account's list one of its own? By what it says itself, or because the app never said what became of one. */
+  private isTheirs(item: unknown, resource: string, who: TestAccount): boolean {
+    const marks = findLeaks(JSON.stringify(item), this.marked, new Set());
+    if (marks.length) return marks.length === 1 && marks[0] === who.label;
+    const [belongs, userId] = [isObject(item) ? idIn(item, BELONGS) : undefined, this.userIdOf(who)];
+    if (belongs !== undefined && userId !== undefined) return String(belongs) === String(userId);
+    const key = `${resource}|${who.label}`;
+    const left = this.lost.get(key) ?? 0;
+    if (left) this.lost.set(key, left - 1);
+    return left > 0;
+  }
+
   /** Remember ids and profile values that came back to an account. */
   protected learn(caller: Caller, action: FoundAction, answer: HttpResponse): void {
     if (answer.json === undefined) return;
@@ -513,6 +641,7 @@ export class MainPass {
     for (const [name, res] of Object.entries(this.config.resources)) {
       const idKey = `${singular(name)}_id`;
       const ids = new Set<string>();
+      const listed = new Map<string, unknown>();
       const walk = (v: unknown, depth: number): void => {
         if (depth > 6 || v === null || typeof v !== "object") return;
         if (Array.isArray(v)) return v.forEach((x) => walk(x, depth + 1));
@@ -528,7 +657,7 @@ export class MainPass {
         if (Array.isArray(items)) {
           for (const item of items) {
             const id = readField(item, res.id_field);
-            if (scalar(id)) ids.add(String(id));
+            if (scalar(id)) ids.add(String(id)) && listed.set(String(id), item);
           }
         }
       }
@@ -537,6 +666,9 @@ export class MainPass {
       for (const id of ids) {
         // The first time an id shows up is in the answer that made it: it's the caller's own.
         if (!known.has(id) && caller && this.makes(action, answer)) this.madeIds.set(`${name}|${id}`, this.recordOwner(caller).label);
+        // In a list, it may say itself that it's theirs. One that Sentinly has as a record is known already.
+        const mine = caller && listed.has(id) && !this.madeIds.has(`${name}|${id}`) && !this.records.some((r) => r.resource === name && String(r.id) === id);
+        if (mine && this.isTheirs(listed.get(id), name, this.recordOwner(caller))) this.madeIds.set(`${name}|${id}`, this.recordOwner(caller).label);
         if (!known.has(id)) known.set(id, who);
       }
       this.seen.set(name, known);
@@ -573,7 +705,8 @@ export class MainPass {
     ownerStatus?: number,
     options: AttemptOptions = {},
   ): Promise<{ answer: HttpResponse | undefined; entry: Try; created?: RecordRef }> {
-    const answer = await this.send(options.as ?? caller, request.method, request.path, request.body, options.headers);
+    let [unanswered, down] = ["", false];
+    const answer = await this.send(options.as ?? caller, request.method, request.path, request.body, options.headers, (why, gone) => ([unanswered, down] = [why, gone]));
     const exclude = new Set<string>([labelOf(caller)]);
     if (caller?.keyOf) exclude.add(caller.keyOf);
     const entry: Try = {
@@ -591,14 +724,22 @@ export class MainPass {
       leaks: [],
     };
     if (!answer) {
-      entry.reason = "no answer within 10 seconds";
+      entry.reason = unanswered;
+      // With no app there, nothing was tried.
+      if (down) entry.result = "skipped";
+      else Object.assign(this.unanswered.at(-1)!, { entry });
+      if (caller && action.kind === "create") this.lose(action.resource!, this.recordOwner(caller).label);
     } else {
       entry.status = answer.status;
       entry.result = classifyAnswer(answer, this.config.denied_when);
       entry.fields = fieldsOf(answer.json);
       entry.leaks = findLeaks(`${answer.text}\n${headersText(answer.headers)}`, this.marked, exclude);
       if (entry.leaks.length) entry.theirs = theirFields(answer, this.marked, exclude);
-      if (entry.result === "allowed" && !entry.leaks.length) {
+      if (answer.tooDeep && entry.result === "allowed") {
+        entry.result = "unclear";
+        entry.notes = [TOO_DEEP];
+        entry.reason = `the answer (${answer.status}) is ${sayDepth(answer.tooDeep)}`;
+      } else if (entry.result === "allowed" && !entry.leaks.length) {
         const unknown = await this.isUnknownPage(action, options.as ?? caller, request, options.headers, answer);
         if (unknown) {
           entry.result = classify(404);
@@ -629,11 +770,18 @@ export class MainPass {
       if (caller && read && !action.public && isCacheable(answer) && !isLoginAnswer(answer) && !this.sameForEveryone(action.key, answer)) notes.push("cacheable");
       // A key can turn out to be nobody's own while it's being looked at.
       if (notes.length) entry.notes = [...new Set([...(entry.notes ?? []), ...notes])];
-      if (this.keepAnswers) entry.answer = answer.text.slice(0, 4000);
+      if (this.keepAnswers && !answer.tooDeep) entry.answer = answer.text.slice(0, 4000);
       if (this.keepAnswers && caller && request.method === "GET" && entry.result === "allowed") {
-        const holds = holdsOf(answer, request.path, this.marked.find((m) => m.label === this.recordOwner(caller).label)?.marks ?? [], this.signedUpWith());
+        const who = this.recordOwner(caller).label;
+        const marks = this.marksOf(who);
+        const holds = holdsOf(answer, request.path, marks, this.signedUpWith());
         if (holds) entry.holds = holds;
+        const it = action.resource ? this.mainRecord(action.resource, who) : undefined;
+        entry.got = this.things.in(answer, request.path, who, target === "own" && it ? `${it.resource}/${it.id}` : undefined, marks);
+        const fresh = entry.pass === "main" && target === "own" ? this.fresh.get(`${action.key}|${caller.label}`) : undefined;
+        if (fresh) entry.fresh = fresh;
       }
+      if (answer.status >= 500 && caller && action.kind === "create") this.lose(action.resource!, this.recordOwner(caller).label);
       this.learn(caller, action, answer);
       this.collectLinks(answer, targetOwner ?? (caller ? this.recordOwner(caller).label : undefined));
     }
@@ -798,7 +946,7 @@ export class MainPass {
     const who = as ?? this.sessions.get(rec.owner);
     if (!reader || !who) return undefined;
     const answer = await this.send(who, "GET", this.recordPath(reader, rec));
-    return answer ? { status: answer.status, json: answer.json } : undefined;
+    return answer && !answer.tooDeep ? { status: answer.status, json: answer.json } : undefined;
   }
 
   /**
@@ -827,11 +975,88 @@ export class MainPass {
     return this.actions.find((a) => a.kind === "plain" && a.method === "GET" && shapeOf("GET", a.path) === shape);
   }
 
+  /** Fields that change by themselves, by what they're in and who reads it. */
+  private readonly moving = new Map<string, Set<string>>();
+  private movesAllKnown = false;
+
+  /** Read these, wait, and read them again. Nobody writes to them in between, so what's different moves by itself. */
+  private async readTwice(all: Array<{ key: string; look: Look }>, wait: number): Promise<void> {
+    const first: Array<Awaited<ReturnType<Look>>> = [];
+    for (const { look } of all) first.push(await look());
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    for (const [i, { key, look }] of all.entries()) {
+      const [was, now] = [first[i], await look()];
+      const fields = this.moving.get(key) ?? new Set<string>();
+      if ([was, now].every((x) => x && x.status >= 200 && x.status < 300)) for (const d of differences(was!.json, now!.json)) fields.add(d.field);
+      this.moving.set(key, fields);
+    }
+  }
+
+  /**
+   * Does this change without a write? A counter of how often it was looked at, the last time it was read, or a job
+   * that gets on with it. A new one is read twice in a row. If that doesn't explain it, everything there is gets
+   * read over a second apart, since many times are kept in seconds. That's once in a run, so there's one wait.
+   * Only done when something did change. False when there's nothing left to find out.
+   */
+  private async moreMoves(key: string, fresh: () => Promise<Look | undefined>): Promise<boolean> {
+    if (this.movesAllKnown) return false;
+    if (!this.moving.has(key)) {
+      this.moving.set(key, new Set());
+      const look = await fresh();
+      if (look) await this.readTwice([{ key, look }], 0);
+      return true;
+    }
+    this.movesAllKnown = true;
+    const all: Array<{ key: string; look: Look }> = [];
+    for (const { label } of this.accounts.filter((a) => !a.keyOf)) {
+      for (const resource of resourceOrder(this.config)) {
+        const look = this.mainRecord(resource, label) && (await this.freshLook({ resource, owner: label }, 4));
+        if (look) all.push({ key: `${resource}\n${label}`, look });
+      }
+      if (this.keepAnswers) all.push({ key: `${ACCOUNT}\n${label}`, look: () => this.lookAtAccount(label) });
+    }
+    await this.readTwice(all, 1_100);
+    return true;
+  }
+
+  /**
+   * A way to read a new record like this one. What was sent before this may have changed any that's already there.
+   * With other numbers in it: a value that only one of their records has is how that one is told from the rest.
+   */
+  private async freshLook(like: Pick<RecordRef, "resource" | "owner">, by: number): Promise<Look | undefined> {
+    const owner = this.sessions.get(like.owner);
+    const one = owner && (await this.createUnlike(like.resource, owner, by));
+    return one && (() => this.lookAt(one));
+  }
+
+  /** The fields of these records that change by themselves. `more` finds out about others. */
+  private movesOf(rec: Pick<RecordRef, "resource" | "owner">): Moves {
+    const key = `${rec.resource}\n${rec.owner}`;
+    return { fields: this.moving.get(key) ?? new Set(), more: () => this.moreMoves(key, () => this.freshLook(rec, 3)) };
+  }
+
+  /** What a write did to the record it was about, and not what would have changed without it. */
+  private async compared(rec: RecordRef, before: { status: number; json: unknown } | undefined, after: { status: number; json: unknown } | undefined, body: unknown): Promise<ReadBack> {
+    for (;;) {
+      const did = compareRecord(before, after, body, this.movesOf(rec).fields);
+      if (did !== "changed" || tookIt(before!.json, after!.json, body) || !(await this.movesOf(rec).more())) return did;
+    }
+  }
+
   /** After a write, read the record back and correct the result: a 2xx that changed nothing is unclear, a refusal that changed it got through. */
   protected async readBack(entry: Try, rec: RecordRef, before: { status: number; json: unknown } | undefined, body: unknown, action: FoundAction): Promise<void> {
-    if (entry.result === "skipped" || entry.status === undefined) return;
+    if (entry.result === "skipped") return;
     const after = await this.lookAt(rec);
-    entry.readBack = compareRecord(before, after, body);
+    entry.readBack = await this.compared(rec, before, after, body);
+    if (entry.status === undefined) {
+      // No answer is no yes and no no. But when somebody else's record is gone or changed after it, that's what it did,
+      // as long as another one of that owner's is still there: then the app didn't just lose everything.
+      if (entry.target === "own" || !["gone", "changed"].includes(entry.readBack)) return;
+      const other = this.mainRecord(rec.resource, rec.owner);
+      const there = other && other.id !== rec.id ? await this.lookAt(other) : undefined;
+      if (there && there.status >= 200 && there.status < 300) entry.result = "allowed";
+      return;
+    }
     const reader = this.readerFor(rec.resource);
     // A list often leaves fields out. What was sent may have been saved in one of those.
     if (!reader && entry.readBack === "unchanged" && comparedFields(before?.json, body).unseen.length) entry.readBack = "unknown";
@@ -841,11 +1066,90 @@ export class MainPass {
       entry.result = "unclear";
       const { fields, unseen } = comparedFields(before?.json, body);
       const children = Object.entries(this.config.resources).filter(([, r]) => r.parent === rec.resource).map(([name]) => name);
-      entry.checked = { read: (reader ?? this.listFor(rec.resource)!).key, fields, ...(unseen.length ? { unseen } : {}), ...(children.length ? { children } : {}) };
+      const moving = this.movesOf(rec).fields;
+      entry.checked = { read: (reader ?? this.listFor(rec.resource)!).key, fields: fields.filter((f) => !moving.has(f)), ...(unseen.length ? { unseen } : {}), ...(children.length ? { children } : {}) };
       if (this.ownerNoEffect.has(`${action.key}|${rec.owner}`)) entry.noEffect = true;
     }
   }
 
+  /** What a write to one of somebody's records did to anything else. */
+  private readonly beside = new Map<string, Beside[]>();
+
+  /** Somebody else to look at when this account does something: like them, if there is one. */
+  private another(owner: string): TestAccount | undefined {
+    const me = this.accounts.find((a) => a.label === owner);
+    const others = this.accounts.filter((a) => !a.keyOf && a.label !== owner);
+    return others.find((a) => a.role === me?.role && a.tenant === me.tenant) ?? others.find((a) => a.tenant === me?.tenant) ?? others[0];
+  }
+
+  /** Where each account reads its own profile. null where the app has no such place. */
+  private readonly profileAt = new Map<string, string | null>();
+  /** An account as it sees itself: an answer with its own email or id in it, from a page like GET /me or GET /users/{user_id}. */
+  private async lookAtAccount(label: string): Promise<{ status: number; json: unknown } | undefined> {
+    const [who, account] = [this.sessions.get(label), this.accounts.find((a) => a.label === label)];
+    if (!who || !account) return undefined;
+    const read = async (path: string) => {
+      const answer = await this.send(who, "GET", path);
+      return answer && !answer.tooDeep ? { status: answer.status, json: answer.json } : undefined;
+    };
+    const known = this.profileAt.get(label);
+    if (known !== undefined) return known === null ? undefined : read(known);
+    for (const action of this.actions.filter((a) => a.method === "GET" && ["plain", "unmatched"].includes(a.kind) && !a.requiredQuery?.length && !a.path.includes("?"))) {
+      const vars = Object.fromEntries(action.params.map((p) => [p, this.valueFor(account, p)]));
+      if (Object.values(vars).some((v) => v === undefined)) continue;
+      const path = fillPath(action.path, vars as Vars);
+      const got = await read(path);
+      const own = got && got.status < 300 ? unwrap(got.json) : undefined;
+      if (!isObject(own)) continue;
+      // An id in the address comes back in anything that's about that id.
+      const isIt = (account.email && own.email === account.email) || (!action.params.length && account.userId !== undefined && [own.id, own._id, own.user_id].some((id) => id !== undefined && String(id) === String(account.userId)));
+      if (!isIt) continue;
+      this.profileAt.set(label, path);
+      return got;
+    }
+    this.profileAt.set(label, null);
+    return undefined;
+  }
+
+  /**
+   * Look at what somebody has, and somebody else: the first record of every kind and their account. And then again
+   * after a write that isn't about those. What changes by itself doesn't count, and neither does a time that's now.
+   */
+  protected async watch(owner: string): Promise<() => Promise<Beside[]>> {
+    const was: Array<{ kind: string; other: boolean; look: Look; before: unknown; moves: () => Moves }> = [];
+    for (const label of [owner, this.another(owner)?.label]) {
+      if (label === undefined) continue;
+      const add = async (kind: string, look: Look, moves: () => Moves) => {
+        const before = await look();
+        if (before && before.status >= 200 && before.status < 300) was.push({ kind, other: label !== owner, look, before: before.json, moves });
+      };
+      for (const kind of Object.keys(this.config.resources)) {
+        const rec = this.mainRecord(kind, label);
+        if (rec) await add(kind, () => this.lookAt(rec), () => this.movesOf(rec));
+      }
+      const [look, key] = [() => this.lookAtAccount(label), `${ACCOUNT}\n${label}`];
+      await add(ACCOUNT, look, () => ({ fields: this.moving.get(key) ?? new Set(), more: () => this.moreMoves(key, async () => look) }));
+    }
+    return async () => {
+      // All of it first: finding out what moves makes new records, and those can show in the rest.
+      const now: Array<Awaited<ReturnType<Look>>> = [];
+      for (const { look } of was) now.push(await look());
+      const out: Beside[] = [];
+      for (const [i, { kind, other, before, moves }] of was.entries()) {
+        const after = now[i];
+        const whose = other ? { other: true as const } : {};
+        if (!after || after.status === 429) continue;
+        if (after.status >= 400) out.push({ kind, did: "gone", ...whose });
+        if (after.status < 200 || after.status > 299) continue;
+        const saved = kind === ACCOUNT ? undefined : unwrap(this.config.resources[kind]!.body);
+        const changed = () => differences(before, after.json).filter((d) => !moves().fields.has(d.field) && ((isObject(saved) && topOf(d.field) in saved) || !movedToNow(d.field, d.was, d.is)));
+        while (changed().length && (await moves().more()));
+        const fields = [...new Set(changed().map((d) => d.field))].sort();
+        if (fields.length) out.push({ kind, did: "changed", ...whose, fields });
+      }
+      return out;
+    };
+  }
   /** Writes that answered 2xx to the record's own owner and changed nothing a read shows, on a fresh record. */
   private readonly ownerNoEffect = new Set<string>();
 
@@ -874,12 +1178,15 @@ export class MainPass {
     if (target) {
       const body = this.bodyFor(action, this.writeMarker(owner.label));
       const before = fresh ? await this.lookAt(target) : undefined;
+      const others = fresh && this.keepAnswers ? await this.watch(owner.label) : undefined;
       const answer = await this.send(this.sessions.get(owner.label), action.method, this.recordPath(action, target), body);
+      const did = answer && (await others?.());
+      if (did?.length) this.beside.set(`${action.key}|${owner.label}`, did);
       status = answer?.status;
       if (answer && status! >= 200 && status! <= 299) for (const s of secretsIn(answer.json)) this.noteOf(s, this.recordOwner(owner).label, action);
       // A delete, or a new value for a field, that did nothing isn't "nothing to change": it didn't work.
       if (answer && classifyAnswer(answer, this.config.denied_when) === "allowed" && before && action.method !== "DELETE" && !comparedFields(before.json, body).asked) {
-        if (compareRecord(before, await this.lookAt(target), body) === "unchanged") this.ownerNoEffect.add(key);
+        if ((await this.compared(target, before, await this.lookAt(target), body)) === "unchanged") this.ownerNoEffect.add(key);
       }
     }
     this.ownerStatus.set(key, status);
@@ -927,6 +1234,8 @@ export class MainPass {
     const path = options.path ? options.path(aimed) : this.recordPath(action, aimed);
     const { entry } = await this.attempt(action, caller, target, owner.label, { method: options.method ?? action.method, path, ...(body === undefined ? {} : { body }) }, ownerStatus, options);
     if (fresh) await this.readBack(entry, aimed, before, body, action);
+    const beside = target === "own" && !options.pass && entry.result === "allowed" ? this.beside.get(`${action.key}|${owner.label}`) : undefined;
+    if (beside) entry.beside = beside;
     // Sent again, a write needs its own fresh copy too.
     this.replays.set(entry, () => this.tryOnRecord(action, caller, target, owner, rec, fresh, ownerStatus, "body" in options ? { ...options, body: withFreshUnique(options.body) } : options));
     return entry;
@@ -962,7 +1271,7 @@ export class MainPass {
       const path = fillPath(action.path, alignFromEnd(action.parentParams ?? [], parentIds));
       const body = fillValue(res.body, { marker: this.markerFor(labelOf(caller)) });
       // attempt() notes whatever it makes, so it's cleaned up.
-      await this.attempt(action, caller, parentIds.length && caller ? "own" : "none", undefined, { method: action.method, path, body }, undefined, { parentIds });
+      await this.watched(caller, action, () => this.attempt(action, caller, parentIds.length && caller ? "own" : "none", undefined, { method: action.method, path, body }, undefined, { parentIds }));
     }
   }
 
@@ -971,8 +1280,16 @@ export class MainPass {
       const marker = this.markerFor(caller ? this.recordOwner(caller).label : SIGNED_OUT);
       const body = this.bodyFor(action, marker);
       const path = this.withQuery(action, action.path, marker);
-      await this.attempt(action, caller, "none", undefined, { method: action.method, path, ...(body === undefined ? {} : { body }) });
+      await this.watched(caller, action, () => this.attempt(action, caller, "none", undefined, { method: action.method, path, ...(body === undefined ? {} : { body }) }));
     }
+  }
+
+  /** Send a write that isn't about one of the caller's records, and note what it did to anything there is. */
+  private async watched(caller: Caller, action: FoundAction, send: () => Promise<{ entry: Try }>): Promise<void> {
+    const others = caller && this.keepAnswers && this.isWrite(action) ? await this.watch(this.recordOwner(caller).label) : undefined;
+    const { entry } = await send();
+    const did = entry.result === "allowed" ? await others?.() : undefined;
+    if (did?.length) entry.beside = did;
   }
 
   /** Profile values for every account, from answers to plain reads like GET /api/me. */
@@ -983,6 +1300,7 @@ export class MainPass {
       const profile: Record<string, string | number> = {};
       if (scalar(account.userId)) profile.user_id = account.userId;
       if (account.email) profile.email = account.email;
+      if (this.keepAnswers) this.things.note(account.label, ACCOUNT, { ...this.signedUpWith(), email: account.email });
       for (const action of reads) {
         const answer = await this.send(this.sessions.get(account.label), "GET", action.path);
         const json = answer?.json;
@@ -992,6 +1310,7 @@ export class MainPass {
           if (!this.madeFor.has(s.value)) this.foundIn.add(s.value);
         }
         if (!answer || answer.status > 299 || json === null || typeof json !== "object" || Array.isArray(json)) continue;
+        if (this.keepAnswers) this.things.note(account.label, ACCOUNT, json);
         for (const [k, v] of Object.entries(json)) if (scalar(v) && profile[k] === undefined) profile[k] = v;
       }
       this.profiles.set(account.label, profile);
@@ -1087,6 +1406,8 @@ export class MainPass {
 
   async cleanUp(): Promise<string[]> {
     this.cleaning = true;
+    // It may have been stuck for a while. What's left in it is worth another try.
+    this.http.tryAgain();
     const failed: Array<{ rec: RecordRef; why: string }> = [];
     // Children before parents, newest first.
     const order = resourceOrder(this.config).reverse();
