@@ -40,10 +40,21 @@ function harmlessAddress(value: string): boolean {
   return /^https?:$/.test(url.protocol) && LOCAL.test(url.hostname) && !url.username && !url.password && !url.search && !url.hash && !STORE_PORTS.has(url.port) && /^(\/([a-z]+([-_][a-z]+){0,3}|v\d+))*\/?$/.test(url.pathname) && url.pathname.length <= 40;
 }
 
+/** Europe/Paris: one the computer knows, as an app that checks it would. */
+function timeZone(value: string): boolean {
+  if (!/^[A-Z][A-Za-z_]+(\/[A-Z][A-Za-z_-]+){1,2}$/.test(value)) return false;
+  try {
+    new Intl.DateTimeFormat("en", { timeZone: value });
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function harmless(name: string, value: string): boolean {
   if (/^(true|false)$/i.test(value) || value.split(",").every((v) => harmlessAddress(v.trim()))) return true;
   if (SECRET.test(name) && !ABOUT.test(name)) return false;
-  if (WORDS.has(value.toLowerCase()) || NUMBER.test(value) || ROUND(value) || AMOUNT.test(value) || ALGORITHM.test(value) || value === "*" || LOCAL.test(value)) return true;
+  if (WORDS.has(value.toLowerCase()) || NUMBER.test(value) || ROUND(value) || AMOUNT.test(value) || ALGORITHM.test(value) || value === "*" || LOCAL.test(value) || timeZone(value)) return true;
   // A path in the project, like ./uploads.
   return /^\.\/[\w-]{1,20}(\/[\w-]{1,20}){0,3}\/?$/.test(value);
 }

@@ -25,4 +25,4 @@ export function whatFailed(text: string): string {
 
 /** Where in the code it happened, and what package managers print around any failure. */
 const AROUND = /^(\[\w-]+\] )?\s*at (async |new )?\S.*(\(|:\d+)|^Node\.js v\d|complete log of this run|^npm (error|ERR!)( (code \d+|path .*|workspace .*|location .*|command .*))?$|^\s*\^+$|^> /i;
-const SAYS_WHY = /\berr(or)?\b|\w+Error\b|\bfailed\b|not found|cannot find|can't find|missing|required/i;
+const SAYS_WHY = /\berr(or)?\b|\w+Error\b|\bfailed\b|not found|cannot find|can't find|missing|required|^\s*"?message"?: /i;

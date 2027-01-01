@@ -90,7 +90,7 @@ function commandsOf(dir: string, pkg: Package): string[] {
 /** A step that makes the database's tables: the project's own script for it, else Prisma's. */
 function prepareOf(dir: string, pkg: Package): string | undefined {
   const scripts = pkg.scripts ?? {};
-  const name = ["db:migrate", "migrate", "migrate:deploy", "db:deploy", "db:push", "db:setup", "prisma:migrate", "migrate:latest"].find((n) => scripts[n]);
+  const name = ["db:migrate", "migrate", "migrate:deploy", "db:deploy", "db:push", "db:setup", "prisma:migrate", "migrate:latest", "migrate:up", "database:migrate", "database:push", "database:setup"].find((n) => scripts[n]);
   // migrate dev asks questions. What it does without asking is deploy.
   if (name && !/prisma\s+migrate\s+dev/.test(scripts[name]!)) return `${runnerOf(dir)} run ${name}`;
   const schemas = schemasIn(dir);
