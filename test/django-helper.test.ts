@@ -87,7 +87,8 @@ describe("the Django helper", () => {
   // The real demo, where Django is installed: read it, then make and remove users in a scratch database.
   const demo = join(import.meta.dirname, "..", "demos", "django");
   const python = existsSync(join(demo, ".venv", "bin", "python")) ? join(demo, ".venv", "bin", "python") : "python3";
-  const hasDjango = spawnSync(python, ["-c", "import django"], { cwd: demo }).status === 0;
+  // Where Django is meant to be, as in CI's demo-django job, these run and fail without it instead of being skipped.
+  const hasDjango = Boolean(process.env.SENTINLY_TEST_DJANGO) || spawnSync(python, ["-c", "import django"], { cwd: demo }).status === 0;
   const scratch = join(tempDir(), "scratch.sqlite3");
   const before = process.env.DEMO_DB;
   afterAll(() => {
@@ -133,7 +134,7 @@ describe("the Django helper", () => {
     expect(spawnSync(python, ["manage.py", "reset_demo"], { cwd: demo, env: process.env }).status).toBe(0);
     const setup = djangoSetup(demo, { canAccessOthers: ["staff", "admin"] });
     expect(setup.roles).toEqual(["customer", "staff", "admin"]);
-    expect(setup.resources[0]).toMatchObject({ name: "bookings", body: { date: "2027-01-10", seats: 2, note: "{marker}" } });
+    expect(setup.resources[0]).toMatchObject({ name: "bookings", body: { date: SAMPLE_DAY, seats: 2, note: "{marker}" } });
 
     const ids = makeDjangoAccounts(demo, [
       { email: "sentinly-customer-1-abc123@example.com", password: "pw-one-123456", role: "customer" },
