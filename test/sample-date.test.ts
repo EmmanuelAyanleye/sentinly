@@ -1,7 +1,7 @@
 // An app that refuses days gone by, or only takes some days ahead, has to get one it takes, whenever it's run.
 import { readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { parse, stringify } from "yaml";
 import { asPlaceholders, dayAhead, fillDays, otherDays, SAMPLE_DAY, SAMPLE_TIME } from "../src/actions/sample-date.js";
 import type { Schema } from "../src/actions/types.js";
@@ -119,5 +119,78 @@ describe("an app that only takes some days", () => {
     expect(got("PATCH /trips/{id}", "other")).toEqual([404]);
     expect(got("POST /reminders", "none")).toEqual([200, 200]);
     expect(parse(readFileSync(at, "utf8"))).toEqual(config);
+  });
+});
+
+/**
+ * Takes any day but a weekend's, and answers one of those with `weekend`. HOLE: anyone signed in can read anyone's visit,
+ * and anyone at all can set a reminder.
+ * It only looks at the day it was sent, never at its own clock, so the test sets Sentinly's.
+ */
+const VISITS = (weekend: string) =>
+  ROUTER_MAIN(`
+const visits = [];
+app.post("/visits", (req, res) => {
+  if (!req.user) return res.json(401, {});
+  const { date, note } = req.body;
+  if (!/^\\d{4}-\\d\\d-\\d\\d$/.test(String(date))) return res.json(400, { error: "date is needed" });
+  if ([0, 6].includes(new Date(date).getUTCDay())) return res.json(${weekend});
+  const visit = { id: 500 + visits.length, owner: req.user.id, date, note: String(note ?? "") };
+  visits.push(visit);
+  res.json(201, visit);
+});
+app.get("/visits/:id", (req, res) => {
+  const visit = visits.find((v) => v.id === Number(req.params.id) && req.user);
+  return visit ? res.json(200, visit) : res.json(404, {});
+});
+app.post("/reminders", (req, res) => {
+  const { date } = req.body;
+  if (!/^\\d{4}-\\d\\d-\\d\\d$/.test(String(date))) return res.json(400, { error: "date is needed" });
+  if ([0, 6].includes(new Date(date).getUTCDay())) return res.json(${weekend});
+  res.json(200, { ok: true });
+});
+`);
+const onDay = (day: string) => vi.useFakeTimers({ toFake: ["Date"], now: new Date(`${day}T12:00:00Z`), shouldAdvanceTime: true });
+// 25 days after these are a Friday, a Saturday and a Sunday.
+const [WEEKDAY, SATURDAY, SUNDAY] = ["2027-03-01", "2027-03-02", "2027-03-03"];
+
+describe("an app that answers 409 to some days", () => {
+  afterEach(() => void vi.useRealTimers());
+
+  it.each([
+    ["saying why", '409, { error: "We are closed on that day" }'],
+    ["saying nothing", "409, {}"],
+    ["the way 400 does", '400, { error: "We are closed on that day" }'],
+  ])("is sent another one, %s", async (_name, weekend) => {
+    onDay(WEEKDAY);
+    expect(new Date(dayAhead(25)).getUTCDay()).toBe(5);
+    const dir = smallApp(VISITS(weekend));
+    expect(reds(await runAuto({ cwd: dir, env: {}, yes: true }))).toEqual(["anonymous POST /reminders", "member GET /visits/{id}"]);
+    for (const day of [SATURDAY, SUNDAY]) {
+      onDay(day);
+      expect([0, 6]).toContain(new Date(dayAhead(25)).getUTCDay());
+      const out = await runAuto({ cwd: dir, env: {} });
+      expect(out).toMatchObject({ kind: "check", exit: 0 });
+      expect(out.check!.changes).toEqual([]);
+    }
+  });
+
+  it.each([
+    ["a duplicate", "", 1],
+    ["a duplicate, on the days it isn't too early for", 'if (new Date(date) > new Date("2027-03-20")) return res.json(400, { error: "visits open 10 days ahead" });', 2],
+  ])("isn't asked over and over when it's about something else, and the reason is shown: %s", async (_name, tooFar, told) => {
+    onDay(WEEKDAY);
+    const dir = smallApp(VISITS("409, {}"));
+    await runAuto({ cwd: dir, env: {}, yes: true });
+    const file = join(dir, "src/main.js");
+    const refuse = `globalThis.asked = (globalThis.asked ?? 0) + 1;\n  ${tooFar}\n  return res.json(409, { error: "This visit already exists, try " + asked });\n`;
+    writeFileSync(file, readFileSync(file, "utf8").replaceAll("  if ([0, 6]", `  ${refuse}  if ([0, 6]`));
+    const lines: string[] = [];
+    const out = await runAuto({ cwd: dir, env: {}, detail: (l) => void lines.push(l) });
+    expect(out).toMatchObject({ kind: "check", exit: 1 });
+    // The first one's day and five others, and then it's settled: the next account asks once.
+    expect(lines.filter((l) => l.includes("couldn't create"))).toEqual([`  couldn't create visits as member 1: 409 {"error":"This visit already exists, try ${told}"}`, `  couldn't create visits as member 2: 409 {"error":"This visit already exists, try 7"}`]);
+    // One try for each caller stays, and it's the one that got as far as the real reason.
+    expect(out.check!.result.tries.filter((t) => t.action === "POST /reminders" && t.pass === "main").map((t) => t.status)).toEqual([409, 409]);
   });
 });
