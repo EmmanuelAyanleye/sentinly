@@ -1,8 +1,9 @@
 // A whole run: check it's safe, make accounts, run every pass, clean up.
 import { collectActions } from "../actions/collect.js";
 import { compareActions } from "../actions/types.js";
-import { listedAccounts, newRunId, prepareAccounts, removeHelperAccounts, runCommand, signInAll, type Session, type TestAccount } from "../auth/accounts.js";
+import { helpIn, listedAccounts, newRunId, prepareAccounts, removeHelperAccounts, runCommand, signInAll, type Session, type TestAccount } from "../auth/accounts.js";
 import type { Credentials } from "../auth/signin.js";
+import { WHOSE_NOT_SAID } from "../auth/whose.js";
 import { CsrfError, prepareCsrf } from "../auth/csrf.js";
 import { ensureTestDatabaseConfirmed, type ConfirmOptions } from "../config/confirm.js";
 import type { LoadedConfig } from "../config/load.js";
@@ -66,6 +67,8 @@ export interface RunResult {
   rolesNotTried?: string[];
   /** Actions tried, but not in every way, and why. */
   partly?: Array<{ action: string; reason: string }>;
+  /** Nothing in the app says whose account a sign-in link opened. */
+  whoseUnknown?: true;
   /** Parts of the project this kind of run doesn't test, in sentences. */
   notTested?: string[];
   /** The app stopped answering before the run was over, and at which request. What came after wasn't tried. */
@@ -148,7 +151,7 @@ async function cleanUpEarlierRun(loaded: LoadedConfig, http: HttpClient, left: J
     }
     if (!signedIn.has(rec.owner.label)) {
       const login = loginFor(rec.owner);
-      signedIn.set(rec.owner.label, login ? await signIn(http, config.app.url, config.auth, login).catch(() => undefined) : undefined);
+      signedIn.set(rec.owner.label, login ? await signIn(http, config.app.url, config.auth, login, helpIn(loaded)).catch(() => undefined) : undefined);
     }
     const headers = signedIn.get(rec.owner.label);
     const answer = headers ? await http.request("DELETE", joinUrl(config.app.url, rec.deletePath), { headers }).catch(() => undefined) : undefined;
@@ -254,7 +257,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
         `These accounts couldn't sign in: ${signedIn.failures.map((f) => `${f.account.label}: ${f.reason}`).join("; ")}. Run ${ME} doctor`,
       );
     }
-    log(`${sessions.length} accounts signed in`);
+    log(`${sessions.length} accounts signed in${sessions.some((s) => s.unknown) ? `. ${WHOSE_NOT_SAID}` : ""}`);
     // Signed out's own CSRF token, only now: no signup or login can sign its session in.
     try {
       await prepareCsrf(http, config.app.url, config.auth);
@@ -387,6 +390,7 @@ export async function runMainPass(loaded: LoadedConfig, http: HttpClient, option
       a.action < b.action ? -1 : a.action > b.action ? 1 : 0,
     ),
     ...(pass.gone ? { gone: pass.gone } : {}),
+    ...(sessions.some((s) => s.unknown) ? { whoseUnknown: true as const } : {}),
     ...(((all) => (all.length ? { unanswered: all } : {}))(pass.withoutAnswer())),
     ...(pass.partly.length ? { partly: [...pass.partly] } : {}),
     ...(((fresh) => (fresh.length ? { fresh } : {}))(found.fresh.filter((a) => actionInScope(scope, a)))),

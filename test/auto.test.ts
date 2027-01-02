@@ -108,13 +108,14 @@ describe("when it can't do it by itself", () => {
     }
     // Any sign of a server, and init may well help.
     for (const files of [
-      { "readme.md": "hi" }, { ...page, "go.mod": "module x" }, { ...page, "firebase.json": '{ "storage": {} }', "api/main.go": "package main" }, { ...page, "index.php": "<?php" },
+      { "readme.md": "hi" }, { ...page, "firebase.json": '{ "storage": {} }', "api/main.go": "package main" }, { ...page, "index.php": "<?php" },
       { ...page, "package.json": '{"dependencies":{"@hapi/hapi":"21"}}' }, { ...page, "server/package.json": '{"dependencies":{"express":"5"}}' },
       { ...page, "server.js": "http.createServer(answer).listen(3000)" }, { ...page, "firebase.json": '{ "storage": {} }', "package.json": '{"dependencies":{"next":"16"}}' },
       // SvelteKit's starter, and many Nuxt apps, list the framework under devDependencies.
       { "package.json": '{"devDependencies":{"@sveltejs/kit":"^2.0.0","vite":"7"}}', "src/app.html": "<div>%sveltekit.body%</div>", "src/routes/api/+server.ts": "export const GET = () => new Response('hi');" },
       { ...page, "package.json": '{"devDependencies":{"nuxt":"^4.0.0"}}', "server/api/hello.ts": "export default defineEventHandler(() => 'hi');" },
     ] as Array<Record<string, string>>) expect([files, await said(files)]).toEqual([files, expect.stringContaining("couldn't find an API here")]);
+    expect(await said({ ...page, "go.mod": "module x" })).toMatch(/written in Go.*sentinly init/);
   });
 
   it("passes on what the app said, in words, when it won't start", async () => {
@@ -366,7 +367,7 @@ describe("routes added since the first run", () => {
   it("names one it can't try, instead of saying nothing changed, until it's in sentinly.yml", async () => {
     const dir = smallApp(TASKS());
     await runAuto({ cwd: dir, env: {} });
-    add(dir, 'app.post("/invites", (req, res) => { const { code } = req.body; res.json(201, { code }); });\napp.get("/teams/:id", (req, res) => res.json(200, {}));\nconst late = "x"; app.get(`/${late}/late`, (req, res) => res.json(200, {}));');
+    add(dir, 'app.post("/invites", (req, res) => { const { code } = req.body; res.json(201, { code }); });\napp.get("/teams/:id", (req, res) => res.json(200, {}));\nconst late = ["x"].join(""); app.get(`/${late}/late`, (req, res) => res.json(200, {}));');
     const again = await runAuto({ cwd: dir, env: {} });
     expect(again).toMatchObject({ exit: 1 });
     expect(again.check!.changes).toEqual([]);

@@ -34,7 +34,7 @@ describe("why it stopped", () => {
 describe("before anything runs", () => {
   it("says when there's no way to sign up or in", () => {
     expect(() => canRun(project({}, 'app.post("/login", x);\napp.get("/notes", x);\n'))).toThrow(/no sign-up route/);
-    expect(() => canRun(project({}, 'app.get("/notes", x);\n'))).toThrow(/no sign-in route/);
+    expect(() => canRun(project({}, 'app.get("/notes", requireUser, x);\n'))).toThrow(/no sign-in route/);
     expect(canRun(project({}))).toEqual({ folder: ".", firebase: false });
   });
 

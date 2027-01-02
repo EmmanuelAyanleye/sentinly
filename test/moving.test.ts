@@ -45,6 +45,16 @@ describe("a record that changes by itself", () => {
     expect(all.find((e) => e.action === "DELETE /tasks/{id}" && e.target === "other" && e.pass === "main")).toMatchObject({ result: "error", readBack: "unchanged" });
   }, 60_000);
 
+  it("isn't said to have been looked at in the fields that move, when an edit answered yes and did nothing", async () => {
+    // Everybody gets a yes and nothing is saved. The hours are another number each time.
+    const main = TASKS(`app.patch("/tasks/:id", (req, res) => { if (!req.user) return res.json(401, {}); const { title, hours } = req.body; if (!title || typeof hours !== "number") return res.json(400, { error: "title and hours are needed" }); res.json(200, { ok: true }); });`)
+      .replace("res.json(200, { task })", "res.json(200, { task: { ...task, hours: Math.random() } })");
+    expect(main).toContain("Math.random()");
+    const edit = (await entriesOf(main)).find((e) => e.action === "PATCH /tasks/{id}" && e.target === "other" && e.pass === "main")!;
+    expect(edit).toMatchObject({ result: "unclear", readBack: "unchanged", checked: { read: "GET /tasks/{id}" } });
+    expect(edit.checked!.fields).toEqual(["title"]);
+  }, 60_000);
+
   it("still is when a refused write really did something to it", async () => {
     const does = async (what: string) => {
       const main = TASKS()

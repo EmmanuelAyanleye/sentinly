@@ -1,4 +1,5 @@
 // Build a request body that is valid for the record's owner, so a refusal means "not allowed", not "bad data".
+import { SAMPLE_DAY, SAMPLE_TIME } from "./sample-date.js";
 import { TEST_EMAIL_DOMAIN } from "../auth/test-email.js";
 import type { Schema } from "./types.js";
 
@@ -39,9 +40,9 @@ function sampleString(schema: Schema, name = ""): string {
   if (schema.format === "email" || EMAIL_NAME.test(name)) return `sentinly-{unique}@${TEST_EMAIL_DOMAIN}`;
   switch (schema.format) {
     case "date":
-      return "2027-01-10";
+      return SAMPLE_DAY;
     case "date-time":
-      return "2027-01-10T10:00:00Z";
+      return SAMPLE_TIME;
     case "time":
       return "10:00:00";
     case "uuid":

@@ -229,7 +229,10 @@ export class FullRun extends MainPass {
           fakes.push(this.fake(base, b.name, { ...base.headers, [header]: bearer ? `${bearer[1]} ${b.token}` : b.token }));
         }
       } else if (header.toLowerCase() === "cookie") {
-        const guard = this.config.auth.csrf;
+        const { auth } = this.config;
+        // Signed in by another header, a cookie beside it is only the CSRF guard's: the sign-in would still be whole.
+        if (auth.type === "token" && auth.header.toLowerCase() !== "cookie") continue;
+        const guard = auth.csrf;
         const token = guard ? base.headers[guard.header] : undefined;
         const keep = (name: string, v: string) => (guard?.cookie !== undefined && name === guard.cookie) || (token !== undefined && v === token);
         fakes.push(this.fake(base, "tampered_cookie", { ...base.headers, [header]: tamperedCookie(value, keep) }));

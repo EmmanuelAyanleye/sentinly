@@ -371,7 +371,7 @@ function routesIn(sources: Map<string, string>, prefix: string): Map<string, () 
     same.push(once(() => {
       const open = code.indexOf("(", r.at);
       const end = closing(code, open);
-      const parts = args(code.slice(open + 1, end)).slice(1);
+      const parts = args(code.slice(open + 1, end)).slice(r.chained ? 0 : 1);
       const written = parts.at(-1) ?? "";
       const place = find(file, written);
       const handler = place ? bodyAt(sources.get(place.file)!, place.at) : written;
@@ -941,7 +941,7 @@ function readPages(files: Map<string, string>, prefix: string): Pages {
 
 // ---------- the guess ----------
 
-/** Public when they're all there is to the path: /status is the app's, /patients/status is a patient's. */
+/** Public to read when they're all there is to the path: /status is the app's, /patients/status is a patient's. */
 const PLAIN_PATH = /^(?:health|healthz|ping|status|version|sitemap(?:\.xml)?|robots\.txt|rss|feed)$/i;
 /** Something a visitor sends. Reading them gives what everybody else sent. */
 export const SENT_WORD = /^(?:contact|newsletter|subscribe|unsubscribe)$/i;
@@ -954,6 +954,8 @@ const JOIN_PLACE = /^(auth|session|public|users?|accounts?|members?|customers?)$
 /** Any of them, somewhere in a path. By itself that settles nothing. */
 const HINTS_PUBLIC = [/^public$/i, PLAIN_PATH, SENT_WORD, SIGN_WORD];
 
+const TO_READ = ["GET", "HEAD"];
+
 /** The word that makes this path public by itself, and how surely. */
 function publicPath(method: string, path: string): { word: string; weight: Weight } | undefined {
   // Not with a record's id in it: /orders/{id}/status is that order's.
@@ -963,7 +965,8 @@ function publicPath(method: string, path: string): { word: string; weight: Weigh
   if (method === "POST" && SIGN_WORD.test(last) && (!JOIN_WORD.test(last) || parts.slice(0, -1).every((p) => JOIN_PLACE.test(p)))) return { word: last, weight: "says" };
   if (method === "GET" && SIGN_WORD.test(last) && !/^register$/i.test(last) && parts.slice(0, -1).every((p) => SIGN_PLACE.test(p))) return { word: last, weight: "named" };
   if (/^public$/i.test(parts[0] ?? "")) return { word: parts[0]!, weight: "named" };
-  if (parts.length === 1 && PLAIN_PATH.test(last)) return { word: last, weight: "named" };
+  // What a POST or a DELETE does there, nobody can tell from the name.
+  if (TO_READ.includes(method) && parts.length === 1 && PLAIN_PATH.test(last)) return { word: last, weight: "named" };
   if (method === "POST" && parts.length && parts.every((p) => SENT_WORD.test(p))) return { word: last, weight: "named" };
   const hint = parts.find((p) => HINTS_PUBLIC.some((re) => re.test(p)));
   return hint === undefined ? undefined : { word: hint, weight: "suggests" };

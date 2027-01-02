@@ -4,6 +4,7 @@ import { usernameOf } from "../auth/test-email.js";
 import { existsSync, readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { readRoles } from "../commands/init.js";
+import { PASSWORD_FIELD, WHO_FIELD } from "./people.js";
 
 interface Db {
   prepare: (sql: string) => { all: (...p: unknown[]) => Array<Record<string, unknown>>; run: (...p: unknown[]) => { changes: number | bigint } };
@@ -77,6 +78,27 @@ export function userTableOf(databases: string[], email: string): UserTable | und
     }
   }
   return undefined;
+}
+
+/** Who has an account in the copy, by the name or address they'd sign in with: whoever came with the app. */
+export function namesOfPeople(databases: string[]): string[] {
+  const out: string[] = [];
+  for (const path of databases) {
+    const db = open(path);
+    if (!db) return out;
+    try {
+      for (const t of db.prepare("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'").all()) {
+        const columns = db.prepare(`PRAGMA table_info(${quoted(String(t.name))})`).all().map((c) => String(c.name));
+        if (!columns.some((c) => PASSWORD_FIELD.test(c))) continue;
+        for (const c of columns.filter((c) => WHO_FIELD.test(c))) {
+          for (const row of db.prepare(`SELECT ${quoted(c)} AS x FROM ${quoted(String(t.name))} LIMIT 3`).all()) if (typeof row.x === "string" && row.x) out.push(row.x);
+        }
+      }
+    } finally {
+      db.close();
+    }
+  }
+  return [...new Set(out)];
 }
 
 /** Give one account its role, straight in the copy's database. */

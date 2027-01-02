@@ -362,6 +362,12 @@ describe("a new record's id, one level down", () => {
     expect(readId({ employer: { id: 1 }, job: { id: 100 } }, "id")).toBeUndefined();
     expect(readId({ data: { id: 5 } }, "id", ["jobs"])).toBe(5);
     expect(readId({ data: { id: 5 }, meta: { page: 1 } }, "id", ["jobs"])).toBeUndefined();
+    // How it went, beside it, is nobody's id. Anything else might make it somebody else's.
+    expect(readId({ success: true, code: 201, message: "made", data: { id: 5, user_id: 2 }, timestamp: "2027-01-01" }, "id", ["jobs"])).toBe(5);
+    expect(readId({ status: "ok", result: { job: { id: 9 } } }, "id", ["jobs"])).toBe(9);
+    expect(readId({ success: true, data: { job_id: 3, owner: { id: 1 } } }, "id", ["jobs"])).toBeUndefined();
+    expect(readId({ title: "t", data: { id: 5 } }, "id", ["jobs"])).toBeUndefined();
+    expect(readId({ ok: true, data: [{ id: 5 }] }, "id", ["jobs"])).toBeUndefined();
     expect(readId({ user: { id: "u_1" } }, "id", ["employer", "user", "account"])).toBe("u_1");
   });
 });

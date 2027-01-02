@@ -10,7 +10,10 @@ import { Emulator } from "../src/firebase/emulator.js";
 import { callFunction, storageChecks, wakeFunction, type CheckInput, type SupabaseCaller } from "../src/helpers/supabase-checks.js";
 import type { Schema } from "../src/helpers/supabase.js";
 import { untriedIn } from "../src/contribute/unsure.js";
+import { loadConfig } from "../src/config/load.js";
 import { during, HttpClient, RequestError } from "../src/http.js";
+import { runMainPass } from "../src/run/engine.js";
+import { tempDir } from "./helpers.js";
 import { ROUTER, smallApp, TASKS } from "./small-app.js";
 
 const open: Server[] = [];
@@ -273,10 +276,10 @@ server.listen`)), env: {}, yes: true, keepAnswers: true, detail: (l) => void ask
   }, 60_000);
 
   /** A delete that doesn't check whose it is, and doesn't answer when it's somebody else's. */
-  const silent = (does: string) => {
+  const silent = (does: string, files: Record<string, string> = {}) => {
     const main = TASKS("let times = 0;").replace("res.json(200, { deleted: true });", "return res.json(200, { deleted: true });").replace("tasks[at] = undefined;", `const task = tasks[at]; if (task.owner !== req.user.id) { ${does} } tasks[at] = undefined;`);
     expect(main).toContain(does);
-    return smallApp(main);
+    return smallApp(main, files);
   };
   const about = async (dir: string) => {
     const o = await runAuto({ cwd: dir, env: {}, yes: true, keepAnswers: true });
@@ -303,16 +306,78 @@ server.listen`)), env: {}, yes: true, keepAnswers: true, detail: (l) => void ask
     expect(o.map!.result.unanswered).toContainEqual(expect.objectContaining({ action: "DELETE /tasks/{id}", who: "member 1", readBack: "gone" }));
   }, 60_000);
 
-  it("is unsure when that happened once, or when the app lost the owner's other records too", async () => {
-    const [once, all, twice] = await Promise.all([
+  it("has one too when every record is gone, and the accounts can still sign in", async () => {
+    const all = "tasks.fill(undefined); return req.socket.destroy();";
+    // This one keeps one sign-in per account: whoever signs in again ends the last one. The run goes on with the new one.
+    const router = ROUTER.replace('const sid = Math', "for (const [old, who] of sessions) if (who === user) sessions.delete(old); const sid = Math");
+    expect(router).not.toBe(ROUTER);
+    const [any, single] = await Promise.all([about(silent(all)), about(silent(all, { "src/router.js": router }))]);
+    for (const { text, result, entry } of [any, single]) {
+      expect(entry).toMatchObject({ result: "allowed", readBack: "gone", colour: "red" });
+      expect(entry.flaky).toBeUndefined();
+      expect(text).toMatch(/A member deleted a member's task\./);
+      expect(result.unanswered).toBeUndefined();
+      // Deleting one's own comes after it, and that still works.
+      expect(result.tries.find((t) => t.action === "DELETE /tasks/{id}" && t.target === "own" && t.pass === "main")).toMatchObject({ status: 200 });
+    }
+  }, 60_000);
+
+  it("asks who somebody is, when their token came with the config and there's nothing to sign in with", async () => {
+    const after = async (emails: boolean, forgets: boolean) => {
+      let wiped = false;
+      const [who, notes]: [Record<string, string>, Map<string, { id: string; text: string; owner: string }>] = [{ "key-one": "one@demo.local", "key-two": "two@demo.local" }, new Map()];
+      const url = await serve(async (req, res) => {
+        let raw = "";
+        for await (const c of req) raw += String(c);
+        const me = who[req.headers["x-key"] as string];
+        const json = (status: number, body: unknown) => (res.writeHead(status, { "Content-Type": "application/json" }), void res.end(JSON.stringify(body)));
+        if (req.url === "/health") return json(200, {});
+        if (!me) return json(401, {});
+        if (req.url === "/me") return wiped && forgets ? json(404, {}) : json(200, { email: me });
+        if (req.method === "POST") {
+          const note = { id: String(notes.size + 1000 + Math.floor(Math.random() * 1e9)), text: JSON.parse(raw).text as string, owner: me };
+          notes.set(note.id, note);
+          return json(201, note);
+        }
+        const note = notes.get(req.url!.split("/")[2]!);
+        if (!note) return json(404, {});
+        if (req.method === "DELETE" && note.owner !== me) return void (notes.clear(), (wiped = true), req.socket.destroy());
+        if (note.owner !== me) return json(404, {});
+        if (req.method === "DELETE") notes.delete(note.id);
+        json(200, note);
+      });
+      const email = (n: string) => (emails ? `, email: ${n}@demo.local` : "");
+      const dir = tempDir({ "sentinly.yml": `version: 1
+app: { url: "${url}", ready: /health }
+actions: { extra: [GET /me] }
+resources:
+  notes: { create: POST /notes, body: { text: "{marker}" }, routes: ["GET /notes/{id}", "DELETE /notes/{id}"] }
+auth: { type: header, header: X-Key, scheme: "" }
+accounts: { method: manual, accounts: { user: [{ token: key-one${email("one")} }, { token: key-two${email("two")} }] } }
+roles: [user]
+` });
+      const { tries } = await runMainPass(loadConfig("sentinly.yml", dir, {}), new HttpClient(), { confirm: { yes: true }, runId: "h1" });
+      return tries.find((t) => t.action === "DELETE /notes/{id}" && t.target === "other" && t.pass === "main")!;
+    };
+    expect(await after(true, false)).toMatchObject({ result: "allowed", readBack: "gone" });
+    expect(await after(true, true)).toMatchObject({ result: "error", readBack: "gone" });
+    // Nothing says which account a bare token is, so nobody can tell whether it's still there.
+    expect(await after(false, false)).toMatchObject({ result: "error", readBack: "gone" });
+  }, 60_000);
+
+  it("is unsure when that happened once, or when the accounts are gone as well: the app may have started again without its data", async () => {
+    const [once, all, twice, mine, theirs] = await Promise.all([
       about(silent("if (times++) return res.json(404, {}); tasks[at] = undefined; return req.socket.destroy();")),
-      about(silent("tasks.forEach((t, i) => t?.owner === task.owner && (tasks[i] = undefined)); return req.socket.destroy();")),
+      about(silent("tasks.fill(undefined); users.length = 0; return req.socket.destroy();")),
       about(silent("if (!times++) tasks[at] = undefined; return req.socket.destroy();")),
+      // One of the two accounts is gone. That's enough not to be sure of the rest.
+      about(silent("tasks.fill(undefined); const me = users.indexOf(req.user); if (me !== -1) users.splice(me, 1); return req.socket.destroy();")),
+      about(silent("tasks.fill(undefined); const at = users.findIndex((u) => u.id === task.owner); if (at !== -1) users.splice(at, 1); return req.socket.destroy();")),
     ]);
     expect(once.entry).toMatchObject({ flaky: true, colour: "yellow" });
-    expect(all.entry).toMatchObject({ result: "error", readBack: "gone", colour: "yellow", why: "no answer, and the record was gone after it" });
+    for (const { entry } of [all, mine, theirs]) expect(entry).toMatchObject({ result: "error", readBack: "gone", colour: "yellow", why: "no answer, and the record was gone after it" });
     expect(twice.entry).toMatchObject({ result: "error", readBack: "gone", colour: "yellow" });
-    for (const { text, result, page, o } of [once, all, twice]) {
+    for (const { text, result, page, o } of [once, all, twice, mine, theirs]) {
       expect(o.exit).toBe(0);
       expect(result.gone).toBeUndefined();
       expect(result.unanswered).toContainEqual({ action: "DELETE /tasks/{id}", who: "member 1", whose: "member 2", why: "the app closed the connection without answering", readBack: "gone" });

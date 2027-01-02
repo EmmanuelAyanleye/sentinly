@@ -1,6 +1,8 @@
 // Running anything that needs the app on its own throwaway copy, when the config has `start`.
+import { WHOSE_NOT_SAID } from "../auth/whose.js";
 import type { LoadedConfig } from "../config/load.js";
 import { checkStart, makeCopy, startCopy, UnguardedError, type Copy } from "./copy.js";
+import { firstAdminSettings } from "../auth/accounts.js";
 import { RequestError } from "../http.js";
 import { whatFailed } from "../said.js";
 import { redact } from "../secrets.js";
@@ -18,9 +20,10 @@ export const sayUnanswered = (u: Unanswered): string =>
   `${u.action} as ${u.who === "signed out" ? "someone signed out" : u.who}${u.whose ? `, on a record of ${u.whose}` : ""}: ${u.why}${u.readBack ? `. Reading that record again as its owner, it was ${u.readBack}${u.whose ? ", so there may be a hole in it" : ""}` : ""}`;
 
 /** What a run on the copy left untested, and what Sentinly couldn't watch, in sentences. */
-export function copyLimits(run: { refused?: string[]; blocked?: string[]; unwatched?: string[]; rolesNotTried?: string[]; notTested?: string[]; warnings?: string[]; gone?: string; kept?: number; unanswered?: Unanswered[]; partly?: Array<{ action: string }>; tries?: Array<{ op?: string; result?: string; status?: number }> }): string[] {
+export function copyLimits(run: { refused?: string[]; blocked?: string[]; unwatched?: string[]; rolesNotTried?: string[]; notTested?: string[]; whoseUnknown?: true; warnings?: string[]; gone?: string; kept?: number; unanswered?: Unanswered[]; partly?: Array<{ action: string }>; tries?: Array<{ op?: string; result?: string; status?: number }> }): string[] {
   const lines: string[] = (run.notTested ?? []).map((s) => `Not tested: ${s}${/[.]$/.test(s) ? "" : "."}`);
   if (run.unanswered?.length) lines.unshift(`${run.unanswered.length === 1 ? "One request" : `${run.unanswered.length} requests`} got no answer, so Sentinly can't tell what ${run.unanswered.length === 1 ? "it" : "they"} did:`, ...run.unanswered.slice(0, 5).map((u) => `  - ${sayUnanswered(u)}`), ...(run.unanswered.length > 5 ? [`  - and ${run.unanswered.length - 5} more, in the report`] : []));
+  if (run.whoseUnknown) lines.unshift(WHOSE_NOT_SAID);
   if (run.kept) lines.unshift(sayKept(run.kept));
   if (run.gone) lines.unshift(sayGone(run.gone));
   if (run.warnings?.length) lines.unshift(`Firebase warns about your rules: ${run.warnings.slice(0, 5).join("; ")}.`);
@@ -29,7 +32,7 @@ export function copyLimits(run: { refused?: string[]; blocked?: string[]; unwatc
   const limited = run.tries?.filter((t) => t.result === "skipped" && t.status === 429).length ?? 0;
   if (limited) lines.push(`Your app limits how often it can be asked. It answered ${limited} of ${run.tries!.length} tries with "too many requests", so those weren't tested.`);
   const roles = run.rolesNotTried ?? [];
-  if (roles.length) lines.push(`Nothing was tried as ${roles.join(" or ")}. Your code names ${roles.length === 1 ? "that kind" : "those kinds"} of user, but Sentinly couldn't make one, so what only ${roles.length === 1 ? "it" : "they"} can reach wasn't tested.`);
+  if (roles.length) lines.push(`Nothing was tried as ${roles.join(" or ")}. Your code names ${roles.length === 1 ? "that kind" : "those kinds"} of user, but Sentinly couldn't make one to test with, so what only ${roles.length === 1 ? "it" : "they"} can reach wasn't tested.`);
   const them = (list: string[]) => (list.length === 1 ? "it" : "them");
   const some = (list: string[]) => `${list.slice(0, 5).join(", ")}${list.length > 5 ? ` and ${list.length - 5} more` : ""}`;
   if (run.refused?.length) lines.push(`Your app tried to reach ${some(run.refused)}. The copy isn't allowed to, so whatever needs ${them(run.refused)} wasn't really tested.`);
@@ -53,11 +56,11 @@ export async function withCopy<T>(loaded: LoadedConfig, log: (line: string) => v
   try {
     log("Starting a throwaway copy of your app, on an empty database");
     const settings = start.settings === "stand-in" ? settingsFor(writeSettings(loaded.dir, files.dir, [start.folder])) : {};
-    copy = await startCopy(files, { ...start, env: { ...settings, ...start.env } });
+    copy = await startCopy(files, { ...start, env: { ...settings, ...start.env, ...firstAdminSettings(loaded) } });
     const at = new URL(url);
     loaded.config.app.url = `${copy.origin}${at.pathname.replace(/\/+$/, "")}`;
     loaded.urlInFile = url;
-    loaded.copy = { dir: copy.dir, databases: copy.databases };
+    loaded.copy = { dir: copy.dir, databases: copy.databases, printed: copy.printed };
     const result = await run(copy);
     if (copy.problem()) throw new UnguardedError(copy.problem());
     return result;

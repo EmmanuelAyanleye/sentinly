@@ -1,6 +1,7 @@
 // Works out what a rule needs: the values that would make its condition true for somebody. It's how
 // Sentinly makes records the rules accept, and finds the state a record has to be in for a hole to
 // show. Nothing here decides a result: every guess is sent to the emulator, and its answer counts.
+import { fillDays, SAMPLE_DAY } from "../actions/sample-date.js";
 import { valuesFor } from "../copy/values.js";
 import type { Expr, Op, Scope } from "./rules.js";
 import { functionNamed } from "./rules.js";
@@ -694,7 +695,7 @@ export function put(st: State, ref: Ref, v: V | typeof GONE, wish: Wishes, who =
 const SAID_TIME = /(_at|At|[dD]ate|[tT]ime(stamp)?|_on|On|[eE]xpires\w*|[dD]eadline)$/;
 /** Something a field of this name could hold. */
 export function sample(name: string, type?: string): V {
-  const filled = (v: unknown): V => (typeof v === "string" ? v.replaceAll("{unique}", "a1b2c3d4") : (v as V));
+  const filled = (v: unknown): V => (typeof v === "string" ? fillDays(v).replaceAll("{unique}", "a1b2c3d4") : (v as V));
   switch (type) {
     case "string":
       return filled(valuesFor(name, { type: "string" }, false)[0]);
@@ -731,10 +732,10 @@ export function textFor(re: string, name = "text", most = 200): string | undefin
   const wanted = pattern(re);
   if (!wanted) return undefined;
   for (const v of valuesFor(name, { type: "string" }, false)) {
-    const s = String(v).replaceAll("{unique}", "a1b2c3d4");
+    const s = fillDays(String(v)).replaceAll("{unique}", "a1b2c3d4");
     if (wanted.test(s)) return s;
   }
-  for (const s of ["sentinly", "sentinly@example.com", "https://example.com/sentinly", "2027-01-10", "+14155550123", "Sentinly", "12345678", "a1b2c3"]) if (wanted.test(s)) return s;
+  for (const s of ["sentinly", "sentinly@example.com", "https://example.com/sentinly", fillDays(SAMPLE_DAY), "+14155550123", "Sentinly", "12345678", "a1b2c3"]) if (wanted.test(s)) return s;
   let i = 0;
   const src = re.replace(/^\(\?[imsU]+\)/, "");
   const setOf = (): string => {

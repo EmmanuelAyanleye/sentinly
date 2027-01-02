@@ -147,6 +147,37 @@ server.listen`;
   }, 90_000);
 });
 
+describe("a look after a write that's answered 429", () => {
+  it("says nothing about what the write did, and isn't taken for a record that's gone", async () => {
+    // Asked again three times, and it's 429 each time.
+    const badges = `const badges = [];
+app.post("/badges", (req, res) => {
+  if (!req.user) return res.json(401, {});
+  const { label } = req.body;
+  if (!label) return res.json(400, { error: "label is needed" });
+  badges.push({ id: badges.length + 1, label, owner: req.user.id });
+  res.json(201, badges.at(-1));
+});
+app.get("/badges/:id", (req, res) => {
+  if (limited > 0) { limited--; res.setHeader("Retry-After", "0"); return res.json(ANSWER, {}); }
+  const b = badges.find((x) => x.id === Number(req.params.id) && x.owner === req.user?.id);
+  return b ? res.json(200, b) : res.json(404, {});
+});
+server.listen`;
+    const beside = async (answer: number, times: number) => {
+      const main = TASKS("let limited = 0;").replace("server.listen", badges.replace("ANSWER", String(answer))).replace("tasks[at] = undefined;", `tasks[at] = undefined; limited = ${times};`);
+      expect(main).toContain(`limited = ${times};`);
+      const all = entriesOf(await runAuto({ cwd: smallApp(main), env: {}, yes: true, keepAnswers: true }));
+      return all.find((e) => e.action === "DELETE /tasks/{id}" && e.target === "own" && e.role === "member" && e.pass === "main")!;
+    };
+    const [busy, gone] = await Promise.all([beside(429, 4), beside(404, 1)]);
+    expect(busy).toMatchObject({ result: "allowed", status: 200 });
+    expect(busy.beside).toBeUndefined();
+    // The same look, answered with something that does say it's gone.
+    expect(gone.beside).toEqual([{ kind: "badges", did: "gone" }]);
+  }, 60_000);
+});
+
 describe("records made to see what moves by itself", () => {
   it("don't look like the ones that were there: their numbers still tell those apart", async () => {
     // Nothing but a number in it, and it's tried after the tasks. How many tasks there are changes with a delete, so everything is looked at.

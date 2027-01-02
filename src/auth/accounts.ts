@@ -4,7 +4,8 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { LoadedConfig } from "../config/load.js";
-import { signupGivesRole, signupRoleOf, type Config } from "../config/schema.js";
+import { signupGivesRole, signupRoleOf, type AccountsConfig, type Config } from "../config/schema.js";
+import { askForLink } from "./link.js";
 import { during, HttpClient, joinUrl, whyUnread } from "../http.js";
 import { signupPassword } from "../run/keys.js";
 import { rememberSecret, snippet } from "../secrets.js";
@@ -12,7 +13,7 @@ import { makeDjangoAccounts, removeDjangoAccounts } from "../helpers/django.js";
 import { isSupabaseProject, makeSupabaseAccounts, removeSupabaseAccounts, supabaseStatus } from "../helpers/supabase.js";
 import { HelperError } from "../helpers/python.js";
 import { csrfHeaders, CsrfError, fetchCsrf } from "./csrf.js";
-import { signIn, SignInError, type Credentials } from "./signin.js";
+import { signIn, SignInError, type Credentials, type SignInHelp } from "./signin.js";
 import { fillPath, fillValue, readField, readId, splitAction } from "./template.js";
 import { testEmail, usernameOf } from "./test-email.js";
 import { setRole } from "../copy/database.js";
@@ -34,7 +35,12 @@ export interface TestAccount extends Credentials {
 export interface Session extends TestAccount {
   /** Headers that make a request come from this account. */
   headers: Record<string, string>;
+  /** Signed in with a link, and nothing in the app says whose account that opened. */
+  unknown?: true;
 }
+
+/** What signing in can use of this run's app. */
+export const helpIn = (loaded: LoadedConfig): SignInHelp => ({ printed: loaded.copy?.printed, reads: loaded.reads });
 
 export class AccountsError extends Error {}
 
@@ -100,6 +106,23 @@ function ok(status: number): boolean {
   return status >= 200 && status <= 299;
 }
 
+type FirstAdmin = NonNullable<Extract<AccountsConfig, { method: "signup" }>["first_admin"]>;
+
+/** The copy's first admin: the same one every time, as each copy starts empty. */
+function firstAdminOf(projectDir: string, first: FirstAdmin): Credentials & { email: string; password: string } {
+  if (first.built_in) return { email: first.built_in.name, password: first.built_in.password, builtIn: true };
+  const email = testEmail("first", 0, "admin");
+  return { email, password: signupPassword(projectDir, "first admin", email) };
+}
+
+/** What a copy is started with, for an app that makes its first admin from its settings. */
+export function firstAdminSettings({ config, dir }: Pick<LoadedConfig, "config" | "dir">): Record<string, string> {
+  const first = config.accounts.method === "signup" ? config.accounts.first_admin : undefined;
+  if (!first?.settings) return {};
+  const { email, password } = firstAdminOf(dir, first);
+  return fillValue(first.settings, { email, username: usernameOf(email), password }) as Record<string, string>;
+}
+
 async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: string): Promise<TestAccount[]> {
   const { config } = loaded;
   if (config.accounts.method !== "signup") throw new Error("unreachable");
@@ -119,13 +142,37 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
     }
   };
 
+  /** Behind a CSRF guard, a request from somebody signed out gets a token and cookie of its own. */
+  const signedOut = async (what: string): Promise<Record<string, string> | undefined> => {
+    if (!config.auth.csrf) return undefined;
+    try {
+      return csrfHeaders(config.auth.csrf, await fetchCsrf(http, base, config.auth.csrf));
+    } catch (err) {
+      if (err instanceof CsrfError) throw new AccountsError(`${what}: ${err.message}`);
+      throw err;
+    }
+  };
+
+  // Before anybody else: the app's first account, which makes the others.
+  const first = acc.first_admin && firstAdminOf(loaded.dir, acc.first_admin);
+  if (first && acc.first_admin?.create) {
+    const { method, path } = splitAction(acc.first_admin.create);
+    const own = await signedOut("Making the first admin");
+    const res = await during("Making the first admin", http.request(method, joinUrl(base, path), {
+      body: fillValue(acc.first_admin.body ?? {}, { email: first.email, username: usernameOf(first.email), password: first.password }),
+      ...(own ? { headers: own } : {}),
+    }));
+    if (!ok(res.status)) throw new AccountsError(`Making the first admin with ${acc.first_admin.create} answered ${res.status} ${snippet(res.text)}`);
+  }
+
   let adminHeaders: Record<string, string> | undefined;
   const asAdmin = async () => {
     if (!adminHeaders) {
       // The config check asks for admin wherever it's needed.
-      if (!acc.admin) throw new AccountsError("accounts.admin is needed to give roles or make test organisations");
+      const admin = acc.admin ?? first;
+      if (!admin) throw new AccountsError("accounts.admin is needed to give roles or make test organisations");
       try {
-        adminHeaders = await signIn(http, base, config.auth, acc.admin);
+        adminHeaders = await signIn(http, base, config.auth, admin, helpIn(loaded));
       } catch (err) {
         throw new AccountsError(`The admin account couldn't sign in: ${(err as Error).message}`);
       }
@@ -166,19 +213,14 @@ async function signupAccounts(loaded: LoadedConfig, http: HttpClient, runId: str
       const signup = splitAction(acc.signup);
       // Behind a CSRF guard, each signup gets a token and cookie of its own: an app that signs the
       // session in at signup must never sign in a session anyone else (like signed out) uses.
-      let own: Record<string, string> | undefined;
-      if (config.auth.csrf) {
-        try {
-          own = csrfHeaders(config.auth.csrf, await fetchCsrf(http, base, config.auth.csrf));
-        } catch (err) {
-          if (err instanceof CsrfError) throw new AccountsError(`Signing up ${who}: ${err.message}`);
-          throw err;
-        }
-      }
-      const res = await during(`Signing up ${who}`, http.request(signup.method, joinUrl(base, fillPath(signup.path, vars)), {
+      const own = first ? await asAdmin() : await signedOut(`Signing up ${who}`);
+      const send = () => http.request(signup.method, joinUrl(base, fillPath(signup.path, vars)), {
         body: fillValue(acc.signup_body, vars),
         ...(own ? { headers: own } : {}),
-      }));
+      });
+      // One that prints a sign-in link too: that one isn't for the next account.
+      const printed = "link" in config.auth && config.auth.link?.send === acc.signup ? loaded.copy?.printed : undefined;
+      const res = await during(`Signing up ${who}`, printed ? askForLink(printed, email, send).then((a) => a.res) : send());
       if (!ok(res.status)) {
         throw new AccountsError(`Signing up ${who} with ${acc.signup} answered ${res.status} ${snippet(res.text)}`);
       }
@@ -220,7 +262,7 @@ async function makeKeys(loaded: LoadedConfig, http: HttpClient, accounts: TestAc
     for (const owner of accounts.filter((a) => a.role === key.of)) {
       let headers: Record<string, string>;
       try {
-        headers = await signIn(http, config.app.url, config.auth, owner);
+        headers = await signIn(http, config.app.url, config.auth, owner, helpIn(loaded));
       } catch (err) {
         throw new AccountsError(`${owner.label} couldn't sign in to make a ${role} key: ${(err as Error).message}`);
       }
@@ -345,11 +387,23 @@ export async function signInAll(
 ): Promise<{ sessions: Session[]; failures: Array<{ account: TestAccount; reason: string }> }> {
   const sessions: Session[] = [];
   const failures: Array<{ account: TestAccount; reason: string }> = [];
+  const { auth, accounts: made } = loaded.config;
+  // Asking for a link says nothing about the account. Following it does.
+  const answer = (account: TestAccount) => (json: unknown) => {
+    if (account.userId === undefined && "link" in auth && auth.link && made.method === "signup") {
+      const id = readId(json, made.user_id_field, [account.role, "user", "account"]);
+      if (typeof id === "string" || typeof id === "number") account.userId = id;
+    }
+  };
+  // An id from asking for a link may be the link's own.
+  const known = (account: TestAccount) => (made.method === "signup" && "link" in auth && auth.link && auth.link.send !== made.signup ? account.userId : undefined);
+  const ids = new Map(accounts.filter((a) => !a.keyOf).map((a) => [a.label, known(a)]));
   for (const account of accounts) {
+    let unknown: true | undefined;
     try {
       const headers =
-        keyHeaders(loaded.config, account) ?? (await during(`Signing in ${account.label}`, signIn(http, loaded.config.app.url, loaded.config.auth, account)));
-      sessions.push({ ...account, headers });
+        keyHeaders(loaded.config, account) ?? (await during(`Signing in ${account.label}`, signIn(http, loaded.config.app.url, auth, account, { ...helpIn(loaded), userId: ids.get(account.label), others: [...ids].flatMap(([label, id]) => (label === account.label || id === undefined ? [] : [id])), unknown: () => (unknown = true), answer: answer(account) })));
+      sessions.push({ ...account, headers, ...(unknown ? { unknown } : {}) });
     } catch (err) {
       if (!(err instanceof SignInError)) throw err;
       failures.push({ account, reason: err.message });

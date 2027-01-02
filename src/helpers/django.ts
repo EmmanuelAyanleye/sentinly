@@ -1,6 +1,7 @@
 // The Django helper: reads the URL patterns and views from inside the project with
 // its own Python, writes a whole sentinly.yml, and makes the test accounts (users
 // in groups named after the roles) straight in the test database.
+import { SAMPLE_DAY, SAMPLE_TIME } from "../actions/sample-date.js";
 import { runEmailSuffix, TEST_EMAIL_DOMAIN } from "../auth/test-email.js";
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
@@ -222,9 +223,9 @@ function sample(f: ModelField): unknown {
   if (f.choices.length) return f.choices[0];
   switch (f.type) {
     case "DateField":
-      return "2027-01-10";
+      return SAMPLE_DAY;
     case "DateTimeField":
-      return "2027-01-10T10:00:00Z";
+      return SAMPLE_TIME;
     case "BooleanField":
       return false;
     case "EmailField":

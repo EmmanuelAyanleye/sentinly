@@ -191,6 +191,17 @@ app.get("/paths", (req, res) => res.json(200, [new Imported("/Users/me/real.db")
     expect(existsSync(join(dir, "tables"))).toBe(false);
   });
 
+  it("says yes to a step that asks whether to go on, as it's only the copy's empty database", async () => {
+    const dir = smallApp(TASKS('import { existsSync } from "node:fs"; if (!existsSync("tables")) { console.error("no such table: users"); process.exit(1); }'), {
+      "migrate.js": 'import { writeFileSync } from "node:fs"; import { createInterface } from "node:readline/promises"; const rl = createInterface({ input: process.stdin, output: process.stdout }); if ((await rl.question("Apply these migrations? (y/N) ")) === "y" && (await rl.question("Sure? ")) === "y") writeFileSync("tables", ""); rl.close();',
+    });
+    const files = makeCopy(dir);
+    const copy = await startCopy(files, { ...START, prepare: "node migrate.js" });
+    expect((await fetch(`${copy.origin}/health`)).status).toBe(200);
+    await copy.stop();
+    files.remove();
+  });
+
   it("gets none of the developer's environment", async () => {
     process.env.STRIPE_SECRET_KEY = "not-a-real-one";
     const files = makeCopy(smallApp(TASKS(`app.get("/env", (req, res) => res.json(200, Object.keys(process.env)));`)));
@@ -255,8 +266,8 @@ describe("stand-in settings", () => {
   });
 
   it("replaces a secret whatever it's called, and keeps only what's clearly harmless", () => {
-    const secrets = ["JWT=hunter2hunter2", "DB_PWD=hunter2", "OPENAI=sk-proj-abcDEF123456", "STRIPE=sk_live_abc123", "MAIL_USER=emmanuel", "DB_PWD2=12345", "LOGIN_PIN=4321", "COMPANY=Acme Ltd", "ACCOUNT=9876543210"];
-    const harmless = ["NODE_ENV=development", "LOG_LEVEL=debug", "PORT=4000", "DEBUG=false", "SALT_ROUNDS=10", "JWT_EXPIRES_IN=7d", "TOKEN_TTL=3600", "SESSION_MS=3600000", "JWT_ALGORITHM=HS256", "UPLOADS=./uploads", "CORS_ORIGIN=http://localhost:3000,http://localhost:5173", "API=http://127.0.0.1:4000/api/v1"];
+    const secrets = ["JWT=hunter2hunter2", "DB_PWD=hunter2", "OPENAI=sk-proj-abcDEF123456", "STRIPE=sk_live_abc123", "MAIL_USER=emmanuel", "DB_PWD2=12345", "LOGIN_PIN=4321", "COMPANY=Acme Ltd", "ACCOUNT=9876543210", "PLACE=Hunter2/Hunter2", "TIME_KEY=Europe/Paris"];
+    const harmless = ["NODE_ENV=development", "LOG_LEVEL=debug", "PORT=4000", "DEBUG=false", "SALT_ROUNDS=10", "JWT_EXPIRES_IN=7d", "TOKEN_TTL=3600", "SESSION_MS=3600000", "JWT_ALGORITHM=HS256", "UPLOADS=./uploads", "CORS_ORIGIN=http://localhost:3000,http://localhost:5173", "API=http://127.0.0.1:4000/api/v1", "VITE_TIMEZONE=Europe/Paris", "TZ=America/Argentina/Buenos_Aires"];
     const s = filterSettings([...secrets, ...harmless].join("\n"));
     const lines = s.text.trim().split("\n");
     expect(lines.map((l) => l.split("=")[0])).toEqual([...secrets, ...harmless].map((l) => l.split("=")[0]));

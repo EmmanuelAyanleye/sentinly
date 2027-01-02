@@ -2,6 +2,7 @@
 // to the answer that shows it. Made from what the run did, so they do the same. What can't be put in
 // commands is said in words instead, and never left out in silence.
 import { parse } from "yaml";
+import { asPlaceholders } from "../actions/sample-date.js";
 import { readId, splitAction } from "../auth/template.js";
 import type { Config } from "../config/schema.js";
 import { STEPS_ROOT, type Doc, type Shown } from "../firebase/backend.js";
@@ -153,7 +154,7 @@ export function apiSteps({ config: text, result, entry, found, install }: StepsI
   const label = (who: string) => who.replace(/_/g, " ");
   const caller = found.role === "anonymous" || found.caller === "signed out" ? undefined : found.caller.replace(/ \(.*\)$/, "");
   const known = new Map(result.accounts.map((a) => [a.label, a]));
-  const plainKind = accounts?.method === "signup" && (auth?.type === "token" || auth?.type === "cookie") && !("csrf" in auth && auth.csrf);
+  const plainKind = accounts?.method === "signup" && (auth?.type === "token" || auth?.type === "cookie") && !("csrf" in auth && auth.csrf) && !accounts.first_admin && !auth.link;
 
   // ---------- which records and people it's about ----------
   const ids = new Map<string, string>();
@@ -207,7 +208,13 @@ export function apiSteps({ config: text, result, entry, found, install }: StepsI
   const request = found.request;
   const asSent = `${request.method} ${readable(request.path)}`;
   if (inWords) {
-    if (people.size) words(`Make these test accounts and sign in as each: ${[...people].map(label).join(", ")}.${raised.length ? ` ${raised.map(label).join(" and ")} can't come from the sign-up form, so set the role in the database.` : ""}`);
+    const link = auth && "link" in auth ? auth.link : undefined;
+    if (people.size && link) words(`This app signs people in with a link and no password. Ask for one with ${link.send}, then open the link the app prints. Opening it sends ${auth!.type === "header" ? "" : (auth as { login: string }).login}.`);
+    const first = accounts?.method === "signup" ? accounts.first_admin : undefined;
+    if (people.size && first) {
+      words(first.create ? `Make the app's first account with ${first.create}. It's the admin.` : first.settings ? `Start the app with ${Object.keys(first.settings).join(" and ")} set. It makes its first admin from ${Object.keys(first.settings).length === 1 ? "that" : "those"}.` : `Sign in as the admin the app comes with.`);
+      words(`As that admin, make these accounts with ${(accounts as { signup: string }).signup}, and sign in as each: ${[...people].map(label).join(", ")}.${raised.length ? ` Set the role of ${raised.map(label).join(" and ")} in the database.` : ""}`);
+    } else if (people.size) words(`Make these test accounts and sign in as each: ${[...people].map(label).join(", ")}.${raised.length ? ` ${raised.map(label).join(" and ")} can't come from the sign-up form, so set the role in the database.` : ""}`);
     for (const r of made) words(`As ${label(r.owner)}, make a record: ${config.resources![r.resource]!.create}. It's called $${r.name} below.`);
     const path = sentPath.map((s) => (ids.has(decodeURIComponent(s)) ? `$${ids.get(decodeURIComponent(s))}` : s)).join("/");
     words(`${found.role === "broken_token" ? `As ${label(caller ?? "a user")}, with a sign-in token that was changed (${/\((.*)\)/.exec(found.caller)?.[1] ?? "tampered"})` : caller ? `As ${label(caller)}` : "Signed out"}, send ${request.method} ${readable(path)}${request.body === undefined ? "" : ` with ${readable(JSON.stringify(request.body))}`}${Object.keys(request.headers ?? {}).length ? ` and the header ${Object.entries(request.headers!).map(([k, v]) => `${k}: ${v}`).join(", ")}` : ""}.`);
@@ -247,10 +254,17 @@ export function apiSteps({ config: text, result, entry, found, install }: StepsI
     return walk(body);
   };
   const setUp: string[] = [`APP=${word(url)}`];
+  // A day that's worked out when the steps are followed, as one that's written down goes by.
+  const days = new Set<number>();
+  const withDays = (quoted: string) =>
+    quoted.replace(/\{in_(\d{1,4})_days\}/g, (_, n: string) => {
+      days.add(Number(n));
+      return `'"$IN_${n}_DAYS"'`;
+    });
   for (const who of [...people].sort()) {
     const role = known.get(who)!.role;
     const signup = splitAction(accounts.signup);
-    const body = quote(JSON.stringify(fill({ ...accounts.signup_body, ...(accounts.role_bodies?.[role] ?? {}) }, who)));
+    const body = withDays(quote(JSON.stringify(fill({ ...accounts.signup_body, ...(accounts.role_bodies?.[role] ?? {}) }, who))));
     const up = send(signup.method, [literal(signup.path)], { body });
     setUp.push(accountIds.has(who) ? `${shellName(who)}_ID=$(${up} | ${pick(idPath(answerOf(accounts.signup), accounts.user_id_field ?? "id", ["user", "account", "profile"]))})` : `${up} > /dev/null`);
     const login = splitAction(auth.login);
@@ -260,7 +274,8 @@ export function apiSteps({ config: text, result, entry, found, install }: StepsI
     const signIn = send(login.method, [literal(login.path)], { body: inBody, form, ...(auth.type === "cookie" ? { save: jar(who) } : {}) });
     setUp.push(auth.type === "cookie" ? `${signIn} > /dev/null` : `${shellName(who)}=${word(`${auth.header}: ${auth.scheme ? `${auth.scheme} ` : ""}`, { run: `${signIn} | ${pick(auth.token_field.split("."))}` })}`);
   }
-  lines.push(people.size ? { say: `Sign up ${[...people].sort().map(label).join(" and ")}, and sign in as ${people.size > 1 ? "each" : "them"}.`, code: setUp.join("\n") } : { say: "Say where the app is.", code: setUp.join("\n") });
+  const settingUp: StepLine = people.size ? { say: `Sign up ${[...people].sort().map(label).join(" and ")}, and sign in as ${people.size > 1 ? "each" : "them"}.`, code: "" } : { say: "Say where the app is.", code: "" };
+  lines.push(settingUp);
   for (const r of made) {
     const res = config.resources[r.resource]!;
     const { method, path } = splitAction(res.create);
@@ -268,7 +283,7 @@ export function apiSteps({ config: text, result, entry, found, install }: StepsI
     const under = r.parents.slice(-slots || r.parents.length);
     let i = 0;
     const filled = path.replace(/\{[^}]+\}/g, () => String(under[i++] ?? ""));
-    const body = Object.keys(res.body ?? {}).length || method !== "GET" ? dataOf(fill(res.body ?? {}, r.owner), ids) : undefined;
+    const body = Object.keys(res.body ?? {}).length || method !== "GET" ? withDays(dataOf(fill(res.body ?? {}, r.owner), ids)) : undefined;
     const noun = partsOf(`GET /${r.resource}/{id}`).noun;
     lines.push({ say: `As ${label(r.owner)}, make ${article(noun)} ${noun}.`, code: `${r.name}=$(${send(method, inPath(filled), { who: r.owner, body })} | ${pick(idPath(answerOf(res.create), res.id_field ?? "id", [r.resource]))})` });
   }
@@ -276,7 +291,8 @@ export function apiSteps({ config: text, result, entry, found, install }: StepsI
   const reads = !["GET", "HEAD"].includes(request.method) && result.actions.includes(readBack);
   // A field that sticks is seen by reading it before and after.
   if (reads && caller && entry.stuck?.length) lines.push({ say: `As ${label(caller)}, read it as it is now.`, code: send("GET", inPath(request.path.split("?")[0]!), { who: caller }) });
-  const body = request.body === undefined ? undefined : dataOf(onlyStuck(request.body), ids);
+  const templates = [config.actions?.bodies, config.resources];
+  const body = request.body === undefined ? undefined : withDays(dataOf(onlyStuck(asPlaceholders(request.body, templates, Date.parse(result.startedAt))), ids));
   lines.push({
     say: `${caller ? `As ${label(caller)}` : "Signed out"}, send ${request.method} ${readable(template.join("/"))}${people.size > 1 && made.some((r) => r.owner !== caller) ? ` for that ${partsOf(found.action).noun}` : ""}.`,
     code: send(request.method, inPath(request.path), { who: caller, body, headers: request.headers ?? {}, status: true }),
@@ -287,6 +303,8 @@ export function apiSteps({ config: text, result, entry, found, install }: StepsI
     const owner = found.targetOwner && known.has(found.targetOwner) ? found.targetOwner : caller;
     if (owner && people.has(owner)) lines.push({ say: `As ${label(owner)}, read it again.`, code: send("GET", inPath(request.path.split("?")[0]!), { who: owner, status: true }) });
   }
+  setUp.splice(1, 0, ...[...days].sort((a, b) => a - b).map((n) => `IN_${n}_DAYS=$(node -p ${quote(`new Date(Date.now() + ${n} * 864e5).toISOString().slice(0, 10)`)})`));
+  settingUp.code = setUp.join("\n");
   return { lines, whole };
 }
 

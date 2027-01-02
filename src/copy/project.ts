@@ -4,6 +4,7 @@
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, relative, sep } from "node:path";
 import { detect, sourceFiles, sourcesIn, type Detected } from "../commands/init.js";
+import { desktopApp, isExample } from "./cant.js";
 import { prismaFiles, schemasIn } from "./prisma.js";
 
 export interface ApiProject {
@@ -16,10 +17,12 @@ export interface ApiProject {
   prepare?: string;
   /** A database that needs a server of its own, like Postgres: a throwaway file can't stand in for it. */
   serverDatabase?: string;
-  /** Rate limits the app reads from its settings, raised for the copy so they don't cut the run short. */
+  /** Settings the copy is started with: rate limits, raised so they don't cut the run short, and paths, at the default they were read with. */
   limits: Record<string, string>;
   /** Every source file's text, by path from the API's folder. */
   sources: Map<string, string>;
+  /** What its window opens in, like Electron, when it's a desktop app and starts no other way. */
+  desktop?: string;
 }
 
 const SKIP = new Set(["node_modules", "dist", "build", "test", "tests", "docs", "sentinly", "coverage", "public", "e2e"]);
@@ -90,7 +93,7 @@ function commandsOf(dir: string, pkg: Package): string[] {
 /** A step that makes the database's tables: the project's own script for it, else Prisma's. */
 function prepareOf(dir: string, pkg: Package): string | undefined {
   const scripts = pkg.scripts ?? {};
-  const name = ["db:migrate", "migrate", "migrate:deploy", "db:deploy", "db:push", "db:setup", "prisma:migrate", "migrate:latest"].find((n) => scripts[n]);
+  const name = ["db:migrate", "migrate", "migrate:deploy", "db:deploy", "db:push", "db:setup", "prisma:migrate", "migrate:latest", "migrate:up", "database:migrate", "database:push", "database:setup"].find((n) => scripts[n]);
   // migrate dev asks questions. What it does without asking is deploy.
   if (name && !/prisma\s+migrate\s+dev/.test(scripts[name]!)) return `${runnerOf(dir)} run ${name}`;
   const schemas = schemasIn(dir);
@@ -122,7 +125,8 @@ export function findApi(dir: string): ApiProject | undefined {
     if (!pkg) continue;
     const deps = Object.keys(pkg.dependencies ?? {});
     const detected = detect(at);
-    const score = (SERVER.some((s) => deps.includes(s)) ? 1000 : 0) + routeCount(detected);
+    // An example in a project that has a server of its own says little about the project.
+    const score = (SERVER.some((s) => deps.includes(s)) ? 1000 : 0) + routeCount(detected) - (isExample(relative(dir, at).split(sep).join("/")) ? 100_000 : 0);
     if (routeCount(detected) === 0) continue;
     // A deeper folder wins only when it holds the server itself; its parent sees the same routes.
     if (!best || score > best.score) best = { at, pkg, detected, score };
@@ -179,13 +183,16 @@ function projectAt(dir: string, at: string, pkg: Package, detected: Detected): A
   const code = [...sources.values()].join("\n");
   const serverDatabase = serverDatabaseOf(at, pkg);
   const prepare = prepareOf(at, pkg);
+  const commands = commandsOf(at, pkg);
+  const desktop = desktopApp(commands, pkg.scripts ?? {});
   return {
     folder: relative(dir, at).split(sep).join("/") || ".",
     detected,
-    commands: commandsOf(at, pkg),
+    commands,
     ...(serverDatabase ? { serverDatabase } : {}),
+    ...(desktop ? { desktop } : {}),
     ...(prepare ? { prepare } : {}),
-    limits: Object.fromEntries(rateLimitSettings(code).map((n) => [n, "1000000"])),
+    limits: { ...Object.fromEntries(rateLimitSettings(code).map((n) => [n, "1000000"])), ...detected.defaults },
     sources,
   };
 }

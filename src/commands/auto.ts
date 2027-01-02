@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writ
 import { join } from "node:path";
 import { createInterface } from "node:readline/promises";
 import { stringify } from "yaml";
+import { fillValue } from "../auth/template.js";
 import { findBlanks } from "../config/blanks.js";
 import { ensureGitignore, STATE_DIR } from "../config/confirm.js";
 import { assumptionsOf, isSettled, noteDecision, openActions, openToUsers, saveDecisions, YOU_SAID, type Assumption, type Decision } from "../config/assumptions.js";
@@ -12,12 +13,14 @@ import { DEFAULT_CONFIG, loadConfig, type LoadedConfig } from "../config/load.js
 import { runsApart } from "../config/schema.js";
 import { routeBodies } from "../copy/bodies.js";
 import { checkStart, CopyError, makeCopy, NotStartedError, startCopy, UnguardedError, unwatchedIn } from "../copy/copy.js";
-import { configFrom, explore, ExploreError, needsSignIn, StopError } from "../copy/explore.js";
+import { isExample, otherLanguage } from "../copy/cant.js";
+import { adminFromSettings, CantTestError, ClosedError, configFrom, explore, ExploreError, needsSignIn, StopError } from "../copy/explore.js";
 import { cantGuard } from "../copy/scripts.js";
 import { apiIn, findApi, withoutServer, type ApiProject } from "../copy/project.js";
 import { startFolder } from "../copy/folder.js";
 import { copyLimits, withWhatItPrinted } from "../copy/run.js";
 import { RequestError } from "../http.js";
+import { peopleOf } from "../copy/people.js";
 import { publicGuesser } from "../copy/public.js";
 import { settingsFor, writeSettings } from "../copy/settings.js";
 import { readProject } from "../firebase/check.js";
@@ -110,6 +113,10 @@ function projectOf(dir: string, given?: string): ApiProject {
   const there = folder === undefined ? undefined : apiIn(dir, folder);
   if (there) return there;
   const project = findApi(dir);
+  const language = given === undefined ? otherLanguage(dir) : undefined;
+  if (project && language && isExample(project.folder)) {
+    throw new AutoError(`This project is written in ${language}, and the one-command way only knows Node.js servers so far. The only Node.js server in it is an example, in ${project.folder}. To test that one, run ${ME} --folder ${project.folder}. ${GUIDED}`);
+  }
   if (project && folder !== undefined) project.folder = folder;
   if (project) return project;
   const framework = detectFramework(dir);
@@ -123,12 +130,16 @@ function projectOf(dir: string, given?: string): ApiProject {
   if (none === "firebase") throw new AutoError(`This is a Firebase project without Firestore rules in it. Of Firebase, Sentinly tests Firestore's security rules so far, not Realtime Database or Storage, so there's nothing here for it to run. If your Firestore rules are only in the Firebase console, copy them into firestore.rules and run ${ME} again. ${elsewhere}`);
   if (none === "functions") throw new AutoError(`This is a Firebase project whose server code is Cloud Functions, without Firestore rules in it. Of Firebase, Sentinly tests Firestore's security rules so far, so there's nothing here for it to run. If your Firestore rules are only in the Firebase console, copy them into firestore.rules and run ${ME} again. ${elsewhere}`);
   if (none === "pages") throw new AutoError(`These are web pages without a server of their own. Sentinly tests what each kind of user may do in an API, so there's nothing here for it to run. ${elsewhere}`);
+  if (language) throw new AutoError(`This project is written in ${language}, and the one-command way only knows Node.js servers so far. If it has one too, run ${ME} in that folder. ${GUIDED}`);
   throw new CantStartError(`Sentinly couldn't find an API here: a Node.js server with routes like app.get("/things"). Run it in the project's folder. ${GUIDED}`);
 }
+
+const desktopOnly = (what: string) => `This is a desktop app: its server only starts with the app's window, in ${what}, and Sentinly can only start a plain Node.js server. If the server can start without the window, say how: ${ME} --start "node server.js". ${GUIDED}`;
 
 /** The commands Sentinly may try: the ones it can run with its protection on. Decided before anything is started. */
 function startsOf(dir: string, project: ApiProject, options: AutoOptions): string[] {
   const all = options.start ? [options.start] : project.commands;
+  if (project.desktop && !options.start) throw new CantStartError(desktopOnly(project.desktop));
   if (!all.length) throw new CantStartError(`Sentinly couldn't tell how your app starts. Say how, like: ${ME} --start "node server.js"`);
   let why: string | undefined;
   const commands = all.filter((command) => {
@@ -151,37 +162,45 @@ async function workOutApp(dir: string, project: ApiProject, options: AutoOptions
   const problems: string[] = [];
   const started: string[] = [];
   const unwatched = new Set<string>();
-  for (const standIn of [false, true]) {
-    for (const command of commands) {
-      const files = makeCopy(dir);
+  // An app that makes its first admin from its settings is only given some when it needs them.
+  const people = peopleOf(project);
+  const names = Object.keys(people.settings?.values ?? {});
+  const always = names.length > 0 && !project.detected.signup && !people.setup.length;
+  const ways = [false, true].flatMap((standIn) => commands.flatMap((command) => (names.length ? (always ? [true] : [false, true]) : [false]).map((withAdmin) => ({ standIn, command, withAdmin }))));
+  let needsAdmin = always;
+  for (const { standIn, command, withAdmin } of ways) {
+    if (withAdmin && !needsAdmin) continue;
+    const files = makeCopy(dir);
+    try {
+      const settings = standIn ? writeSettings(dir, files.dir, [project.folder]) : [];
+      if (standIn && !settings.length) continue;
+      detail(`Trying: ${command}${standIn ? ", with stand-in settings" : ""}${withAdmin ? `, with a made-up first admin in ${names.join(" and ")}` : ""}`);
+      const bodies = routeBodies(files, project);
+      const given = withAdmin ? adminFromSettings(project, bodies) : undefined;
+      const copy = await startCopy(files, { command, folder: project.folder, prepare: project.prepare, env: { ...settingsFor(settings), ...project.limits, ...(given ? (fillValue(given.settings, { ...given.who }) as Record<string, string>) : {}) } });
       try {
-        const settings = standIn ? writeSettings(dir, files.dir, [project.folder]) : [];
-        if (standIn && !settings.length) continue;
-        detail(`Trying: ${command}${standIn ? ", with stand-in settings" : ""}`);
-        const bodies = routeBodies(files, project);
-        const copy = await startCopy(files, { command, folder: project.folder, prepare: project.prepare, env: { ...settingsFor(settings), ...project.limits } });
-        try {
-          if (!standIn || problems.length || started.length) log("Your app's copy is running. Working out how it signs people up and in");
-          const found = await explore(copy, project, bodies, detail);
-          if (copy.problem()) throw new UnguardedError(copy.problem());
-          return { found, command, standIn };
-        } catch (err) {
-          withWhatItPrinted(err, copy);
-          throw copy.problem() ? new UnguardedError(copy.problem()) : err;
-        } finally {
-          await copy.stop();
-        }
+        if (!standIn || problems.length || started.length) log("Your app's copy is running. Working out how it signs people up and in");
+        const found = await explore(copy, project, bodies, detail, given);
+        if (copy.problem()) throw new UnguardedError(copy.problem());
+        return { found, command, standIn };
       } catch (err) {
-        if (err instanceof NotStartedError) throw new AutoError(`${err.message}.\nNothing was started or changed. ${GUIDED}`);
-        if (err instanceof StopError) throw new AutoError(`${err.message}. Nothing of yours was changed. Run Sentinly with a newer Node, or use its single-file download, which has one inside: https://github.com/EmmanuelAyanleye/sentinly/releases/latest`);
-        if (err instanceof UnguardedError) throw new AutoError(`${err.message}. ${GUIDED}`);
-        if (!(err instanceof CopyError || err instanceof ExploreError || err instanceof RequestError)) throw err;
-        (err instanceof CopyError ? problems : started).push(err.message);
-        detail(err.message);
+        withWhatItPrinted(err, copy);
+        needsAdmin ||= err instanceof ClosedError || names.some((n) => copy.output().includes(n));
+        throw copy.problem() ? new UnguardedError(copy.problem()) : err;
       } finally {
-        for (const name of unwatchedIn(files)) unwatched.add(name);
-        files.remove();
+        await copy.stop();
       }
+    } catch (err) {
+      if (err instanceof NotStartedError) throw new AutoError(`${err.message}.\nNothing was started or changed. ${GUIDED}`);
+      if (err instanceof StopError) throw new AutoError(`${err.message}. Nothing of yours was changed. Run Sentinly with a newer Node, or use its single-file download, which has one inside: https://github.com/EmmanuelAyanleye/sentinly/releases/latest`);
+      if (err instanceof UnguardedError) throw new AutoError(`${err.message}. ${GUIDED}`);
+      if (!(err instanceof CopyError || err instanceof ExploreError || err instanceof RequestError)) throw err;
+      needsAdmin ||= names.some((n) => err.message.includes(n));
+      (err instanceof CopyError ? problems : started).push(err.message);
+      detail(err.message);
+    } finally {
+      for (const name of unwatchedIn(files)) unwatched.add(name);
+      files.remove();
     }
   }
   // The one that got furthest says most: an app that started, over one that didn't.
@@ -354,13 +373,15 @@ export function canRun(dir: string, options: Pick<AutoOptions, "folder" | "start
   if (firebaseOf(dir, options)) return { folder: ".", firebase: true };
   const project = projectOf(dir, options.folder);
   if (project.serverDatabase) throw new AutoError(needsDatabase(project.serverDatabase));
+  if (project.desktop && !options.start) throw new CantStartError(desktopOnly(project.desktop));
   if (!options.start && !project.commands.length) throw new CantStartError(`Sentinly couldn't tell how your app starts. Say how, like: ${ME} --start "node server.js"`);
   // Bun and Deno need no packages to be recognised. Any other command might be one an install brings.
   const other = (options.start ? [options.start] : project.commands).map((command) => cantGuard(command, project.folder, dir));
   if (other.every((why) => why && /\bruns (Bun|Deno)\b/.test(why))) throw new AutoError(`${other[0]}. ${GUIDED}`);
   try {
-    needsSignIn(project.detected);
+    needsSignIn(project);
   } catch (err) {
+    if (err instanceof CantTestError) throw new AutoError(err.message);
     throw err instanceof ExploreError ? new AutoError(`Sentinly signs itself up as test users, and ${err.message}. ${GUIDED}`) : err;
   }
   return { folder: project.folder, firebase: false };
@@ -405,6 +426,13 @@ export async function runAuto(options: AutoOptions = {}): Promise<AutoOutcome> {
     throw new AutoError(needsDatabase(project.serverDatabase));
   }
   startsOf(dir, project, options);
+  // The code says so already: there's no need to start anything to find out.
+  try {
+    needsSignIn(project);
+  } catch (err) {
+    if (err instanceof CantTestError) throw new AutoError(err.message);
+    if (!(err instanceof ExploreError)) throw err;
+  }
   const unplaced = project.detected.hidden?.length ?? 0;
   log(`Found your API${project.folder === "." ? "" : ` in ${project.folder}/`}: ${project.detected.routes.length} routes${unplaced ? `, and ${unplaced} more it can't place (the report says why)` : ""}`);
   log("Starting a throwaway copy of it, on an empty database. Your own app and data aren't used");

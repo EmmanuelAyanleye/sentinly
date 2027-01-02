@@ -6,6 +6,7 @@ import { cpSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeF
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { SAMPLE_DAY } from "../dist/actions/sample-date.js";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const cli = join(here, "..", "dist", "cli.js");
@@ -62,7 +63,7 @@ section = 5;
   check("fastapi", "20 to try, 4 skipped with a reason", found.size === 20 && map?.skipped?.length === 4, `${found.size} and ${map?.skipped?.length}`);
   const bookingRecords = [...found.values()].filter((a) => a.kind === "record" && a.resource === "bookings").map((a) => a.key);
   check("fastapi", "10 booking actions matched to bookings", bookingRecords.length === 10, bookingRecords.join(", "));
-  check("fastapi", "edit body is the owner's own values", JSON.stringify(found.get("PATCH /api/bookings/{booking_id}")?.body) === JSON.stringify({ date: "2027-01-10", note: "{marker}", seats: 2 }));
+  check("fastapi", "edit body is the owner's own values", JSON.stringify(found.get("PATCH /api/bookings/{booking_id}")?.body) === JSON.stringify({ date: SAMPLE_DAY, note: "{marker}", seats: 2 }));
   check("fastapi", "only tags the admin action", JSON.stringify(found.get("GET /api/admin/stats")?.onlyRoles) === JSON.stringify(["admin"]));
 }
 {
@@ -71,7 +72,7 @@ section = 5;
   check("express", "nested comment matched to comments, parent bookingId", comment?.resource === "comments" && JSON.stringify(comment?.parentParams) === JSON.stringify(["bookingId"]));
   check("express", "public page tagged and added", found.get("GET /api/bookings/{id}/public")?.public === true);
   check("express", "pro-only report tagged", JSON.stringify(found.get("GET /api/reports/summary")?.onlyRoles) === JSON.stringify(["pro_customer", "admin"]));
-  check("express", "PUT body keeps the create fields", JSON.stringify(found.get("PUT /api/bookings/{id}")?.body) === JSON.stringify({ date: "2027-01-10", seats: 3, note: "{marker}" }), JSON.stringify(found.get("PUT /api/bookings/{id}")?.body));
+  check("express", "PUT body keeps the create fields", JSON.stringify(found.get("PUT /api/bookings/{id}")?.body) === JSON.stringify({ date: SAMPLE_DAY, seats: 3, note: "{marker}" }), JSON.stringify(found.get("PUT /api/bookings/{id}")?.body));
 }
 
 // Every route the app really has is listed, either to try or skipped with a reason.
@@ -458,7 +459,7 @@ section = 12;
     .split("\n")
     .map((line) => {
       if (!line.includes("<FILL IN")) return line;
-      if (/^\s+body: .*one booking/.test(line)) return value(line, '{ date: "2027-01-10", seats: 2, note: "{marker}" }');
+      if (/^\s+body: .*one booking/.test(line)) return value(line, '{ date: "{in_25_days}", seats: 2, note: "{marker}" }');
       if (/^\s+body: .*one comment/.test(line)) return value(line, '{ text: "{marker}" }');
       if (/^\s+update_body:/.test(line)) return value(line, "{ seats: 3 }");
       if (/^\s+har:/.test(line)) return value(line, JSON.stringify(join(here, "express", "recording.har")));
@@ -541,7 +542,7 @@ section = 14;
   const made = init.status === 0 ? parse(init.stdout) : undefined;
   check("django", "the Django helper writes sentinly.yml with nothing to fill in", made?.helper === "django" && made.blanks.length === 0, `${init.stderr.slice(0, 200)} ${made?.helperSkipped ?? ""}`);
   const text = existsSync(join(demoDir, file)) ? readFileSync(join(demoDir, file), "utf8") : "";
-  check("django", "it reads the URL patterns, the bookings model, the groups and reset", ["create: POST /api/bookings", 'body: { date: "2027-01-10", seats: 2, note: "{marker}" }', "- GET /api/users/{user_id}", "method: helper", "roles: [customer, staff, admin]", "manage.py reset_demo"].every((t) => text.includes(t)));
+  check("django", "it reads the URL patterns, the bookings model, the groups and reset", ["create: POST /api/bookings", `body: { date: "${SAMPLE_DAY}", seats: 2, note: "{marker}" }`, "- GET /api/users/{user_id}", "method: helper", "roles: [customer, staff, admin]", "manage.py reset_demo"].every((t) => text.includes(t)));
   const doctor = cli(["doctor", "--yes", "--json", "--config", file]);
   const result = parse(doctor.stdout);
   const failed = (result?.checks ?? []).filter((c) => !c.ok).map((c) => `${c.name}: ${c.detail}`);

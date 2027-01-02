@@ -2,7 +2,7 @@
 
 `npx sentinly init` writes this file, and a framework helper fills all of it in. This page lists every key, for checking the guesses and filling the blanks. `npx sentinly doctor` checks the result.
 
-Values in `${NAME}` come from environment variables, so passwords don't sit in the file. `{email}`, `{username}` (a short one, for apps that sign in with it), `{password}`, `{role}`, `{user_id}`, `{org_id}` and `{marker}` are filled in by Sentinly, and `{unique}` is different every time, for fields the app keeps unique, like a user's email.
+Values in `${NAME}` come from environment variables, so passwords don't sit in the file. `{email}`, `{username}` (a short one, for apps that sign in with it), `{password}`, `{role}`, `{user_id}`, `{org_id}` and `{marker}` are filled in by Sentinly, and `{unique}` is different every time, for fields the app keeps unique, like a user's email. `{in_25_days}` is the day it is 25 days from now, like 2031-05-27, and any number of days works. If your app refuses that day, Sentinly tries others: 6 days and 1 day ahead, then 80, 170 and 300.
 
 Actions are written `METHOD /path`, like `PATCH /api/bookings/{id}`. Any spelling of a placeholder matches (`{id}`, `{booking_id}`).
 
@@ -17,7 +17,7 @@ actions:
 resources:
   bookings:
     create: POST /api/bookings
-    body: { date: "2027-01-10", seats: 2, note: "{marker}" }
+    body: { date: "{in_25_days}", seats: 2, note: "{marker}" }
     routes: [GET /api/bookings/{id}, PATCH /api/bookings/{id}, DELETE /api/bookings/{id}]
 auth:
   type: token
@@ -133,7 +133,19 @@ auth:
     header: X-CSRF-Token      # the header writes send it back in (the default)
 ```
 
-Sentinly fetches a token for signed out and for each account, and sends it with every request. Without one, the guard would refuse every write, and a write that shouldn't be allowed would look refused for the wrong reason. `init` fills this in when it finds a route like `GET /auth/csrf`.
+Sentinly fetches a token for signed out and for each account, and sends it with every request. Without one, the guard would refuse every write, and a write that shouldn't be allowed would look refused for the wrong reason. `init` fills this in when it finds a route like `GET /auth/csrf`. Some apps only compare a cookie with a header and let their own page make the value up. For those, leave `from` out and set `cookie` to the cookie's name.
+
+For an app that signs people in with a link and no password, and prints that link in its console, add `auth.link`. It needs `start`, because Sentinly only reads what its own throwaway copy prints:
+
+```yaml
+auth:
+  type: cookie
+  link:
+    send: POST /auth/magic-link       # asks for a link
+    body: { email: "{email}" }
+  login: POST /auth/verify            # takes the token that's in the link
+  body: { token: "{link_token}" }     # for a GET, this goes in the address
+```
 
 ## Test accounts
 
@@ -141,7 +153,7 @@ Two accounts per role, plus one per role in a second organisation when `tenants`
 
 | `accounts.method` | Keys | What it does |
 |---|---|---|
-| `signup` | `signup`, `signup_body`, `user_id_field` (`id`), `signup_role`, `set_role`, `set_role_body`, `role_bodies`, `admin` | Signs each account up through the app, then the test super admin (`admin`) gives it its role. `role_bodies` holds per-role bodies for roles that are really plans, like `pro_customer: { role: customer, plan: pro }`. When there's only one role, signup gives it, and `set_role` and `admin` can be left out. The same goes when `signup_body` has `"{role}"` in it. With `start`, `role_column` (like `users.role`) sets each role straight in the copy's own database, with no admin account |
+| `signup` | `signup`, `signup_body`, `user_id_field` (`id`), `signup_role`, `set_role`, `set_role_body`, `role_bodies`, `admin`, `first_admin` | Signs each account up through the app, then the test super admin (`admin`) gives it its role. `role_bodies` holds per-role bodies for roles that are really plans, like `pro_customer: { role: customer, plan: pro }`. When there's only one role, signup gives it, and `set_role` and `admin` can be left out. The same goes when `signup_body` has `"{role}"` in it. With `start`, `role_column` (like `users.role`) sets each role straight in the copy's own database, with no admin account. For an app nobody can sign up to alone, `first_admin` says where its first admin comes from, and `signup` is then sent as that admin. Give it one of `create` and `body` (the request that makes the first account), `settings` (the ones your app makes it from when it starts, like `ADMIN_PASSWORD: "{password}"`) or `built_in` (the `name` and `password` of one your app comes with). It only works with `start`, so it's only ever made in the throwaway copy |
 | `seed` | `command`, `accounts` | Runs your command, then signs in as the accounts it lists |
 | `manual` | `accounts` | Signs in as the accounts it lists: per role, `email` and `password` (or `token`), and `tenant` (1 or 2) |
 | `helper` | | The Django or Supabase helper makes them straight in the local test database, and removes them after |

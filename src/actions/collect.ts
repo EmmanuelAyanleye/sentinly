@@ -90,10 +90,12 @@ function skipReason(action: Action, config: Config, ignored: Set<string>): strin
   if (config.auth.type !== "header" && shape === shapeOf(...parts(config.auth.login))) {
     return "Sentinly's own sign-in action";
   }
-  if (config.accounts.method === "signup" && shape === shapeOf(...parts(config.accounts.signup))) {
+  // When only an admin may make accounts, who else can is worth knowing.
+  if (config.accounts.method === "signup" && !config.accounts.first_admin && shape === shapeOf(...parts(config.accounts.signup))) {
     return "Sentinly's own sign-up action";
   }
-  if (config.auth.csrf && shape === shapeOf(...parts(config.auth.csrf.from))) return "Sentinly's own CSRF token action";
+  if ("link" in config.auth && config.auth.link && shape === shapeOf(...parts(config.auth.link.send))) return "Sentinly's own way to ask for a sign-in link";
+  if (config.auth.csrf?.from && shape === shapeOf(...parts(config.auth.csrf.from))) return "Sentinly's own CSRF token action";
   if (SIGN_OUT.test(action.path)) return "would sign the test account out";
   return undefined;
 }
@@ -216,6 +218,7 @@ export async function collectActions(loaded: LoadedConfig, http: HttpClient): Pr
 
   actions.sort(compareActions);
   skipped.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0));
+  loaded.reads = actions.filter((a) => a.method === "GET" && a.kind === "plain" && !a.requiredQuery?.length).map((a) => a.path);
   return {
     actions,
     skipped,

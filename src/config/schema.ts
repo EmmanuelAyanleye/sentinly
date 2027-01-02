@@ -45,15 +45,27 @@ const resource = z
 // A double-submit CSRF guard: every write must echo a token in a header, like X-CSRF-Token.
 const csrf = z
   .object({
-    // The request that hands out the token (and usually sets its cookie), like GET /auth/csrf.
-    from: action,
+    // The request that hands out the token (and usually sets its cookie), like GET /auth/csrf. Left out,
+    // with cookie set, when the app's own page makes one up and only has to send the same in both places.
+    from: action.optional(),
     // Where the token is: a field of that answer, or a cookie it sets.
     field: z.string().min(1).optional(),
     cookie: z.string().min(1).optional(),
     header: z.string().min(1).default("X-CSRF-Token"),
   })
   .strict()
-  .refine((c) => c.field !== undefined || c.cookie !== undefined, { message: "set field (where the token is in the answer, like csrfToken) or cookie (the cookie that holds it)" });
+  .refine((c) => c.field !== undefined || c.cookie !== undefined, { message: "set field (where the token is in the answer, like csrfToken) or cookie (the cookie that holds it)" })
+  .refine((c) => c.from !== undefined || c.field === undefined, { message: "set from, the request whose answer has that field" });
+
+/** Signing in with a link the app sends, and prints on a developer's computer. Only ever read from the throwaway copy. */
+const link = z
+  .object({
+    // The request that sends it, like POST /auth/magic-link. The login then takes {link_token}.
+    send: action,
+    body: jsonBody,
+  })
+  .strict()
+  .optional();
 
 const auth = z.discriminatedUnion("type", [
   z
@@ -66,6 +78,7 @@ const auth = z.discriminatedUnion("type", [
       header: z.string().min(1).default("Authorization"),
       scheme: z.string().default("Bearer"),
       csrf: csrf.optional(),
+      link,
     })
     .strict(),
   z
@@ -75,6 +88,7 @@ const auth = z.discriminatedUnion("type", [
       body: jsonBody,
       encoding: z.enum(["json", "form"]).default("json"),
       csrf: csrf.optional(),
+      link,
     })
     .strict(),
   z
@@ -106,6 +120,19 @@ const accounts = z.discriminatedUnion("method", [
       role_column: z.string().regex(/^\w+\.\w+$/, "table.column, like users.role").optional(),
       // Signs in to give roles and make test organisations. Not needed when signup does it all.
       admin: z.object({ email: z.string().min(1), password: z.string().min(1) }).strict().optional(),
+      // With start, for an app where nobody can sign up by themselves: its very first account is the
+      // admin, and signup is sent as that admin. One of: a request that makes it, settings the app
+      // makes it from when it starts, or one the app comes with.
+      first_admin: z
+        .object({
+          create: action.optional(),
+          body: jsonBody.optional(),
+          settings: z.record(z.string(), z.string()).optional(),
+          built_in: z.object({ name: z.string().min(1), password: z.string().min(1) }).strict().optional(),
+        })
+        .strict()
+        .refine((f) => [f.create, f.settings, f.built_in].filter(Boolean).length === 1, { message: "give one of create, settings or built_in" })
+        .optional(),
     })
     .strict(),
   z
@@ -386,6 +413,9 @@ export const configSchema = z
         });
       }
     }
+    if ("link" in cfg.auth && cfg.auth.link && !cfg.start) {
+      ctx.addIssue({ code: "custom", path: ["auth", "link"], message: "only works with start: Sentinly only reads the links its own throwaway copy prints" });
+    }
     if (cfg.accounts.method === "signup") {
       const acc = cfg.accounts;
       for (const role of Object.keys(acc.role_bodies)) {
@@ -397,13 +427,16 @@ export const configSchema = z
       if (acc.role_column && !cfg.start) {
         ctx.addIssue({ code: "custom", path: ["accounts", "role_column"], message: "only works with start: Sentinly never writes in a database that isn't its own throwaway one" });
       }
+      if (acc.first_admin && !cfg.start) {
+        ctx.addIssue({ code: "custom", path: ["accounts", "first_admin"], message: "only works with start: Sentinly only ever makes the first admin of its own throwaway copy" });
+      }
       if (others.length && !acc.set_role && !acc.role_column) {
         ctx.addIssue({ code: "custom", path: ["accounts", "set_role"], message: `needed to give ${others.join(", ")} ${others.length === 1 ? "its" : "their"} role${signedUp ? ` (signup makes ${signedUp})` : "; or set signup_role"}` });
       }
       if (acc.set_role && !acc.set_role_body && others.some((r) => acc.role_bodies[r] === undefined)) {
         ctx.addIssue({ code: "custom", path: ["accounts", "set_role_body"], message: "needed with set_role, like { role: \"{role}\" }" });
       }
-      if (!acc.admin && ((others.length && !acc.role_column) || cfg.tenants?.create)) {
+      if (!acc.admin && !acc.first_admin && ((others.length && !acc.role_column) || cfg.tenants?.create)) {
         ctx.addIssue({ code: "custom", path: ["accounts", "admin"], message: `needed to ${others.length ? "give roles" : "make test organisations"}: the test admin's email and password` });
       }
     }

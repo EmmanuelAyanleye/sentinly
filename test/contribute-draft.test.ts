@@ -57,6 +57,21 @@ describe("the steps", () => {
     expect(all).toContain("it'\\''s me");
   });
 
+  it("work a day out when they're followed, as one that's written down goes by", () => {
+    const resources = { trips: { create: "POST /trips", body: { date: "{in_25_days}", at: "{in_25_days}T10:00:00Z", note: "it's {marker}" }, id_field: "id", routes: ["PATCH /trips/{id}"] } };
+    const edit = { ...found, action: "PATCH /trips/{id}", request: { method: "PATCH", path: "/trips/7", body: { date: "2027-03-26", note: "x" } } };
+    const steps = stepsFor({ config: { resources }, entry: { action: "PATCH /trips/{id}" }, found: edit, result: { startedAt: "2027-03-01T09:00:00.000Z", actions: [], records: [{ resource: "trips", id: 7, owner: "user 2", parentIds: [], copy: false }], tries: [{ ...edit, action: "POST /trips", answer: '{"id":7}' }] } });
+    const all = code(steps);
+    expect(all.match(/IN_25_DAYS=\$\(node/g)).toHaveLength(1);
+    expect(all).not.toMatch(/in_25_days|2027-03/);
+    // The shell makes JSON of it, with the day it is then.
+    const sent = [...all.matchAll(/ -d ('(?:[^']|'"[^"]*"'|'\\'')*')/g)].map((m) => m[1]!).filter((d) => d.includes("IN_25_DAYS"));
+    const day = all.split("\n").find((l) => l.startsWith("IN_25_DAYS="))!;
+    const said = sent.map((d) => JSON.parse(spawnSync("sh", ["-c", `${day}\nprintf %s ${d}`], { encoding: "utf8" }).stdout));
+    const then = new Date(Date.now() + 25 * 864e5).toISOString().slice(0, 10);
+    expect(said).toEqual([{ date: then, at: `${then}T10:00:00Z`, note: expect.stringContaining("it's hello") }, { date: then, note: "x" }]);
+  });
+
   it("warn where they run the project's code: for an app and for functions, and not for rules alone", () => {
     const warned = (s: ReturnType<typeof apiSteps>) => s.lines.map((l) => /runs the project's own code on your computer, outside Docker\. Only do that if you trust it\.$/.test(l.say));
     expect(warned(stepsFor())).toEqual([true, false, false, false, false, false]);
@@ -86,6 +101,28 @@ describe("the steps", () => {
     expect(stepsToText(token)).toMatch(/with a sign-in token that was changed \(expired\)/);
     expect(stepsFor({ found: undefined }).whole).toBe(false);
     expect(stepsFor({ result: { records: [] } }).whole).toBe(false);
+  });
+
+  it("say who the first admin is and that it makes the accounts, when nobody can sign up alone", () => {
+    const said = (first_admin: object) => {
+      const steps = stepsFor({ config: { accounts: { ...config.accounts, first_admin } } });
+      expect(steps.whole).toBe(false);
+      return stepsToText(steps);
+    };
+    const made = said({ create: "POST /setup", body: { email: "{email}", password: "{password}" } });
+    expect(made).toMatch(/Make the app's first account with POST \/setup\. It's the admin\./);
+    expect(made).toMatch(/As that admin, make these accounts with POST \/signup, and sign in as each: user 2, user 1|As that admin, make these accounts with POST \/signup, and sign in as each: user 1, user 2/);
+    expect(said({ settings: { ADMIN_NAME: "{username}", ADMIN_PASSWORD: "{password}" } })).toMatch(/Start the app with ADMIN_NAME and ADMIN_PASSWORD set\. It makes its first admin from those\./);
+    const builtIn = said({ built_in: { name: "boss", password: "builtin-pass" } });
+    expect(builtIn).toMatch(/Sign in as the admin the app comes with\./);
+    expect(builtIn).not.toContain("builtin-pass");
+  });
+
+  it("say how to get a sign-in link, for an app with no passwords", () => {
+    const auth = { type: "cookie", login: "POST /verify", body: { token: "{link_token}" }, encoding: "json", link: { send: "POST /magic", body: { email: "{email}" } } };
+    const steps = stepsFor({ config: { auth } });
+    expect(steps.whole).toBe(false);
+    expect(stepsToText(steps)).toMatch(/Ask for one with POST \/magic, then open the link the app prints\. Opening it sends POST \/verify\./);
   });
 
   it("send only what everybody sends, and the field that stuck", () => {

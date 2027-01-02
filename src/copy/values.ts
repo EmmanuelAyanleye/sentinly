@@ -1,4 +1,5 @@
 // A value the app is likely to accept for each field, and what to try next when it isn't.
+import { atTen, fillDays, SAMPLE_DAY, SAMPLE_DAYS } from "../actions/sample-date.js";
 import type { Schema } from "../actions/types.js";
 import { TEST_EMAIL_DOMAIN } from "../auth/test-email.js";
 
@@ -15,6 +16,9 @@ export function plain(schema: Schema | undefined): Described {
 export const canBeNull = (schema: Schema | undefined): boolean =>
   Boolean(schema && (schema.nullable || (Array.isArray(schema.type) && schema.type.includes("null")) || (schema.anyOf ?? schema.oneOf)?.some((c) => c.type === "null")));
 
+/** One most rules for a new one take. */
+export const STRONG = "Sentinly-{unique}-1a";
+
 const typeOf = (s: Described): string | undefined => (Array.isArray(s.type) ? s.type.find((t) => t !== "null") : s.type) ?? (s.properties ? "object" : undefined);
 
 const NUMBER_NAME = /(^|_)(seats?|count|quantity|qty|amount|price|total|age|rating|score|stars|size|number|num|year|hours?|minutes?|days?|limit|stock|capacity|duration|weight|height|width|points|cents)$/i;
@@ -26,8 +30,8 @@ function textsFor(name: string, s: Described): string[] {
   const unique = `sentinly-{unique}@${TEST_EMAIL_DOMAIN}`;
   const first: string[] = [];
   if (s.format === "email" || /(^|_)e_?mail$/.test(n)) first.push(unique);
-  if (s.format === "date-time" || /_at$/.test(n)) first.push("2027-01-10T10:00:00Z");
-  if (s.format === "date" || /date|(^|_)day$|dob|birthday/.test(n)) first.push("2027-01-10", "2027-01-10T10:00:00Z");
+  if (s.format === "date-time" || /_at$/.test(n)) first.push(...SAMPLE_DAYS.map(atTen));
+  if (s.format === "date" || /date|(^|_)day$|dob|birthday/.test(n)) first.push(...SAMPLE_DAYS.flatMap((d) => [d, atTen(d)]));
   if (s.format === "uri" || s.format === "url" || /url|link|website|href/.test(n)) first.push("https://example.com/sentinly");
   if (s.format === "uuid") first.push("00000000-0000-4000-8000-000000000000");
   if (/phone|mobile|(^|_)tel$/.test(n)) first.push("+14155550123");
@@ -37,11 +41,11 @@ function textsFor(name: string, s: Described): string[] {
   if (/currency/.test(n)) first.push("USD");
   if (/country/.test(n)) first.push("US");
   if (/colou?r/.test(n)) first.push("#336699");
-  if (/pass/.test(n)) first.push("Sentinly-{unique}-1a");
+  if (/pass/.test(n)) first.push(STRONG);
   if (NUMBER_NAME.test(n)) first.push("1");
-  const rest = ["sentinly", "Sentinly test", "1", "10", unique, "https://example.com/sentinly", "2027-01-10", "+14155550123", "A few words Sentinly wrote to test this field, long enough for a minimum length."];
+  const rest = ["sentinly", "Sentinly test", "1", "10", unique, "https://example.com/sentinly", SAMPLE_DAY, "+14155550123", "A few words Sentinly wrote to test this field, long enough for a minimum length."];
   const fits = (v: string) => {
-    const shown = v.replaceAll("{unique}", "a1b2c3d4");
+    const shown = fillDays(v).replaceAll("{unique}", "a1b2c3d4");
     if (s.maxLength !== undefined && shown.length > s.maxLength) return false;
     if (s.minLength !== undefined && shown.length < s.minLength) return false;
     try {
@@ -119,6 +123,7 @@ export interface Tried {
 }
 
 const leftOut = Symbol("left out");
+const ABOUT_DAYS = /\b(days?|dates?|weeks?|months?|weekends?|past|future|ahead|advance|notice|earlier|later|too (soon|far|late|early))\b/;
 
 /**
  * Find a body the app accepts: send the best guess, then change the field the refusal names
@@ -169,7 +174,9 @@ export async function workOut(
     // Not about the body: signed out, not allowed, not found, or too many.
     if (![400, 409, 415, 422, 500].includes(answer.status)) return { ...last, ok: false };
     const said = answer.text.toLowerCase();
-    const blamed = [...options.keys()].filter((n) => said.includes(`"${n.toLowerCase()}"`) || new RegExp(`\\b${words(n).replace(/_/g, "[ _-]?")}\\b`).test(said));
+    const named = [...options.keys()].filter((n) => said.includes(`"${n.toLowerCase()}"`) || new RegExp(`\\b${words(n).replace(/_/g, "[ _-]?")}\\b`).test(said));
+    // "Bookings open 14 days ahead" names no field, and is about the one with a day in it.
+    const blamed = named.length || !ABOUT_DAYS.test(said) ? named : [...options.keys()].filter((n) => /\{in_\d+_days\}/.test(JSON.stringify(body[n] ?? null)));
     const next: Array<Map<string, number>> = [];
     for (const n of blamed.length ? blamed : options.keys()) {
       const i = choice.get(n)!;

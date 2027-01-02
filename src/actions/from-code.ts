@@ -105,7 +105,8 @@ export function actionsFromCode(loaded: LoadedConfig, listed: Action[]): CodeAct
   const found = detect(api, sources);
   const own = [
     ...(config.auth.type === "header" ? [] : [config.auth.login]),
-    ...(config.auth.csrf ? [config.auth.csrf.from] : []),
+    ...(config.auth.csrf?.from ? [config.auth.csrf.from] : []),
+    ...("link" in config.auth && config.auth.link ? [config.auth.link.send] : []),
     ...(config.accounts.method === "signup" ? [config.accounts.signup, ...(config.accounts.set_role ? [config.accounts.set_role] : [])] : []),
     ...(config.app.ready ? [`GET ${config.app.ready}`] : []),
     ...config.actions.ignore,

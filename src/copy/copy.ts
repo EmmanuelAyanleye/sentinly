@@ -6,7 +6,8 @@ import { constants, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync,
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, relative, resolve, sep } from "node:path";
-import { whatFailed } from "../said.js";
+import type { Printed } from "../auth/link.js";
+import { plain, whatFailed } from "../said.js";
 import { redact } from "../secrets.js";
 import { copyRootOf, realpath } from "./folder.js";
 import { guardSource } from "./guard.js";
@@ -249,6 +250,8 @@ export interface Copy {
   problem: () => string | undefined;
   /** The app's own output so far. */
   output: () => string;
+  /** The same from a point on, for a sign-in link that's printed. */
+  printed: Printed;
   /** SQLite files the app has made in the copy. */
   databases: () => string[];
   stop: () => Promise<void>;
@@ -549,21 +552,29 @@ export function watchFor(top: number, control: string, found: (what: string) => 
 
 const unguarded = (what: string) => `Part of your app (${what}) ran without the protection Sentinly runs it under, so Sentinly stopped the copy. For a moment it could have reached your own files and services, so have a look at them. Sentinly can't run this app by itself`;
 
-/** Run a command in the copy to its end. */
+/** Run a command in the copy to its end. One that asks whether to go on is told yes: it's only the copy's empty database. */
 async function runToEnd(command: string | string[], cwd: string, env: NodeJS.ProcessEnv, control: string, timeoutMs: number): Promise<{ ok: boolean; output: string }> {
-  const options = { cwd, env, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] as ["ignore", "pipe", "pipe"] };
+  const options = { cwd, env, detached: process.platform !== "win32", stdio: ["pipe", "pipe", "pipe"] as ["pipe", "pipe", "pipe"] };
   const child = typeof command === "string" ? spawn(command, { ...options, shell: true }) : spawn(command[0]!, command.slice(1), options);
+  // It may be gone before it reads the answer.
+  child.stdin!.on("error", () => {});
+  const nobody = setTimeout(() => child.stdin!.end(), 15_000);
   const now = () => killGroup(child, "SIGKILL");
   stopWithUs(now);
   let output = "";
   let bad: string | undefined;
-  const keep = (c: Buffer) => (output = (output + c.toString()).slice(-20_000));
+  const keep = (c: Buffer) => {
+    output = (output + c.toString()).slice(-20_000);
+    // A line that's left open at a question mark or a bracket: "Apply these? (y/N) ".
+    if (/[?:)\]>][ \t]*$/.test(plain(output).split("\n").at(-1)!)) child.stdin!.write("y\n");
+  };
   child.stdout!.on("data", keep);
   child.stderr!.on("data", keep);
   const stopWatching = child.pid === undefined ? () => {} : watchFor(child.pid, control, (what) => ((bad = what), now()));
   const timer = setTimeout(now, timeoutMs);
   const code = await new Promise<number | null>((ok) => child.on("error", () => ok(-1)).on("close", ok));
   clearTimeout(timer);
+  clearTimeout(nobody);
   stopWatching();
   alive.delete(now);
   if (bad) throw new UnguardedError(unguarded(bad));
@@ -616,7 +627,12 @@ export async function startCopy(files: CopyFiles, start: StartSettings, options:
   }
   const child = spawn(start.command, { cwd, env, shell: true, detached: process.platform !== "win32", stdio: ["ignore", "pipe", "pipe"] });
   let output = "";
-  const keep = (c: Buffer) => (output = (output + c.toString()).slice(-20_000));
+  let total = 0;
+  const keep = (c: Buffer) => {
+    const text = c.toString();
+    total += text.length;
+    output = (output + text).slice(-20_000);
+  };
   child.stdout!.on("data", keep);
   child.stderr!.on("data", keep);
   let exited: number | undefined;
@@ -660,6 +676,7 @@ export async function startCopy(files: CopyFiles, start: StartSettings, options:
     unwatched: () => lines(join(control, "unwatched")),
     problem: () => bad,
     output: () => output,
+    printed: { mark: () => total, since: (mark) => (total > mark ? output.slice(-(total - mark)) : "") },
     databases: () => databasesIn(files.temp).filter((d) => !before.has(d)),
     stop,
   };

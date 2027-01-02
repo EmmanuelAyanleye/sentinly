@@ -2,13 +2,15 @@
 // account on its own records, other accounts' records and nothing at all.
 import type { FoundAction } from "../actions/collect.js";
 import { shapeOf } from "../actions/types.js";
-import type { Session, TestAccount } from "../auth/accounts.js";
+import { helpIn, type Session, type TestAccount } from "../auth/accounts.js";
+import { signIn } from "../auth/signin.js";
 import { fillPath, fillValue, readField, splitAction, readId, withFreshUnique, type Vars } from "../auth/template.js";
 import type { LoadedConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl, RequestError, sayDepth, whyUnread, type HttpResponse } from "../http.js";
 import type { Journal } from "./journal.js";
-import { ANY_PAGE, TOO_DEEP, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
+import { fillDays, otherDays } from "../actions/sample-date.js";
+import { ANY_PAGE, TOO_DEEP, WHOSE_UNKNOWN, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
 import { AN_ID, classify, comparedFields, compareRecord, differences, fieldsOf, findLeaks, holdsOf, isObject, tookIt, topOf, unwrap, type Beside, type Marked, type ReadBack, type Try, type TryRequest, type Unanswered } from "./results.js";
 import { ACCOUNT, movedToNow, Things, type GotFields } from "./things.js";
@@ -111,6 +113,8 @@ export function endsOwnAccount(method: string, path: string): boolean {
 }
 
 const PERSON = /^(users?|owners?|authors?|assign(ed|ee)s?(_?to)?|helpers?|agents?|staff|members?|customers?|clients?|employees?|managers?|drivers?|creators?|(created|updated|posted|approved)_?by|by|senders?|recipients?|contacts?|admins?|hosts?|guests?|sellers?|buyers?|reps?|reviewers?|couriers?|riders?|participants?|accounts?|profile)$/i;
+/** Where an account's own id goes in an address: /users/{id}. */
+const OF_PEOPLE = /^(users?|accounts?|members?|profiles?|people|persons?)$/i;
 const PERSONAL = /^(email|username|user_?name|first_?name|last_?name|full_?name|display_?name|phone\w*|avatar\w*)$/i;
 /** Whoever has it can act as somebody: next to a plain name, that's a person's. */
 const SIGNS_IN = /(api|access|auth|refresh|session|login|bearer|id)_?(token|key)/i;
@@ -240,9 +244,12 @@ export class MainPass {
     const params = [...path.matchAll(/\{([^}]+)\}/g)].map((m) => m[1]!);
     const filledPath = fillPath(path, alignFromEnd(params, parentIds));
     // A mark of its own tells this record from everything else of theirs.
-    const body = (change ?? ((b) => b))(fillValue(res.body, { marker: this.keepAnswers && (!copy || change) ? this.writeMarker(owner.label) : this.markerFor(owner.label) }));
+    const fill = () => (change ?? ((b) => b))(fillValue(res.body, { marker: this.keepAnswers && (!copy || change) ? this.writeMarker(owner.label) : this.markerFor(owner.label) }));
+    let body = fill();
     let unanswered = "";
-    const answer = await this.send(owner, method, filledPath, body, undefined, (why) => (unanswered = why));
+    const send = () => this.send(owner, method, filledPath, body, undefined, (why) => (unanswered = why));
+    let answer = await send();
+    if (!change) answer = await this.onOtherDays(res, answer, () => ((body = fill()), send()));
     if (!answer || answer.status >= 500) this.lose(resource, owner.label);
     if (!answer || answer.status < 200 || answer.status > 299) {
       this.log(`  couldn't create ${resource} as ${owner.label}: ${answer ? answer.status : `${res.create} got no answer, ${unanswered}`}`);
@@ -263,6 +270,31 @@ export class MainPass {
     }
     if (!copy) this.main.set(`${resource}|${owner.label}`, ref);
     return ref;
+  }
+
+  /** A day the app took, as how many ahead it is. */
+  private dayTaken?: number;
+  private readonly daysRefused = new WeakSet<object>();
+
+  /**
+   * An app that refused a body with a day in it may only take ones nearer by, or further off. So it's sent again
+   * with others, and what the app takes stays in `of` for the rest of the run. Once for each body.
+   */
+  private async onOtherDays(of: { body?: unknown }, refused: HttpResponse | undefined, again: () => Promise<HttpResponse | undefined>): Promise<HttpResponse | undefined> {
+    const badBody = (a: HttpResponse | undefined) => a?.status === 400 || a?.status === 422;
+    if (!badBody(refused) || this.daysRefused.has(of)) return refused;
+    const was = of.body;
+    for (const other of otherDays(was, this.dayTaken)) {
+      of.body = other.body;
+      const answer = await again();
+      if (badBody(answer)) continue;
+      if (answer && answer.status >= 200 && answer.status <= 299) this.dayTaken = other.days;
+      else of.body = was;
+      return answer;
+    }
+    of.body = was;
+    this.daysRefused.add(of);
+    return refused;
   }
 
   async createAll(): Promise<void> {
@@ -492,7 +524,7 @@ export class MainPass {
   /** What every account signed up with, besides what differs for each. */
   private signedUpWith(): Record<string, unknown> {
     const signup = this.config.accounts.method === "signup" ? this.config.accounts.signup_body : {};
-    return Object.fromEntries(Object.entries(signup ?? {}).filter(([, v]) => typeof v === "string" && !v.includes("{")));
+    return Object.fromEntries(Object.entries(signup ?? {}).map(([k, v]) => [k, typeof v === "string" ? fillDays(v) : v] as const).filter(([, v]) => typeof v === "string" && !v.includes("{")));
   }
 
   /** Is this account the one described here? Undefined when nothing in it can be compared. */
@@ -785,6 +817,8 @@ export class MainPass {
       this.learn(caller, action, answer);
       this.collectLinks(answer, targetOwner ?? (caller ? this.recordOwner(caller).label : undefined));
     }
+    // Any one that isn't known may be any other. A broken token is nobody's, whoever it was made from.
+    if (caller && caller.role !== "broken_token" && entry.pass !== "broken_token" && [...this.sessions.values()].some((s) => s.unknown)) entry.notes = [...(entry.notes ?? []), WHOSE_UNKNOWN];
     this.tries.push(entry);
     // Sent with a broken token, the app may have taken it as signed out: the record isn't the account's.
     const broken = options.as !== undefined || caller?.role === "broken_token";
@@ -1050,11 +1084,12 @@ export class MainPass {
     entry.readBack = await this.compared(rec, before, after, body);
     if (entry.status === undefined) {
       // No answer is no yes and no no. But when somebody else's record is gone or changed after it, that's what it did,
-      // as long as another one of that owner's is still there: then the app didn't just lose everything.
+      // as long as the app didn't just lose everything: another one of that owner's is still there, or the accounts are.
       if (entry.target === "own" || !["gone", "changed"].includes(entry.readBack)) return;
       const other = this.mainRecord(rec.resource, rec.owner);
       const there = other && other.id !== rec.id ? await this.lookAt(other) : undefined;
-      if (there && there.status >= 200 && there.status < 300) entry.result = "allowed";
+      const kept = there && there.status >= 200 && there.status < 300;
+      if (kept || (await this.canSignIn([rec.owner, entry.caller]))) entry.result = "allowed";
       return;
     }
     const reader = this.readerFor(rec.resource);
@@ -1070,6 +1105,28 @@ export class MainPass {
       entry.checked = { read: (reader ?? this.listFor(rec.resource)!).key, fields: fields.filter((f) => !moving.has(f)), ...(unseen.length ? { unseen } : {}), ...(children.length ? { children } : {}) };
       if (this.ownerNoEffect.has(`${action.key}|${rec.owner}`)) entry.noEffect = true;
     }
+  }
+
+  /** Do these accounts still exist? An app that restarted without its data has lost them too. Who's signed out has none. */
+  private async canSignIn(labels: string[]): Promise<boolean> {
+    for (const label of new Set(labels)) {
+      const caller = this.sessions.get(label);
+      if (!caller) continue;
+      const who = this.sessions.get(this.recordOwner(caller).label)!;
+      if (this.config.auth.type === "header") {
+        // Its token came with the config, so there's nothing to sign in with. The app has to know whose it is.
+        const own = await this.lookAtAccount(who.label);
+        if (!own || own.status < 200 || own.status > 299) return false;
+        continue;
+      }
+      try {
+        // Some apps end the sign-in before this one, so the rest of the run goes on with the new one.
+        who.headers = await signIn(this.http, this.config.app.url, this.config.auth, who, helpIn(this.loaded));
+      } catch {
+        return false;
+      }
+    }
+    return true;
   }
 
   /** What a write to one of somebody's records did to anything else. */
@@ -1176,10 +1233,12 @@ export class MainPass {
     if (fresh) target = await this.createRecord(rec.resource, this.sessions.get(owner.label)!, true);
     let status: number | undefined;
     if (target) {
-      const body = this.bodyFor(action, this.writeMarker(owner.label));
+      const [as, path] = [this.sessions.get(owner.label), this.recordPath(action, target)];
+      let body = this.bodyFor(action, this.writeMarker(owner.label));
       const before = fresh ? await this.lookAt(target) : undefined;
       const others = fresh && this.keepAnswers ? await this.watch(owner.label) : undefined;
-      const answer = await this.send(this.sessions.get(owner.label), action.method, this.recordPath(action, target), body);
+      const send = () => this.send(as, action.method, path, body);
+      const answer = await this.onOtherDays(action, await send(), () => ((body = this.bodyFor(action, this.writeMarker(owner.label))), send()));
       const did = answer && (await others?.());
       if (did?.length) this.beside.set(`${action.key}|${owner.label}`, did);
       status = answer?.status;
@@ -1278,9 +1337,24 @@ export class MainPass {
   async tryPlainAction(action: FoundAction): Promise<void> {
     for (const caller of this.callers()) {
       const marker = this.markerFor(caller ? this.recordOwner(caller).label : SIGNED_OUT);
-      const body = this.bodyFor(action, marker);
       const path = this.withQuery(action, action.path, marker);
-      await this.watched(caller, action, () => this.attempt(action, caller, "none", undefined, { method: action.method, path, ...(body === undefined ? {} : { body }) }));
+      const send = async () => {
+        const [body, at] = [this.bodyFor(action, marker), this.tries.length];
+        let answer: HttpResponse | undefined;
+        await this.watched(caller, action, async () => {
+          const tried = await this.attempt(action, caller, "none", undefined, { method: action.method, path, ...(body === undefined ? {} : { body }) });
+          answer = tried.answer;
+          return tried;
+        });
+        return { answer, at };
+      };
+      const first = await send();
+      await this.onOtherDays(action, first.answer, async () => {
+        const { answer } = await send();
+        // Only the last one counts: the day the app refused was Sentinly's mistake.
+        if (answer) this.tries.splice(first.at, this.tries.length - 1 - first.at);
+        return answer;
+      });
     }
   }
 
@@ -1329,6 +1403,16 @@ export class MainPass {
     return undefined;
   }
 
+  /**
+   * Is this placeholder about the account itself, so that its value is surely theirs? {user_id} and {email} are, and
+   * so is {id} in /users/{id}. In /reports/{id} nothing says which report it is, and the account's own id is a guess.
+   */
+  private surely(path: string, param: string): boolean {
+    if (!/^_?(id|uuid|guid|key|slug|code|name|number|ref|type|token|hash)$/i.test(param)) return true;
+    const before = path.slice(0, path.indexOf(`{${param}}`)).split("/").filter(Boolean).at(-1) ?? "";
+    return OF_PEOPLE.test(before);
+  }
+
   async tryUnmatchedAction(action: FoundAction): Promise<void> {
     if (action.method !== "GET") {
       this.skipped.push({ action: action.key, reason: "changes a record Sentinly didn't make and can't put back" });
@@ -1351,7 +1435,16 @@ export class MainPass {
         if (!this.ownerStatus.has(key)) {
           this.ownerStatus.set(key, (await this.send(this.sessions.get(owner.label), "GET", path))?.status);
         }
-        await this.attempt(action, caller, target, owner.label, { method: "GET", path }, this.ownerStatus.get(key));
+        const { answer, entry } = await this.attempt(action, caller, target, owner.label, { method: "GET", path }, this.ownerStatus.get(key));
+        if (target === "own" || entry.result !== "allowed" || entry.leaks.length || !answer) continue;
+        // A guessed value was a wrong one when its owner finds nothing at it, or when it leads the caller to
+        // something of their own. Only what nobody else has says so: every test account signs up with the same name.
+        if (action.params.every((p) => this.surely(action.path, p))) continue;
+        const theirs = caller !== undefined && holdsOf(answer, path, this.marksOf(this.recordOwner(caller).label)) === "own";
+        if (theirs || this.ownerStatus.get(key) === 404) {
+          entry.result = "skipped";
+          entry.reason = `no value for {${action.params.join("}, {")}} that's surely ${owner.label}'s`;
+        }
       }
     }
   }

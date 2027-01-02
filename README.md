@@ -40,6 +40,14 @@ With `--yes` or `--json` nobody is asked. What Sentinly isn't sure about is mark
 
 If your app has several kinds of user and keeps them in SQLite, Sentinly needs Node 22.13 or newer to make one of each. On an older Node it stops and says so. If it can't make one of the kinds your code names for another reason, it says that at the end and in the report.
 
+Sentinly makes its own test users, so your app has to let it. Any of these will do:
+
+- People sign up and sign in with a password.
+- The first account is the admin, who adds the others. It can come from a setup page, the first sign-up, your settings or the app itself.
+- People sign in with a link, and the app prints that link in its console on a developer's computer.
+
+Some apps can't be tested this way, and Sentinly says which of these it is before it starts anything: no accounts at all, one password everybody shares, only Google or another service to sign in with (a test user there would be a real account, and Sentinly never uses those), nearly everything over WebSockets, a desktop app, or a server that isn't Node.js.
+
 If your app starts in an unusual way, say how: `npx sentinly --start "node server.js"`.
 
 When your app answers "too many requests" (429), Sentinly waits and sends that request again, up to three times. It takes a 429 to mean the app did nothing with it. If yours saves something first and answers 429 after that, the same thing is saved more than once. A request that gets no answer at all is never sent again.
@@ -148,7 +156,7 @@ The AI stays off for a project that says no to AI help, or mentions it without c
 
 ### What it works for
 
-It works for the same projects as `npx sentinly`: Node.js APIs with a sign-up and a database in a file, and Firestore rules. For anything else it says why it can't. `--start` and `--folder` help when it can't tell how the app starts, and `--verbose` shows every step.
+It works for the same projects as `npx sentinly`: Node.js APIs where it can make test users (a sign-up, a first admin who adds everybody, or sign-in links the app prints) and a database in a file, and Firestore rules. For anything else it says why it can't. `--start` and `--folder` help when it can't tell how the app starts, and `--verbose` shows every step.
 
 ## After the first run
 
@@ -220,6 +228,7 @@ The full config is described in [docs/config.md](docs/config.md).
 - Runs only against your own machine (`localhost`, `127.0.0.1` or `::1`), and refuses any other address before sending anything.
 - With `npx sentinly`, runs only on its own throwaway copy: a new database, none of your settings, and no connection to anything else.
 - With an app you started yourself (a `sentinly.yml` with no `start`), asks you to confirm it uses a test database before it writes anything, and says at the end that it ran there and what it couldn't remove.
+- On an app where fields change by themselves, like a view counter or the time a record was last read, a run sends more requests and makes a few more records of each kind for every account. That's how it tells those changes from what a request did. Keep it in mind before you put your own app's address in `sentinly.yml`, where those records go in the database that app uses.
 - Only touches records it created itself, and cleans up after each run, or runs your `reset` command.
 - Keeps passwords, tokens and keys out of everything you read or commit: the lock, the report, the raw results and its output. Its own project key stays in `sentinly/state.json`, which git ignores.
 - Never changes your code or permissions. It reports, shows proof and suggests a fix. A person decides.
