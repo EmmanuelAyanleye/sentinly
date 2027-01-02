@@ -15,6 +15,7 @@
 - An answer with nothing in it, like an empty list, isn't called a hole any more when a made-up ID gets the same one. If the record's owner gets it too, the report says that read wasn't checked.
 - An app that sends its page for every address it doesn't know isn't taken for one that let somebody in.
 - A change to a record your app only shows in a list is now looked up in that list. If nothing changed, it isn't red.
+- An edit that would send just what the record already has, like the same date and number of seats, is sent with another value. Before, nothing changed, so a route that lets anybody edit anybody's record was only worth a look.
 - Sentinly follows a route to its controller in another file, and reads the rules `express-validator` is given, so it knows what to send more often.
 - More apps work by themselves: ones that sign in with a short username, ones that need a secret `.env.example` leaves empty, and ones that can use SQLite as well as Postgres or MySQL.
 - Apps where nobody can sign up alone now work: the first account is the admin, who adds everybody else. Sentinly finds out whether that admin comes from a setup page, the first sign-up, your settings or the app itself, makes one in its throwaway copy with a random password, and has it make the test accounts. It never does this on an app that's already running.

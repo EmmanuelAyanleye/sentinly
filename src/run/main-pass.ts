@@ -10,6 +10,7 @@ import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl, RequestError, sayDepth, whyUnread, type HttpResponse } from "../http.js";
 import type { Journal } from "./journal.js";
 import { snippet } from "../secrets.js";
+import { otherValues } from "../actions/other-values.js";
 import { fillDays, otherDays } from "../actions/sample-date.js";
 import { ANY_PAGE, NOTHING_SEEN, TOO_DEEP, WHOSE_UNKNOWN, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, isPulse, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
@@ -1251,12 +1252,29 @@ export class MainPass {
       status = answer?.status;
       if (answer && status! >= 200 && status! <= 299) for (const s of secretsIn(answer.json)) this.noteOf(s, this.recordOwner(owner).label, action);
       // A delete, or a new value for a field, that did nothing isn't "nothing to change": it didn't work.
-      if (answer && classifyAnswer(answer, this.config.denied_when) === "allowed" && before && action.method !== "DELETE" && !comparedFields(before.json, body).asked) {
-        if ((await this.compared(target, before, await this.lookAt(target), body)) === "unchanged") this.ownerNoEffect.add(key);
+      if (answer && classifyAnswer(answer, this.config.denied_when) === "allowed" && before && action.method !== "DELETE" && (await this.compared(target, before, await this.lookAt(target), body)) === "unchanged") {
+        if (!(await this.withOtherValues(action, owner.label, target, path)) && !comparedFields(before.json, body).asked) this.ownerNoEffect.add(key);
       }
     }
     this.ownerStatus.set(key, status);
     return status;
+  }
+
+  /**
+   * An edit that sends what the record already has can't show that it did anything. So its owner sends it with another
+   * value, and what then changes the record is what everybody sends for the rest of the run.
+   */
+  private async withOtherValues(action: FoundAction, owner: string, rec: RecordRef, path: string): Promise<boolean> {
+    for (const other of otherValues(action.body, action.bodySchema)) {
+      const before = await this.lookAt(rec);
+      const body = fillValue(other, { marker: this.writeMarker(owner) });
+      const answer = await this.send(this.sessions.get(owner), action.method, path, body);
+      if (!answer || answer.status >= 500 || answer.status === 429) return false;
+      if (classifyAnswer(answer, this.config.denied_when) !== "allowed" || (await this.compared(rec, before, await this.lookAt(rec), body)) !== "changed") continue;
+      action.body = other;
+      return true;
+    }
+    return false;
   }
 
   async tryRecordAction(action: FoundAction): Promise<void> {
