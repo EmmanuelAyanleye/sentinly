@@ -5,6 +5,8 @@ import { createServer } from "node:net";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse, stringify } from "yaml";
+import { SAMPLE_DAYS } from "../src/actions/sample-date.js";
+import type { Schema } from "../src/actions/types.js";
 import { runApprove } from "../src/commands/approve.js";
 import { AutoError, formatAuto, runAuto } from "../src/commands/auto.js";
 import { STAFF_LIKE } from "../src/commands/init.js";
@@ -156,6 +158,16 @@ app.post("/b/:id", (req, res) => { check(req.body, {}); if (!["read", "write"].i
     expect(got).toMatchObject({ ok: true, body: { size: 1, note: "{marker}" } });
     expect(sent).toBeLessThan(6);
     let refused = 0;
+    // "14 days ahead" names no field, and is about the one with a day in it.
+    const days: string[] = [];
+    const trip = { type: "object", properties: { title: { type: "string" }, place: { type: "string" }, seats: { type: "integer" }, starts: { type: "string", format: "date" } }, required: ["title", "place", "seats", "starts"] } as const;
+    const took = await workOut(trip as unknown as Schema, {}, false, async (b) => {
+      days.push(JSON.stringify(b));
+      return b.starts === SAMPLE_DAYS[1] ? { status: 201, text: "", json: {} } : { status: 400, text: "Trips open 14 days ahead", json: undefined };
+    });
+    expect(took.ok).toBe(true);
+    // Nothing but the day was changed on the way.
+    expect(days.map((d) => ({ ...JSON.parse(d), starts: "" }))).toEqual(days.map(() => ({ ...took.body, starts: "" })));
     expect(await workOut(schema, {}, true, async () => (refused++, { status: 403, text: "no", json: undefined }))).toMatchObject({ ok: false, status: 403 });
     expect(refused).toBe(1);
   });

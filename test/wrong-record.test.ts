@@ -130,6 +130,11 @@ app.get("${route}", (req, res) => {
     const { red } = await first(PROFILE(route, answer));
     expect(red).toEqual([`member GET ${route.replace(/:(\w+)/, "{$1}")}`]);
   });
+  // The answer has the caller's own address on it. That doesn't make it the caller's page when the id is somebody else's.
+  it.each(["/users/:user_id/settings", "/users/:id/settings"])("is one too when it says who's looking: %s", async (route) => {
+    const { red } = await first(PROFILE(route, '{ theme: "dark", viewer: req.user.email }'));
+    expect(red).toEqual([`member GET ${route.replace(/:(\w+)/, "{$1}")}`]);
+  });
   it.each(ROUTES)("and not when only they can: %s", async (route, answer) => {
     const { red, tries } = await first(PROFILE(route, answer, "u.id === req.user.id"));
     expect(red).toEqual([]);

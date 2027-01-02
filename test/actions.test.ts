@@ -50,6 +50,17 @@ describe("OpenAPI", () => {
     expect(patch?.params).toEqual(["booking_id"]);
   });
 
+  it("doesn't ask a page that needs something in its address who is signed in", async () => {
+    const op = (parameters: object[] = []) => ({ get: { parameters, responses: {} } });
+    const dir = tempDir({
+      "openapi.json": JSON.stringify({ openapi: "3.0.0", paths: { "/me": op(), "/people": op([{ name: "email", in: "query", required: true }]), "/news": op([{ name: "page", in: "query" }]) } }),
+      "sentinly.yml": "version: 1\napp: { url: http://localhost:1 }\nactions: { openapi: openapi.json }\nauth: { type: cookie, login: POST /login, body: { email: '{email}' } }\nroles: [user]\naccounts: { method: signup, signup: POST /signup, signup_body: { email: '{email}' } }\n",
+    });
+    const loaded = loadConfig("sentinly.yml", dir, {});
+    await collectActions(loaded, http);
+    expect(loaded.reads).toEqual(["/me", "/news"]);
+  });
+
   it("reads required query parameters and survives circular refs", () => {
     const doc = {
       paths: {

@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { csrfHeaders, fetchCsrf } from "../src/auth/csrf.js";
 import { askForLink, linkTokens, type Printed } from "../src/auth/link.js";
-import { whoseIs } from "../src/auth/whose.js";
+import { whoseIs, whoseSession } from "../src/auth/whose.js";
 import { canRun, formatAuto, runAuto } from "../src/commands/auto.js";
 import { ConfigError, loadConfig, parseConfig } from "../src/config/load.js";
 import { linkSignIn } from "../src/copy/people.js";
@@ -170,6 +170,14 @@ app.get("/export", (req, res) => res.json(200, { notes }));
     expect(out.map!.result.whoseUnknown).toBeUndefined();
   });
 
+  it("doesn't take the id a link was given for the account's", async () => {
+    // The second account's link has the first account's id, and the other way around.
+    const send = SEND(BARE).replace("res.json(202, {});", "const { id } = personOf(email); res.json(202, { id: id % 2 ? id + 1 : id - 1 });");
+    const { red, out } = await first(START + send + QUIET + ME("/me", "{ user_id: req.user.id }") + NOTES() + END);
+    expect(red).toEqual([]);
+    expect(out.map!.result.whoseUnknown).toBe(true);
+  });
+
   it("is sure again when a page says it, and not when it says the same to anybody", async () => {
     const me = await first(START + SEND(BARE) + QUIET + ME("/session", "{ user: { email: req.user.email } }") + NOTES() + END);
     expect(me.red).toEqual(["user GET /notes/{id}"]);
@@ -327,6 +335,26 @@ describe("whose account it is", () => {
     expect(whoseIs(json, me, true)).toBe(whose);
     // A page about somebody else may name them.
     if (whose !== "theirs") expect(whoseIs(json, me, false)).toBeUndefined();
+  });
+});
+
+describe("asking the app whose account it is", () => {
+  const me = { email: "sentinly-me@example.com", userId: 7, others: [8] };
+  const other = "sentinly-other@example.com";
+  /** An app with these pages: what somebody signed in gets, and somebody signed out. */
+  const ask = (pages: Record<string, [unknown, unknown]>) => {
+    const request = async (_method: string, url: string, { headers }: { headers: Record<string, string> }) => {
+      const [signedIn, signedOut] = pages[new URL(url).pathname]!;
+      const json = headers.Cookie ? signedIn : signedOut;
+      return { status: json === undefined ? 401 : 200, json } as HttpResponse;
+    };
+    return whoseSession({ request } as unknown as HttpClient, "http://localhost:1", { Cookie: "sid=x" }, me, {}, Object.keys(pages));
+  };
+  it("doesn't go by what anybody gets there, signed out too", async () => {
+    expect(await ask({ "/me": [{ email: me.email }, undefined] })).toBe("theirs");
+    expect(await ask({ "/me": [{ email: other }, undefined] })).toBe("somebody else's");
+    expect(await ask({ "/newest": [{ email: me.email }, { email: me.email }] })).toBeUndefined();
+    expect(await ask({ "/account": [{ email: other }, { email: other }] })).toBeUndefined();
   });
 });
 
