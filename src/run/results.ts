@@ -155,6 +155,22 @@ export interface Sent {
   as?: { uid: string; claims: Record<string, unknown> };
 }
 
+/**
+ * Reads that nobody signed in was tried on somebody else's record with, since Sentinly doesn't know an id that's surely
+ * theirs. Not one that anybody signed out can read: whose it is doesn't matter there.
+ */
+export function withoutTheirId(tries: Array<Pick<Try, "action" | "pass" | "role" | "target" | "result" | "reason">>): string[] {
+  const main = tries.filter((t) => t.pass === "main");
+  const open = new Set(main.filter((t) => t.role === "anonymous" && t.result === "allowed").map((t) => t.action));
+  const theirs = new Map<string, boolean[]>();
+  for (const t of main) {
+    if (t.role === "anonymous" || t.target === "own" || open.has(t.action)) continue;
+    const key = `${t.action}\n${t.role}`;
+    theirs.set(key, [...(theirs.get(key) ?? []), t.result === "skipped" && /^no value for \{/.test(t.reason ?? "")]);
+  }
+  return [...new Set([...theirs].filter(([, all]) => all.every(Boolean)).map(([key]) => key.split("\n")[0]!))].sort();
+}
+
 /** { "booking": { … } } → the booking. */
 export function unwrap(json: unknown): unknown {
   const whole = enveloped(json);

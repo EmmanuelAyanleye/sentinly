@@ -8,9 +8,9 @@ import type { Assumption } from "../config/assumptions.js";
 import { NO_EFFECT, showedNothing, type LockEntry } from "../lock/entries.js";
 import type { Lock } from "../lock/file.js";
 import type { RunResult } from "../run/engine.js";
-import type { Try } from "../run/results.js";
+import { withoutTheirId, type Try } from "../run/results.js";
 import { groupFindings, together, withNothingShown, withoutEffect, withTooDeep } from "./findings.js";
-import { checkedText, hint, ruleAt, ruleSentence, sentence } from "./hints.js";
+import { listed, checkedText, hint, ruleAt, ruleSentence, sentence } from "./hints.js";
 import { ME } from "../version.js";
 
 export const FEEDBACK_URL = "https://github.com/EmmanuelAyanleye/sentinly/issues/new";
@@ -166,6 +166,7 @@ export function renderReport({ run, lock, project, command = ME, review, framewo
       ? "Nothing looks risky, if Sentinly's guesses are right"
       : "Nothing looks risky";
   const unplaced = run.skipped.filter((s) => isUnplaced(s.reason)).length;
+  const noId = withoutTheirId(run.tries);
   const assumptionRows = assumptions.map((a) => {
     const results = (n: number) => `${n} result${n === 1 ? "" : "s"}`;
     const decided = a.kind === "public" ? (a.decided ? "Public on purpose" : "Not public") : a.kind === "shared" ? (a.decided ? "For everyone signed in" : "Not for everyone signed in") : a.decided ? "May see and change other people's things" : "Only their own things";
@@ -517,7 +518,7 @@ ${findingCards.join("\n")}
       ? `<div class="empty">${esc(WHOSE_NO_VERDICT)}. ${esc(WHOSE_NOT_SAID)}</div>`
     : short
       ? `<div class="empty">Nothing looks risky so far, but this run isn't complete: ${esc(short)}. ${run.gone ? "What came after that wasn't tried." : "Sentinly can't tell what that did."} It's under “Not checked”.${unplaced ? ` ${unplaced} of your routes ${unplaced === 1 ? "wasn't" : "weren't"} tried either.` : ""}</div>`
-      : `<div class="empty">Nothing looks risky. Every red rule passed.${unplaced ? ` But ${unplaced} of your routes ${unplaced === 1 ? "wasn't" : "weren't"} tried, as Sentinly can't tell where ${unplaced === 1 ? "it is" : "they are"}. They're under “Not tried”, with how to have them tried.` : ""}</div>`
+      : `<div class="empty">Nothing looks risky. Every red rule passed.${unplaced ? ` But ${unplaced} of your routes ${unplaced === 1 ? "wasn't" : "weren't"} tried, as Sentinly can't tell where ${unplaced === 1 ? "it is" : "they are"}. They're under “Not tried”, with how to have them tried.` : ""}${noId.length ? ` But nobody was tried on somebody else's record with ${listed(noId.map((a) => `<code>${esc(a)}</code>`))}, as Sentinly couldn't find out which ID is whose. Try ${noId.length === 1 ? "it" : "them"} by hand.` : ""}</div>`
 }
 </div></section>
 

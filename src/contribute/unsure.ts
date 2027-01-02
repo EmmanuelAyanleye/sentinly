@@ -2,6 +2,7 @@
 import { thingOf } from "../report/hints.js";
 import { ANY_PAGE, SAME_PAGE, TOO_DEEP } from "../run/answers.js";
 import type { RunResult } from "../run/engine.js";
+import { withoutTheirId } from "../run/results.js";
 import type { Finding } from "./prove.js";
 
 export interface Untried {
@@ -55,6 +56,7 @@ export function untriedIn(result: Pick<RunResult, "skipped" | "tries">): Untried
     if (asked.every(justAPage) || (asked.every((t) => t.result === "skipped") && asked.some((t) => ROUTINE.test(t.reason ?? "")))) continue;
     out.set(action, whyNobody(action, asked));
   }
+  for (const action of withoutTheirId(result.tries)) if (!out.has(action)) out.set(action, "nobody was tried on somebody else's record, as Sentinly couldn't find out which ID is whose");
   return [...out].map(([action, why]) => ({ action, why })).sort((a, b) => (a.action < b.action ? -1 : 1));
 }
 

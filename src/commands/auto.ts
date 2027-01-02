@@ -32,7 +32,7 @@ import { findFirebase, NoRulesError, type FirebaseProject } from "../firebase/pr
 import { buildEntries, type LockEntry } from "../lock/entries.js";
 import { lockPath } from "../lock/file.js";
 import { groupFindings, sayNothingShown, withoutEffect } from "../report/findings.js";
-import { article, ruleAt, ruleSentence, sentence } from "../report/hints.js";
+import { article, listed, ruleAt, ruleSentence, sentence } from "../report/hints.js";
 import { formatCheck, runCheck, type CheckOutcome } from "./check.js";
 import { applyFixes, FixError } from "./fix.js";
 import { detectFramework, MAYBE_STAFF, STAFF_LIKE } from "./init.js";
@@ -40,7 +40,7 @@ import { isUnplaced } from "../actions/types.js";
 import { runMap, type MapOutcome } from "./map.js";
 import type { RunResult } from "../run/engine.js";
 import { ME } from "../version.js";
-import type { Sent } from "../run/results.js";
+import { withoutTheirId, type Sent } from "../run/results.js";
 
 /** Something the developer has to know or do. The message is the whole story, in plain words. */
 export class AutoError extends Error {}
@@ -468,10 +468,16 @@ const unplaced = (skipped: Array<{ reason: string }>): string[] => {
   return n ? [`But ${n} of your routes ${n === 1 ? "wasn't" : "weren't"} tried, as Sentinly can't tell where ${n === 1 ? "it is" : "they are"}. The report says how to have ${n === 1 ? "it" : "them"} tried.`] : [];
 };
 
-function sayRisky(entries: LockEntry[], assumptions: Assumption[], skipped: Array<{ reason: string }>, { gone, unanswered, whoseUnknown }: Pick<RunResult, "gone" | "unanswered" | "whoseUnknown">): string[] {
+/** And nothing about reading somebody else's, where nobody was tried on it. */
+const withoutId = (tries: RunResult["tries"], clean: boolean): string[] => {
+  const all = withoutTheirId(tries);
+  return all.length ? [`${clean ? "But nobody" : "Nobody"} was tried on somebody else's record with ${listed(all.length > 3 ? [...all.slice(0, 3), `${all.length - 3} more`] : all)}, as Sentinly couldn't find out which ID is whose. Try ${all.length === 1 ? "it" : "them"} by hand.`] : [];
+};
+
+function sayRisky(entries: LockEntry[], assumptions: Assumption[], { skipped, tries, gone, unanswered, whoseUnknown }: Pick<RunResult, "skipped" | "tries" | "gone" | "unanswered" | "whoseUnknown">): string[] {
   const red = entries.filter((e) => e.colour === "red");
   // Clean only because of a guess isn't clean yet.
-  if (!red.length) return [whoseUnknown ? `${WHOSE_NO_VERDICT}.` : !gone && !unanswered?.length && assumptions.some((a) => a.by === "guess" && a.hides) ? "Nothing looks risky, as long as Sentinly's guesses are right." : gone ? "Nothing looks risky so far, but Sentinly didn't get to everything." : unanswered?.length ? "Nothing looks risky so far, but not every request got an answer." : "Nothing looks risky.", ...unplaced(skipped)];
+  if (!red.length) return [whoseUnknown ? `${WHOSE_NO_VERDICT}.` : !gone && !unanswered?.length && assumptions.some((a) => a.by === "guess" && a.hides) ? "Nothing looks risky, as long as Sentinly's guesses are right." : gone ? "Nothing looks risky so far, but Sentinly didn't get to everything." : unanswered?.length ? "Nothing looks risky so far, but not every request got an answer." : "Nothing looks risky.", ...unplaced(skipped), ...withoutId(tries, true)];
   if (red.some((e) => e.op)) {
     const groups = groupFindings(red);
     return ["", `${many(groups.length, "thing")} look${groups.length === 1 ? "s" : ""} risky:`, ...groups.slice(0, 10).map((list) => `  ✗ ${ruleSentence(list)}${list[0]!.rule ? ` (${ruleAt(list[0]!)})` : ""}`), ...(groups.length > 10 ? [`  … and ${groups.length - 10} more, in the report`] : [])];
@@ -482,6 +488,7 @@ function sayRisky(entries: LockEntry[], assumptions: Assumption[], skipped: Arra
   const lines = ["", `${many(byAction.size, "action")} look${byAction.size === 1 ? "s" : ""} risky:`];
   for (const [, list] of [...byAction].slice(0, 10)) lines.push(`  ✗ ${sentence(list[0]!)}${list.length > 1 ? ` (and ${list.length - 1} more like it)` : ""}`);
   if (byAction.size > 10) lines.push(`  … and ${byAction.size - 10} more, in the report`);
+  lines.push(...withoutId(tries, false));
   return lines;
 }
 
@@ -490,7 +497,7 @@ export function formatAuto(o: AutoOutcome): string {
   const guesses = sayAssumptions(o.assumptions);
   if (o.kind === "check") {
     // After a correction, what's risky now is the news. Otherwise it's only what changed.
-    const now = o.saved ? [...sayRisky(o.check!.now, o.assumptions, o.check!.result.skipped, o.check!.result), ""] : [];
+    const now = o.saved ? [...sayRisky(o.check!.now, o.assumptions, o.check!.result), ""] : [];
     return [...now, formatCheck(o.check!), ...(o.copy ? [] : [own]), ...guesses].join("\n").replace(/^\n+/, "");
   }
   const { result, written } = o.map!;
@@ -498,7 +505,7 @@ export function formatAuto(o: AutoOutcome): string {
   const yellow = entries.filter((e) => e.colour === "yellow");
   const lines = ["", `${many(result.actions.length, "action")} tried in ${many(result.tries.filter((t) => t.result !== "skipped").length, "way")}.`];
   if (o.firebase && !result.actions.length) lines.push("Your rules don't let anybody do anything, and your code doesn't use any collection Sentinly could find, so there was nothing to try.");
-  else lines.push(...sayRisky(entries, o.assumptions, result.skipped, result));
+  else lines.push(...sayRisky(entries, o.assumptions, result));
   const looks = groupFindings(yellow).length;
   if (looks) lines.push(`${many(looks, "thing")} worth a look, in the report.`);
   const quiet = withoutEffect(entries).length;
