@@ -32,6 +32,9 @@ describe("the Action's pull request comment", () => {
     expect(commentBody({ changes: [], open: [], fixed: [] }, "0")).toContain("no changes in who can do what");
     expect(commentBody({ ok: false, error: "sentinly.lock has a merge conflict" }, "2")).toContain("sentinly.lock has a merge conflict");
     expect(commentBody(undefined, "2")).toContain("couldn't check this pull request");
+    // An empty list isn't a clean one when nobody can say whose account was whose.
+    for (const open of [[], [{ id: "e1", action: "GET /me" }]]) expect(commentBody({ changes: [], open, fixed: [], unsure: ["Sentinly can't tell."] }, "0")).toContain("\n\n**Not sure:** Sentinly can't tell.\n");
+    expect(commentBody({ changes: [], open: [], fixed: [] }, "0")).not.toContain("Not sure");
   });
 
   it("says that the app stopped, with changes and without", () => {

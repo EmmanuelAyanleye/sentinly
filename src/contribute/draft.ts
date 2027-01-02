@@ -109,6 +109,7 @@ export function whatsWrong(f: Finding, roles: string[]): string {
 
 function whyItMatters(f: Finding, input: DraftInput): string {
   const e = f.entries[0]!;
+  if (/did nothing Sentinly could see/.test(e.why)) return "Nothing that can be read changed after it. Whether it does anything else wasn't tested.";
   if (e.colour === "yellow" && !isHarmless([e])) return "Whether this can be used against anybody depends on the code that reads it. That wasn't tested.";
   if (e.colour === "yellow") return "By itself this doesn't let anybody in. It makes other mistakes easier to use.";
   const { method } = splitAction(e.action);

@@ -4,12 +4,16 @@ import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { parse } from "yaml";
 import { usernameOf } from "../src/auth/test-email.js";
+import { formatContribute, runContribute } from "../src/commands/contribute.js";
 import { canRun, formatAuto, runAuto } from "../src/commands/auto.js";
 import { ConfigError, loadConfig, parseConfig } from "../src/config/load.js";
 import { canReadDatabases } from "../src/copy/database.js";
 import { builtInPasswords, firstSettings, peopleOf } from "../src/copy/people.js";
 import { findApi } from "../src/copy/project.js";
 import { redact } from "../src/secrets.js";
+import { untriedIn } from "../src/contribute/unsure.js";
+import { clone } from "./clone.js";
+import { tempDir } from "./helpers.js";
 import { smallApp } from "./small-app.js";
 
 const START = `
@@ -261,5 +265,45 @@ describe("accounts.first_admin", () => {
   it("a name that isn't an address is a username already", () => {
     expect(usernameOf("admin")).toBe("admin");
     expect(usernameOf("a@example.com")).toMatch(/^sn[0-9a-f]{10}$/);
+  });
+});
+
+describe("what made the first account, in somebody else's project", () => {
+  const REGISTER = `
+app.post("/auth/register", (req, res) => {
+  if (users.length && req.user?.role !== "admin") return res.json(403, { error: "Admin only" });
+  const { username, password, role } = req.body;
+  if (!username || !password) return res.json(400, { error: "username and password are needed" });
+  res.json(201, { user: shown(add({ username, password }, users.length && role !== "admin" ? "user" : "admin")) });
+});
+`;
+  /** Anybody can sign up, and there's a page for the owner that was never used. */
+  const JOIN = `app.post("/auth/signup", (req, res) => { const { username, password } = req.body; if (!username || !password) return res.json(400, {}); if (taken(username)) return res.json(409, {}); res.json(201, { user: shown(add({ username, password }, "reader")) }); });\n`;
+  const contribute = async (main: string) => runContribute({ cwd: clone(smallApp(main)), home: tempDir(), withoutDocker: true, yes: true });
+  it.each([
+    ["a setup page", SETUP + LOGIN + PEOPLE()],
+    ["a setup page that answers 409 once it's done", SETUP.replace("res.json(403", "res.json(409") + LOGIN + PEOPLE()],
+    ["the first sign-up", REGISTER + LOGIN],
+    ["a setup page nobody needed", SETUP + LOGIN + JOIN],
+  ])("isn't something to be unsure about when it refuses everybody after that: %s", async (_name, routes) => {
+    const o = await contribute(START + routes + NOTES(true) + END);
+    expect(o.untried).toEqual([]);
+    expect(formatContribute(o)).toContain("No holes found");
+  }, 120_000);
+
+  it("is, when it isn't clear that's why, and when it's another one that refuses everybody", () => {
+    const t = (over: object) => ({ action: "POST /auth/setup", role: "reader", target: "none", pass: "main", status: 403, result: "denied", ...over });
+    const both = (over: object = {}) => [t(over), t({ role: "anonymous", ...over })];
+    const untried = (first: Parameters<typeof untriedIn>[1], tries: object[]) => untriedIn({ skipped: [], tries } as unknown as Parameters<typeof untriedIn>[0], first).map((u) => u.action);
+    const [made, page] = [{ made: "POST /auth/setup", pages: [] }, { pages: ["POST /setup"] }];
+    expect(untried(made, both())).toEqual([]);
+    expect(untried(page, both())).toEqual([]);
+    expect(untried(undefined, both())).toEqual(["POST /auth/setup"]);
+    // What it was sent may have been wrong.
+    expect(untried(page, both({ status: 400, result: "rejected" }))).toHaveLength(1);
+    // And signed out it was never asked, or it broke.
+    expect(untried(made, [t({})])).toHaveLength(1);
+    expect(untried(made, [t({}), t({ role: "anonymous", status: 500, result: "error" })])).toHaveLength(1);
+    expect(untried(made, both({ action: "POST /people" }))).toEqual(["POST /people"]);
   });
 });

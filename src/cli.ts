@@ -9,7 +9,7 @@ import { alreadyThere, nothingToSetUp } from "./commands/init.js";
 import { askInit, formatInit, InitCancelled, roleNameOf, runInit, type Answers } from "./commands/init-cli.js";
 import { formatContribute, formatShow, rewordDraft, runContribute, runShow } from "./commands/contribute.js";
 import { formatPr, formatVerify, runPr, runVerify } from "./commands/contribute-fix.js";
-import { formatCheck, runCheck } from "./commands/check.js";
+import { formatCheck, runCheck, unsureOf } from "./commands/check.js";
 import { sentence } from "./report/hints.js";
 import { formatMap, runMap } from "./commands/map.js";
 import { formatReplay, runReplay } from "./commands/replay.js";
@@ -57,8 +57,8 @@ program
         opts.json
           ? JSON.stringify(
               check
-                ? { copy: outcome.copy, assumptions: outcome.assumptions, ...(outcome.saved ? { saved: outcome.saved } : {}), changes: check.changes, open: check.open, fixed: check.fixed, untried: check.untried, exit: check.exit, ...(check.result.gone ? { gone: check.result.gone } : {}), ...(check.result.kept ? { kept: check.result.kept } : {}), ...(check.result.unanswered ? { unanswered: check.result.unanswered } : {}), report: check.report, leftovers: check.result.leftovers }
-                : { copy: outcome.copy, assumptions: outcome.assumptions, lock: map!.written.path, report: map!.report, entries: map!.written.lock.entries, ...map!.result },
+                ? { copy: outcome.copy, assumptions: outcome.assumptions, ...(outcome.saved ? { saved: outcome.saved } : {}), changes: check.changes, open: check.open, fixed: check.fixed, untried: check.untried, exit: check.exit, ...(check.result.gone ? { gone: check.result.gone } : {}), ...(check.result.kept ? { kept: check.result.kept } : {}), ...(check.result.unanswered ? { unanswered: check.result.unanswered } : {}), ...unsureOf(check.result), report: check.report, leftovers: check.result.leftovers }
+                : { copy: outcome.copy, assumptions: outcome.assumptions, lock: map!.written.path, report: map!.report, entries: map!.written.lock.entries, ...map!.result, ...unsureOf(map!.result) },
               null,
               2,
             )
@@ -152,7 +152,7 @@ program
     console.log(
       redact(
         opts.json
-          ? JSON.stringify({ saved: outcome.saved, lock: outcome.written.path, report: outcome.report, entries: outcome.written.lock.entries, ...outcome.result }, null, 2)
+          ? JSON.stringify({ saved: outcome.saved, lock: outcome.written.path, report: outcome.report, entries: outcome.written.lock.entries, ...outcome.result, ...unsureOf(outcome.result) }, null, 2)
           : formatMap(outcome),
       ),
     );
@@ -183,6 +183,7 @@ program
       ...(run.gone ? { gone: run.gone } : {}),
       ...(run.kept ? { kept: run.kept } : {}),
       ...(run.unanswered ? { unanswered: run.unanswered } : {}),
+      ...unsureOf(run),
       changes: rest.changes.map((c) => ({ ...c, sentence: sentence(c.entry) })),
       open: rest.open.map((e) => ({ ...e, sentence: sentence(e) })),
     };

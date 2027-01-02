@@ -180,6 +180,13 @@ describe("sentinly contribute", () => {
     expect(text).toMatch(/Unsure: no hole proved for sure\n\n1 action Sentinly is unsure about, because it saw nobody it signed in as get through\. There may be a hole in it\n {2}- POST \/notes\/\{id\}\/sticker: Sentinly couldn't work out what it expects\n/);
   });
 
+  it("nor when nothing says whose account a sign-in link opened", async () => {
+    const t = setUp();
+    const text = formatContribute(await t.go({ yes: true, runs: (_repo, use) => use(async () => ({ ...tested([]), result: { ...tested([]).result, whoseUnknown: true } }) as Tested) }));
+    expect(text).toContain("Unsure: no hole proved for sure");
+    expect(text).not.toContain("No holes found");
+  });
+
   it("nor when nobody got through an action, its owner included", async () => {
     const sticker = "POST /api/notes/{id}/sticker";
     const t = (over: object) => ({ action: sticker, role: "user", target: "own", pass: "main", status: 400, result: "rejected", ...over });

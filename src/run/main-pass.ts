@@ -9,8 +9,10 @@ import type { LoadedConfig } from "../config/load.js";
 import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl, RequestError, sayDepth, whyUnread, type HttpResponse } from "../http.js";
 import type { Journal } from "./journal.js";
+import { snippet } from "../secrets.js";
+import { otherValues } from "../actions/other-values.js";
 import { fillDays, otherDays } from "../actions/sample-date.js";
-import { ANY_PAGE, TOO_DEEP, WHOSE_UNKNOWN, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
+import { ANY_PAGE, NOTHING_SEEN, TOO_DEEP, WHOSE_UNKNOWN, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, givesBack, isPulse, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
 import { AN_ID, classify, comparedFields, compareRecord, differences, fieldsOf, findLeaks, holdsOf, isObject, tookIt, topOf, unwrap, type Beside, type Marked, type ReadBack, type Try, type TryRequest, type Unanswered } from "./results.js";
 import { ACCOUNT, movedToNow, Things, type GotFields } from "./things.js";
@@ -252,7 +254,7 @@ export class MainPass {
     if (!change) answer = await this.onOtherDays(res, answer, () => ((body = fill()), send()));
     if (!answer || answer.status >= 500) this.lose(resource, owner.label);
     if (!answer || answer.status < 200 || answer.status > 299) {
-      this.log(`  couldn't create ${resource} as ${owner.label}: ${answer ? answer.status : `${res.create} got no answer, ${unanswered}`}`);
+      this.log(`  couldn't create ${resource} as ${owner.label}: ${answer ? `${answer.status} ${snippet(answer.text)}`.trim() : `${res.create} got no answer, ${unanswered}`}`);
       return undefined;
     }
     const id = readId(answer.json, res.id_field, [resource]);
@@ -281,20 +283,26 @@ export class MainPass {
    * with others, and what the app takes stays in `of` for the rest of the run. Once for each body.
    */
   private async onOtherDays(of: { body?: unknown }, refused: HttpResponse | undefined, again: () => Promise<HttpResponse | undefined>): Promise<HttpResponse | undefined> {
-    const badBody = (a: HttpResponse | undefined) => a?.status === 400 || a?.status === 422;
-    if (!badBody(refused) || this.daysRefused.has(of)) return refused;
+    // 409 is for a duplicate, and for a day that's closed or full. Which one it is, only another day can tell.
+    const maybeTheDay = (a: HttpResponse | undefined) => a?.status === 400 || a?.status === 409 || a?.status === 422;
+    if (!maybeTheDay(refused) || this.daysRefused.has(of)) return refused;
     const was = of.body;
+    let [told, toldFor] = [refused, was];
     for (const other of otherDays(was, this.dayTaken)) {
       of.body = other.body;
       const answer = await again();
-      if (badBody(answer)) continue;
+      if (maybeTheDay(answer)) {
+        // The first day was refused for what it is, and this one got as far as a conflict: that's the reason.
+        if (answer!.status === 409 && told!.status !== 409) [told, toldFor] = [answer, other.body];
+        continue;
+      }
       if (answer && answer.status >= 200 && answer.status <= 299) this.dayTaken = other.days;
       else of.body = was;
       return answer;
     }
-    of.body = was;
+    of.body = toldFor;
     this.daysRefused.add(of);
-    return refused;
+    return told;
   }
 
   async createAll(): Promise<void> {
@@ -1244,12 +1252,29 @@ export class MainPass {
       status = answer?.status;
       if (answer && status! >= 200 && status! <= 299) for (const s of secretsIn(answer.json)) this.noteOf(s, this.recordOwner(owner).label, action);
       // A delete, or a new value for a field, that did nothing isn't "nothing to change": it didn't work.
-      if (answer && classifyAnswer(answer, this.config.denied_when) === "allowed" && before && action.method !== "DELETE" && !comparedFields(before.json, body).asked) {
-        if ((await this.compared(target, before, await this.lookAt(target), body)) === "unchanged") this.ownerNoEffect.add(key);
+      if (answer && classifyAnswer(answer, this.config.denied_when) === "allowed" && before && action.method !== "DELETE" && (await this.compared(target, before, await this.lookAt(target), body)) === "unchanged") {
+        if (!(await this.withOtherValues(action, owner.label, target, path)) && !comparedFields(before.json, body).asked) this.ownerNoEffect.add(key);
       }
     }
     this.ownerStatus.set(key, status);
     return status;
+  }
+
+  /**
+   * An edit that sends what the record already has can't show that it did anything. So its owner sends it with another
+   * value, and what then changes the record is what everybody sends for the rest of the run.
+   */
+  private async withOtherValues(action: FoundAction, owner: string, rec: RecordRef, path: string): Promise<boolean> {
+    for (const other of otherValues(action.body, action.bodySchema)) {
+      const before = await this.lookAt(rec);
+      const body = fillValue(other, { marker: this.writeMarker(owner) });
+      const answer = await this.send(this.sessions.get(owner), action.method, path, body);
+      if (!answer || answer.status >= 500 || answer.status === 429) return false;
+      if (classifyAnswer(answer, this.config.denied_when) !== "allowed" || (await this.compared(rec, before, await this.lookAt(rec), body)) !== "changed") continue;
+      action.body = other;
+      return true;
+    }
+    return false;
   }
 
   async tryRecordAction(action: FoundAction): Promise<void> {
@@ -1348,22 +1373,91 @@ export class MainPass {
         });
         return { answer, at };
       };
-      const first = await send();
-      await this.onOtherDays(action, first.answer, async () => {
-        const { answer } = await send();
-        // Only the last one counts: the day the app refused was Sentinly's mistake.
-        if (answer) this.tries.splice(first.at, this.tries.length - 1 - first.at);
-        return answer;
+      const sent = [await send()];
+      const counts = await this.onOtherDays(action, sent[0]!.answer, async () => {
+        const next = await send();
+        sent.push(next);
+        return next.answer;
       });
+      // Only one of them counts: the days the app refused were Sentinly's mistake.
+      if (counts && sent.length > 1) {
+        const [from, which] = [sent[0]!.at, sent.findIndex((s) => s.answer === counts)];
+        this.tries.splice(from, this.tries.length - from, ...this.tries.slice(sent[which]!.at, sent[which + 1]?.at));
+      }
     }
   }
 
   /** Send a write that isn't about one of the caller's records, and note what it did to anything there is. */
-  private async watched(caller: Caller, action: FoundAction, send: () => Promise<{ entry: Try }>): Promise<void> {
+  private async watched(caller: Caller, action: FoundAction, send: () => Promise<{ entry: Try; answer: HttpResponse | undefined }>): Promise<void> {
     const others = caller && this.keepAnswers && this.isWrite(action) ? await this.watch(this.recordOwner(caller).label) : undefined;
-    const { entry } = await send();
+    const changed = !caller && isPulse(action.method, action.path) ? await this.lookAround() : undefined;
+    const { entry, answer } = await send();
+    // What it says it made, it made.
+    if (changed && answer && entry.result === "allowed" && entry.status !== 201 && !entry.leaks.length && !entry.exposed && !(await changed()) && !(await this.takesSomething(entry.request, answer))) this.addNote(entry, NOTHING_SEEN);
     const did = entry.result === "allowed" ? await others?.() : undefined;
     if (did?.length) entry.beside = did;
+  }
+
+  /**
+   * Does a write to an address like /status need to be given something, or does it give something new back? Then it's
+   * there to keep what it's sent, also when that shows nowhere. Sent again with nothing in it, to know.
+   */
+  private async takesSomething(sent: TryRequest, answer: HttpResponse): Promise<boolean> {
+    const [path, query] = sent.path.split("?") as [string, string?];
+    const empty = sent.body === undefined ? undefined : {};
+    const bare = await this.send(undefined, sent.method, path, empty);
+    const filledIn = query !== undefined || (isObject(sent.body) ? Object.keys(sent.body).length > 0 : sent.body !== undefined);
+    if (filledIn && bare && bare.status !== 429 && classifyAnswer(bare, this.config.denied_when) !== "allowed") return true;
+    return givesBack(answer, [sent.body, Object.fromEntries(new URLSearchParams(query))], bare);
+  }
+
+  /**
+   * Look at all there is to see: two accounts and a record of each kind of theirs, and the pages with nothing to fill
+   * in, signed in and signed out. Then again after a write, to know if it did anything. What changes by itself, like
+   * a clock or a counter of requests, doesn't count. Whatever was sent before may have taken the records, so then
+   * there are new ones.
+   */
+  private async lookAround(): Promise<() => Promise<boolean>> {
+    const looks: Look[] = [];
+    const ok = (a: Awaited<ReturnType<Look>>) => a !== undefined && a.status >= 200 && a.status <= 299;
+    const [me] = this.accounts.filter((a) => !a.keyOf);
+    for (const label of me ? [me.label, this.another(me.label)?.label] : []) {
+      const who = label === undefined ? undefined : this.sessions.get(label);
+      if (!who) continue;
+      for (const resource of resourceOrder(this.config)) {
+        const main = this.mainRecord(resource, who.label);
+        const rec = main && ok(await this.lookAt(main)) ? main : await this.createRecord(resource, who, true);
+        if (rec) looks.push(() => this.lookAt(rec));
+      }
+      looks.push(() => this.lookAtAccount(who.label));
+    }
+    const pages = this.actions.filter((a) => a.kind === "plain" && a.method === "GET" && !a.requiredQuery?.length && !a.path.includes("?") && !/(log|sign)-?_?(out|off)/i.test(a.path));
+    for (const { path } of pages.slice(0, 15)) {
+      for (const who of [undefined, me && this.sessions.get(me.label)]) {
+        looks.push(async () => {
+          const a = await this.send(who, "GET", path);
+          return a && { status: a.status, json: a.json ?? pageOf(a) };
+        });
+      }
+    }
+    const all = async () => {
+      const out: unknown[] = [];
+      for (const look of looks) {
+        const a = await look();
+        out.push(a?.status === 429 ? undefined : a);
+      }
+      return out;
+    };
+    const fields = (was: unknown, is: unknown) => (was === undefined || is === undefined ? [] : differences(was, is).filter((d) => !movedToNow(d.field, d.was, d.is)).map((d) => d.field));
+    const [first, before] = [await all(), await all()];
+    return async () => {
+      const after = await all();
+      const did = before.map((was, i) => fields(was, after[i]).filter((f) => !fields(first[i], was).includes(f)));
+      if (!did.some((d) => d.length)) return false;
+      // Slower than that, like a job that gets on with its work: then it goes on changing.
+      const later = await all();
+      return did.some((d, i) => d.some((f) => !fields(after[i], later[i]).includes(f)));
+    };
   }
 
   /** Profile values for every account, from answers to plain reads like GET /api/me. */

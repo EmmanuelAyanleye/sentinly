@@ -17,6 +17,7 @@ import { writeReport } from "../report/write.js";
 import { runMainPass, type RunResult } from "../run/engine.js";
 import { runFirebase } from "../firebase/check.js";
 import { copyLimits, withCopy } from "../copy/run.js";
+import { WHOSE_NOT_SAID } from "../auth/whose.js";
 import { ensureGitignore } from "../run/store.js";
 import { saveRun } from "../run/store.js";
 import { ME } from "../version.js";
@@ -63,6 +64,9 @@ export interface CheckOutcome {
   /** What Sentinly worked out by itself, and who has checked it. */
   assumptions: Assumption[];
 }
+
+/** What JSON says of a run that can't tell whose account was whose, so nobody takes an empty list for a clean one. */
+export const unsureOf = (run: Pick<RunResult, "whoseUnknown">): { whoseUnknown?: true; unsure?: string[] } => (run.whoseUnknown ? { whoseUnknown: true, unsure: [WHOSE_NOT_SAID] } : {});
 
 /** Run the app and build its entries, saving the raw results. Shared by map, check and replay. */
 export async function runAndBuild(loaded: LoadedConfig, options: RunOptionsBase & { keepAnswers?: boolean; again?: Sent[]; save?: boolean; old?: Lock }) {

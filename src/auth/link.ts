@@ -5,6 +5,7 @@ import type { AuthConfig } from "../config/schema.js";
 import type { HttpResponse } from "../http.js";
 import { plain } from "../said.js";
 import { rememberSecret } from "../secrets.js";
+import { isTestEmail } from "./test-email.js";
 
 /** What the copy prints, from a point on. */
 export interface Printed {
@@ -38,8 +39,38 @@ export function linkTokens(text: string): Array<{ token: string; at: number }> {
   return out;
 }
 
-/** Send what makes the app print a link, and wait for that link. No token when none came. */
-export async function askForLink(printed: Printed, email: string, send: () => Promise<HttpResponse>, waitMs = 5_000): Promise<{ res: HttpResponse; token?: string }> {
+const ADDRESS = /[\w.+-]+@[\w-]+(?:\.[\w-]+)+/g;
+/** Before an address: what makes it the one a message goes to. "to: a@b.c", "Sign-in link for a@b.c". */
+const SENT_TO = /\b(to|for|recipients?|link)\b[^\n@]{0,40}$/i;
+/** A line about a request or a query. The address in it is what was asked, and says nothing about the link. */
+const A_REQUEST = /\b(GET|POST|PUT|PATCH)\s+\/|\b(select|insert|update)\s.*\b(from|into|set)\b|\bparam(eter)?s?\b/i;
+/** From the address to the link, at most: a whole e-mail may be printed in between. */
+const BESIDE = 2_000;
+
+/** Did the app itself say this link is for that address: on the same line, or above it as who the message goes to? */
+function isFor(text: string, link: { token: string; at: number }, email: string): boolean {
+  const start = text.lastIndexOf("\n", link.at) + 1;
+  const end = (text.indexOf("\n", link.at) + 1 || text.length + 1) - 1;
+  // The same link may be there twice, as a button and written out.
+  const others = linkTokens(text).filter((l) => l.token !== link.token).map((l) => l.at);
+  if (others.some((at) => at >= start && at < end)) return false;
+  const named = [...text.slice(start, end).replaceAll(/%40/gi, "@").replaceAll(/%2B/gi, "+").matchAll(ADDRESS)].map((m) => m[0]);
+  if (!named.some(isTestEmail)) {
+    // Back to the link before this one, which has an address of its own.
+    const from = Math.max(0, link.at - BESIDE, ...others.filter((at) => at < start).map((at) => text.indexOf("\n", at) + 1));
+    for (const line of text.slice(from, start).split("\n")) {
+      if (!A_REQUEST.test(line)) named.push(...[...line.matchAll(ADDRESS)].filter((m) => SENT_TO.test(line.slice(0, m.index))).map((m) => m[0]));
+    }
+  }
+  const people = new Set(named.filter(isTestEmail).map((a) => a.toLowerCase()));
+  return people.size === 1 && people.has(email.toLowerCase());
+}
+
+/**
+ * Send what makes the app print a link, and wait for that link. No token when none came.
+ * `named`: the app printed it beside that address.
+ */
+export async function askForLink(printed: Printed, email: string, send: () => Promise<HttpResponse>, waitMs = 5_000): Promise<{ res: HttpResponse; token?: string; named?: true }> {
   let state = states.get(printed);
   if (!state) states.set(printed, (state = { last: Promise.resolve(), seen: new Set() }));
   const { seen, last } = state;
@@ -65,7 +96,7 @@ export async function askForLink(printed: Printed, email: string, send: () => Pr
           seen.add(l.token);
           rememberSecret(l.token);
         }
-        return { res, token: found.token };
+        return { res, token: found.token, ...(isFor(text, found, email) ? { named: true as const } : {}) };
       }
       if (Date.now() > until) return { res };
     }

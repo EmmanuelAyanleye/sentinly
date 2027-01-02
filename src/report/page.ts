@@ -1,6 +1,6 @@
 // report.html: one self-contained page with the results built in. No server,
 // no outside scripts or fonts, readable on a phone (build spec, "Report page").
-import { WHOSE_NOT_SAID } from "../auth/whose.js";
+import { WHOSE_NO_VERDICT, WHOSE_NOT_SAID } from "../auth/whose.js";
 import { sayGone, sayKept, sayUnanswered } from "../copy/run.js";
 import { isUnplaced } from "../actions/types.js";
 import type { ProjectName } from "./project.js";
@@ -8,9 +8,9 @@ import type { Assumption } from "../config/assumptions.js";
 import { NO_EFFECT, showedNothing, type LockEntry } from "../lock/entries.js";
 import type { Lock } from "../lock/file.js";
 import type { RunResult } from "../run/engine.js";
-import type { Try } from "../run/results.js";
+import { withoutTheirId, type Try } from "../run/results.js";
 import { groupFindings, together, withNothingShown, withoutEffect, withTooDeep } from "./findings.js";
-import { checkedText, hint, ruleAt, ruleSentence, sentence } from "./hints.js";
+import { listed, checkedText, hint, ruleAt, ruleSentence, sentence } from "./hints.js";
 import { ME } from "../version.js";
 
 export const FEEDBACK_URL = "https://github.com/EmmanuelAyanleye/sentinly/issues/new";
@@ -158,12 +158,15 @@ export function renderReport({ run, lock, project, command = ME, review, framewo
   const short = run.gone ? "the app stopped answering before the end" : run.unanswered?.length ? `${run.unanswered.length} request${run.unanswered.length === 1 ? "" : "s"} got no answer` : "";
   const verdictLine = groups.length
     ? `${groups.length} finding${groups.length === 1 ? "" : "s"} to fix${short ? `, and ${short}` : ""}`
+    : run.whoseUnknown
+      ? WHOSE_NO_VERDICT
     : short
       ? `Nothing looks risky so far, but ${short}`
     : leaning
       ? "Nothing looks risky, if Sentinly's guesses are right"
       : "Nothing looks risky";
   const unplaced = run.skipped.filter((s) => isUnplaced(s.reason)).length;
+  const noId = withoutTheirId(run.tries);
   const assumptionRows = assumptions.map((a) => {
     const results = (n: number) => `${n} result${n === 1 ? "" : "s"}`;
     const decided = a.kind === "public" ? (a.decided ? "Public on purpose" : "Not public") : a.kind === "shared" ? (a.decided ? "For everyone signed in" : "Not for everyone signed in") : a.decided ? "May see and change other people's things" : "Only their own things";
@@ -464,7 +467,7 @@ ${review ? '<div class="reviewbar">Review mode: mark each entry Expected or Wron
     </div>
     <div class="headline">
       <div>
-        <div class="verdict ${groups.length ? "bad" : short ? "part" : "ok"}"><i></i>${esc(verdictLine)}</div>${guesses.length ? `<a class="verdict" href="#assumptions"><i></i>${guesses.length} guess${guesses.length === 1 ? "" : "es"} to check${unsure ? `, ${unsure} unsure` : ""}</a>` : ""}
+        <div class="verdict ${groups.length ? "bad" : short || run.whoseUnknown ? "part" : "ok"}"><i></i>${esc(verdictLine)}</div>${guesses.length ? `<a class="verdict" href="#assumptions"><i></i>${guesses.length} guess${guesses.length === 1 ? "" : "es"} to check${unsure ? `, ${unsure} unsure` : ""}</a>` : ""}
         <h1>Who can do what in ${project ? `<span class="project">${esc(project.name)}</span>` : "your app"}</h1>
         <p>Sentinly signed in as every kind of user, ${run.gone ? "tried actions on their own and others' records until the app stopped answering" : "tried every action on their own and others' records"}, and wrote down what got through.</p>
       </div>
@@ -511,9 +514,11 @@ ${
 <ol class="findings" id="findinglist">
 ${findingCards.join("\n")}
 </ol>`
+    : run.whoseUnknown
+      ? `<div class="empty">${esc(WHOSE_NO_VERDICT)}. ${esc(WHOSE_NOT_SAID)}</div>`
     : short
       ? `<div class="empty">Nothing looks risky so far, but this run isn't complete: ${esc(short)}. ${run.gone ? "What came after that wasn't tried." : "Sentinly can't tell what that did."} It's under “Not checked”.${unplaced ? ` ${unplaced} of your routes ${unplaced === 1 ? "wasn't" : "weren't"} tried either.` : ""}</div>`
-      : `<div class="empty">Nothing looks risky. Every red rule passed.${unplaced ? ` But ${unplaced} of your routes ${unplaced === 1 ? "wasn't" : "weren't"} tried, as Sentinly can't tell where ${unplaced === 1 ? "it is" : "they are"}. They're under “Not tried”, with how to have them tried.` : ""}</div>`
+      : `<div class="empty">Nothing looks risky. Every red rule passed.${unplaced ? ` But ${unplaced} of your routes ${unplaced === 1 ? "wasn't" : "weren't"} tried, as Sentinly can't tell where ${unplaced === 1 ? "it is" : "they are"}. They're under “Not tried”, with how to have them tried.` : ""}${noId.length ? ` But nobody was tried on somebody else's record with ${listed(noId.map((a) => `<code>${esc(a)}</code>`))}, as Sentinly couldn't find out which ID is whose. Try ${noId.length === 1 ? "it" : "them"} by hand.` : ""}</div>`
 }
 </div></section>
 

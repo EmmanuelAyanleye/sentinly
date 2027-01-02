@@ -21,7 +21,7 @@ import { ContributeError, NotStartedError, printOf, repoAt, stepsFor, type Repo 
 import { folderFor, readResults, RESULTS, saveBeside, saveResults } from "../contribute/store.js";
 import type { Tested } from "../contribute/test.js";
 import { clean } from "../contribute/text.js";
-import { isUnsure, untriedIn, type Untried } from "../contribute/unsure.js";
+import { firstAccountIn, isUnsure, untriedIn, type FirstAccount, type Untried } from "../contribute/unsure.js";
 import { functionFolders } from "../firebase/project.js";
 import { plain } from "../said.js";
 import { sayNothingShown } from "../report/findings.js";
@@ -113,7 +113,7 @@ async function scan({ repo, results, files, what, docker, input, hooks, test, ba
   const first = await test(input, hooks);
   log("Trying it all again on a fresh copy, to be sure");
   const second = await test({ config: first.config, yes: true }, { log: detail, detail });
-  const known = { rules, install: what.firebase ? [] : installFor(stepsFor(files, what.folder)), placeOf: what.firebase ? () => undefined : placesIn(files, what.folder) };
+  const known = { ...(what.firebase ? {} : { first: firstAccountIn(files, what.folder, first.config) }), rules, install: what.firebase ? [] : installFor(stepsFor(files, what.folder)), placeOf: what.firebase ? () => undefined : placesIn(files, what.folder) };
   const how = { ...(options.start ? { start: options.start } : {}), ...(options.folder ? { folder: options.folder } : {}) };
   const about = () => (what.firebase ? { ways: JOB_WAYS, shape: JOB_SHAPE, words: wordsOf(second), always: RULES_AND_FUNCTIONS(functionFolders(files)) } : { ways: API_WAYS, shape: API_SHAPE, words: wordsOf(second), always: PACKAGE });
   const ideas = help?.files.size ? await ideasFor(help.ai, whatWasSeen(first, second), about(), help.files) : [];
@@ -151,7 +151,7 @@ function sayAbout(looked: Looked): string[] {
 /** What both runs showed. A token is something other websites don't get sent along, and a cookie is. */
 export const proofOf = (first: Tested, second: Tested, doubts?: Set<string>): Proof => prove(first.lock.entries, second.lock.entries, second.assumptions, (parse(first.config) as { auth?: { type?: string } } | null)?.auth?.type !== "cookie", doubts);
 
-async function finish(repo: Repo, files: string, folder: string, docker: boolean, { first, second, also, ideaKeys, jobs = [] }: Further & { jobs?: SavedJob[] }, known: Pick<Parameters<typeof reportOn>[0], "install" | "placeOf" | "rules">, tested: Pick<ContributeOutcome, "print" | "how" | "ideas">, github: GitHubOptions): Promise<ContributeOutcome> {
+async function finish(repo: Repo, files: string, folder: string, docker: boolean, { first, second, also, ideaKeys, jobs = [] }: Further & { jobs?: SavedJob[] }, known: Pick<Parameters<typeof reportOn>[0], "install" | "placeOf" | "rules"> & { first?: FirstAccount }, tested: Pick<ContributeOutcome, "print" | "how" | "ideas">, github: GitHubOptions): Promise<ContributeOutcome> {
   const proof = clean(proofOf(first, second, also?.doubts));
   const { result } = second;
   const findings = [...proof.holes, ...proof.unsettled, ...proof.looks];
@@ -176,7 +176,7 @@ async function finish(repo: Repo, files: string, folder: string, docker: boolean
     ...(first.result.gone || result.gone ? { gone: clean((first.result.gone ?? result.gone)!) } : {}),
     ...(first.result.whoseUnknown || result.whoseUnknown ? { whoseUnknown: true as const } : {}),
     // An AI's body that got nothing isn't a sign that the action is safe: there may be others.
-    untried: clean(untriedIn(result).filter((u) => !silent.has(`${u.action}: ${u.why}`)).map((u) => (tested.ideas?.tried.some((t) => t.result === "nothing" && t.action === u.action) ? { ...u, why: "only a body from the AI was tried, and nothing came of that one" } : u))),
+    untried: clean(untriedIn(result, known.first).filter((u) => !silent.has(`${u.action}: ${u.why}`)).map((u) => (tested.ideas?.tried.some((t) => t.result === "nothing" && t.action === u.action) ? { ...u, why: "only a body from the AI was tried, and nothing came of that one" } : u))),
     limits: [...clean(sayNothingShown(second.lock.entries, false)), ...copyLimits({ ...result, unanswered: [], ...(first.result.gone ? { gone: first.result.gone } : {}) }).map(forContribute)],
     rules: clean(known.rules),
     reports,

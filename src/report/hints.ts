@@ -225,6 +225,7 @@ function hintFor(e: LockEntry, why: string): string {
   if (/only .* may use it/.test(why)) return "Check the caller's role or plan inside this action before doing anything.";
   if (/another organisation/.test(why)) return "Scope every lookup to the signed-in user's organisation (for example WHERE org_id = ?), for staff and admins too.";
   if (/signed out can write/.test(why)) return "Require sign-in on this action.";
+  if (/did nothing Sentinly could see/.test(why)) return "If it only says that the app is up, leave it. If it does anything else, require sign-in.";
   if (/another account's record/.test(why)) return "Load the record, then compare its owner with the signed-in user, and answer 404 when they differ, unless the role may act on others' records.";
   if (/data back/.test(why)) {
     const fields = closedFields(e);
