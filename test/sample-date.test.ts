@@ -183,7 +183,7 @@ describe("an app that answers 409 to some days", () => {
     const dir = smallApp(VISITS("409, {}"));
     await runAuto({ cwd: dir, env: {}, yes: true });
     const file = join(dir, "src/main.js");
-    const refuse = `globalThis.asked = (globalThis.asked ?? 0) + 1;\n  ${tooFar}\n  return res.json(409, { error: "This visit already exists, try " + asked });\n`;
+    const refuse = `globalThis.asked = (globalThis.asked ?? 0) + 1;\n  if (asked > 7 && req.url === "/visits") return res.json(418, { error: "Asked over and over" });\n  ${tooFar}\n  return res.json(409, { error: "This visit already exists, try " + asked });\n`;
     writeFileSync(file, readFileSync(file, "utf8").replaceAll("  if ([0, 6]", `  ${refuse}  if ([0, 6]`));
     const lines: string[] = [];
     const out = await runAuto({ cwd: dir, env: {}, detail: (l) => void lines.push(l) });

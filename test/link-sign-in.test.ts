@@ -356,6 +356,11 @@ describe("asking the app whose account it is", () => {
     expect(await ask({ "/newest": [{ email: me.email }, { email: me.email }] })).toBeUndefined();
     expect(await ask({ "/account": [{ email: other }, { email: other }] })).toBeUndefined();
   });
+  it("can't tell when the account's own page names somebody else and only another page names them", async () => {
+    expect(await ask({ "/me": [{ email: other }, undefined], "/dashboard": [{ email: me.email }, undefined] })).toBeUndefined();
+    expect(await ask({ "/account": [{ email: other }, undefined], "/me": [{ email: me.email }, undefined] })).toBe("theirs");
+    expect(await ask({ "/dashboard": [{ email: me.email }, undefined] })).toBe("theirs");
+  });
 });
 
 describe("auth.link and a made-up CSRF value", () => {
