@@ -11,7 +11,7 @@ actions:
 resources:
   bookings:
     create: POST /api/bookings
-    body: { date: "2027-01-10", seats: 2, note: "{marker}" }
+    body: { date: "{in_25_days}", seats: 2, note: "{marker}" }
     routes:
       - GET /api/bookings/{id}
       - PATCH /api/bookings/{id}

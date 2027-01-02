@@ -2,7 +2,7 @@
 
 `npx sentinly init` writes this file, and a framework helper fills all of it in. This page lists every key, for checking the guesses and filling the blanks. `npx sentinly doctor` checks the result.
 
-Values in `${NAME}` come from environment variables, so passwords don't sit in the file. `{email}`, `{password}`, `{role}`, `{user_id}`, `{org_id}` and `{marker}` are filled in by Sentinly, and `{unique}` is different every time, for fields the app keeps unique, like a user's email.
+Values in `${NAME}` come from environment variables, so passwords don't sit in the file. `{email}`, `{password}`, `{role}`, `{user_id}`, `{org_id}` and `{marker}` are filled in by Sentinly, and `{unique}` is different every time, for fields the app keeps unique, like a user's email. `{in_25_days}` is the day it is 25 days from now, like 2031-05-27, and any number of days works. If your app refuses that day, Sentinly tries others: 6 days and 1 day ahead, then 80, 170 and 300.
 
 Actions are written `METHOD /path`, like `PATCH /api/bookings/{id}`. Any spelling of a placeholder matches (`{id}`, `{booking_id}`).
 
@@ -17,7 +17,7 @@ actions:
 resources:
   bookings:
     create: POST /api/bookings
-    body: { date: "2027-01-10", seats: 2, note: "{marker}" }
+    body: { date: "{in_25_days}", seats: 2, note: "{marker}" }
     routes: [GET /api/bookings/{id}, PATCH /api/bookings/{id}, DELETE /api/bookings/{id}]
 auth:
   type: token

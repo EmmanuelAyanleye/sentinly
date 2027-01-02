@@ -66,6 +66,17 @@ jobs:
           for i in $(seq 1 30); do curl -sf http://127.0.0.1:8001/health && exit 0; sleep 1; done
           cat server.log; exit 1
       - run: python scripts/check_holes.py http://127.0.0.1:8001
+      # The helper that reads a Django project, on the real one. The test job has no Django, so there it's skipped.
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+        working-directory: .
+      - run: npx vitest run test/django-helper.test.ts
+        working-directory: .
+        env:
+          SENTINLY_TEST_DJANGO: "1"
 
   # The single-file download, used the way a Python developer would: in a Python
   # container with no Node, on the FastAPI demo, from init to a finished map.
