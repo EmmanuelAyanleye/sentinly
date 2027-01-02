@@ -76,6 +76,26 @@ export const WHOSE_UNKNOWN = "whose_unknown";
 export const NOTHING_SEEN = "nothing_seen";
 /** POST /health and the like, and nothing more to the path: most only say that the app is up. */
 export const isPulse = (method: string, path: string): boolean => method === "POST" && /^(\/(api|v\d+))*\/(healthz?|ping|status)\/?$/i.test(path.split("?")[0]!);
+/** Ids of the request itself, which an app gives to every one. */
+const OF_THE_REQUEST = /^(x_?)?(request|req|trace|span|correlation|transaction|session|process|instance|host|build|deployment)_?(id|uuid)$/i;
+/** Everything in some JSON with its name. What's in a list goes by the list's. */
+function* leaves(json: unknown, name = ""): Generator<[string, string | number | boolean]> {
+  if (Array.isArray(json)) for (const v of json) yield* leaves(v, name);
+  else if (json !== null && typeof json === "object") for (const [k, v] of Object.entries(json)) yield* leaves(v, k);
+  else if (["string", "number", "boolean"].includes(typeof json)) yield [name, json as string | number | boolean];
+}
+/**
+ * Does an answer have a new id in it, or what was sent? One that only says the app is up has neither.
+ * `bare`: what the same request without anything in it got, as what's in there too isn't new.
+ */
+export function givesBack(answer: HttpResponse, sent: unknown, bare: HttpResponse | undefined): boolean {
+  const had = new Set([...leaves(bare?.json)].map((l) => JSON.stringify(l)));
+  const fresh = [...leaves(answer.json)].filter((l) => !had.has(JSON.stringify(l)));
+  if (fresh.some(([name]) => /^(_?id|uuid|guid|[a-z]\w*(Id|_id|Uuid|_uuid))$/.test(name) && !OF_THE_REQUEST.test(name))) return true;
+  const was = [...leaves(sent)];
+  // A marker of Sentinly's can be anywhere. A short word or a number only counts where it has the same name.
+  return was.some(([name, v]) => (typeof v === "string" && v.length > 8 && answer.text.includes(v) && !bare?.text.includes(v)) || fresh.some(([k, is]) => k === name && is === v));
+}
 /** Why a 200 with nothing of anybody else's in it counts as a no. */
 export const SAME_AS_NONE = "the same answer as for an id that doesn't exist";
 /** Why a try that got a page counts as refused: any address gets that one. */

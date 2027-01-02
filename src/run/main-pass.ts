@@ -12,7 +12,7 @@ import type { Journal } from "./journal.js";
 import { snippet } from "../secrets.js";
 import { otherValues } from "../actions/other-values.js";
 import { fillDays, otherDays } from "../actions/sample-date.js";
-import { ANY_PAGE, NOTHING_SEEN, TOO_DEEP, WHOSE_UNKNOWN, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, isPulse, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
+import { ANY_PAGE, NOTHING_SEEN, TOO_DEEP, WHOSE_UNKNOWN, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, givesBack, isPulse, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
 import { AN_ID, classify, comparedFields, compareRecord, differences, fieldsOf, findLeaks, holdsOf, isObject, tookIt, topOf, unwrap, type Beside, type Marked, type ReadBack, type Try, type TryRequest, type Unanswered } from "./results.js";
 import { ACCOUNT, movedToNow, Things, type GotFields } from "./things.js";
@@ -1388,14 +1388,27 @@ export class MainPass {
   }
 
   /** Send a write that isn't about one of the caller's records, and note what it did to anything there is. */
-  private async watched(caller: Caller, action: FoundAction, send: () => Promise<{ entry: Try }>): Promise<void> {
+  private async watched(caller: Caller, action: FoundAction, send: () => Promise<{ entry: Try; answer: HttpResponse | undefined }>): Promise<void> {
     const others = caller && this.keepAnswers && this.isWrite(action) ? await this.watch(this.recordOwner(caller).label) : undefined;
     const changed = !caller && isPulse(action.method, action.path) ? await this.lookAround() : undefined;
-    const { entry } = await send();
+    const { entry, answer } = await send();
     // What it says it made, it made.
-    if (changed && entry.result === "allowed" && entry.status !== 201 && !entry.leaks.length && !entry.exposed && !(await changed())) this.addNote(entry, NOTHING_SEEN);
+    if (changed && answer && entry.result === "allowed" && entry.status !== 201 && !entry.leaks.length && !entry.exposed && !(await changed()) && !(await this.takesSomething(entry.request, answer))) this.addNote(entry, NOTHING_SEEN);
     const did = entry.result === "allowed" ? await others?.() : undefined;
     if (did?.length) entry.beside = did;
+  }
+
+  /**
+   * Does a write to an address like /status need to be given something, or does it give something new back? Then it's
+   * there to keep what it's sent, also when that shows nowhere. Sent again with nothing in it, to know.
+   */
+  private async takesSomething(sent: TryRequest, answer: HttpResponse): Promise<boolean> {
+    const [path, query] = sent.path.split("?") as [string, string?];
+    const empty = sent.body === undefined ? undefined : {};
+    const bare = await this.send(undefined, sent.method, path, empty);
+    const filledIn = query !== undefined || (isObject(sent.body) ? Object.keys(sent.body).length > 0 : sent.body !== undefined);
+    if (filledIn && bare && bare.status !== 429 && classifyAnswer(bare, this.config.denied_when) !== "allowed") return true;
+    return givesBack(answer, [sent.body, Object.fromEntries(new URLSearchParams(query))], bare);
   }
 
   /**

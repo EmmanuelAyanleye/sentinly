@@ -44,6 +44,26 @@ describe("a write to /health or /ping by somebody signed out", () => {
     const { entries } = await run(`app.post("/status", (req, res) => res.json(200, { last: tasks }));`);
     expect(entries.find((e) => e.action === "POST /status")).toMatchObject({ colour: "red", why: expect.stringContaining("signed out gets an account's data back") });
   });
+  const NEEDS = 'const { text } = req.body; if (typeof text !== "string" || !text) return res.json(400, { error: "text is needed" }); kept.push(text);';
+  it.each([
+    ["needs a field, and gives it back with a new id", "/api/status", `${NEEDS} res.json(200, { id: String(Math.random()), text });`],
+    ["needs a field, and only says it's fine", "/status", `${NEEDS} res.json(200, { ok: true });`],
+    ["needs a field, and falls over without it", "/status", "kept.push(req.body.text.trim()); res.json(200, { ok: true });"],
+    ["gives back what it was sent, and needs nothing", "/ping", 'const { text = "" } = req.body; kept.push(text); res.json(200, { got: { text } });'],
+    ["gives a new id, and takes nothing", "/health", "kept.push(1); res.json(200, { ping: { _id: kept.length + 500 } });"],
+  ])("is a hole when a POST %s, also when what it keeps shows nowhere", async (_name, path, does) => {
+    const { out, entries } = await run(`const kept = [];\napp.post("${path}", (req, res) => { ${does} });`);
+    expect(entries.find((e) => e.action === `POST ${path}`)).toMatchObject({ result: "allowed", colour: "red", why: "signed out can write" });
+    expect(formatAuto(out)).toContain(`signed out sent POST ${path}`);
+  });
+  it.each([
+    ["an id of the app's that's always the same", "res.json(200, { ok: true, id: 'app-1' })"],
+    ["an id of the request", "res.json(200, { ok: true, requestId: String(Math.random()) })"],
+    ["a field it reads and does nothing with", "const { verbose } = req.body; res.json(200, verbose ? { ok: true, up: 1 } : { ok: true })"],
+  ])("is worth a look when all there is to a POST is %s", async (_name, does) => {
+    const { entries } = await run(`app.post("/status", (req, res) => { ${does}; });`);
+    expect(entries.find((e) => e.action === "POST /status")).toMatchObject({ colour: "yellow", why: "signed out can send it, and it did nothing Sentinly could see" });
+  });
   it("is a hole at once for a DELETE or a PATCH, and at any other address", async () => {
     for (const route of ["delete /health", "patch /status", "post /feed", "post /status/refresh"]) {
       const [method, path] = route.split(" ");
