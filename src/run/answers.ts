@@ -72,6 +72,10 @@ export const ANY_PAGE = "any_page";
 export const TOO_DEEP = "too_deep";
 /** The note on what an account got, when nothing says whose account its sign-in link opened. */
 export const WHOSE_UNKNOWN = "whose_unknown";
+/** The note on what somebody signed out sent to an address like /ping, when it did nothing that shows anywhere. */
+export const NOTHING_SEEN = "nothing_seen";
+/** POST /health and the like, and nothing more to the path: most only say that the app is up. */
+export const isPulse = (method: string, path: string): boolean => method === "POST" && /^(\/(api|v\d+))*\/(healthz?|ping|status)\/?$/i.test(path.split("?")[0]!);
 /** Why a 200 with nothing of anybody else's in it counts as a no. */
 export const SAME_AS_NONE = "the same answer as for an id that doesn't exist";
 /** Why a try that got a page counts as refused: any address gets that one. */

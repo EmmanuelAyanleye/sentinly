@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { compareActions, shapeOf } from "../actions/types.js";
 import { splitAction } from "../auth/template.js";
 import type { Config } from "../config/schema.js";
-import { ANY_PAGE, TOO_DEEP, WHOSE_UNKNOWN } from "../run/answers.js";
+import { ANY_PAGE, NOTHING_SEEN, TOO_DEEP, WHOSE_UNKNOWN } from "../run/answers.js";
 import { sameField } from "../run/owned.js";
 import type { Checked, Holds, ReadBack, ResultClass, RuleRef, Try } from "../run/results.js";
 import { gotIn, type GotFields } from "../run/things.js";
@@ -156,7 +156,10 @@ export function colourOf(e: Omit<LockEntry, "colour" | "why" | "id" | "verdict" 
   } else if (e.unowned && e.granted && through && !(e.stuck ?? []).length) expected = `your rules let ${e.role.replace(/_/g, " ")} do this`;
   else if (isShared && through) expected = `for everyone signed in${guessed(config, "shared", e.action) ? ", by Sentinly's guess" : ""}`;
   else if (!isPublic) {
-    if (through && e.role === "anonymous" && write) reds.push("signed out can write");
+    if (through && e.role === "anonymous" && write) {
+      if (e.notes?.includes(NOTHING_SEEN)) yellows.push("signed out can send it, and it did nothing Sentinly could see");
+      else reds.push("signed out can write");
+    }
     if (through && OTHER_TENANT.test(e.target) && !mayTenants.has(e.role)) reds.push("reaches another organisation");
     if (through && CROSS.test(e.target) && !e.pass.startsWith("takes:")) {
       if (mayCross === undefined) yellows.push("needs review: can_access_others isn't set");

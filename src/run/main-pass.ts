@@ -10,7 +10,7 @@ import type { Config } from "../config/schema.js";
 import { HttpClient, joinUrl, RequestError, sayDepth, whyUnread, type HttpResponse } from "../http.js";
 import type { Journal } from "./journal.js";
 import { fillDays, otherDays } from "../actions/sample-date.js";
-import { ANY_PAGE, TOO_DEEP, WHOSE_UNKNOWN, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
+import { ANY_PAGE, NOTHING_SEEN, TOO_DEEP, WHOSE_UNKNOWN, classifyAnswer, headersText, isCacheable, isChatty, isLoginAnswer, isPulse, madeUpAddress, pageOf, SAME_PAGE, retryAfterMs } from "./answers.js";
 import { secretsIn, single, theirFields, wordsOf, WRAPPER, type Holder, type Secret } from "./owned.js";
 import { AN_ID, classify, comparedFields, compareRecord, differences, fieldsOf, findLeaks, holdsOf, isObject, tookIt, topOf, unwrap, type Beside, type Marked, type ReadBack, type Try, type TryRequest, type Unanswered } from "./results.js";
 import { ACCOUNT, movedToNow, Things, type GotFields } from "./things.js";
@@ -1361,9 +1361,61 @@ export class MainPass {
   /** Send a write that isn't about one of the caller's records, and note what it did to anything there is. */
   private async watched(caller: Caller, action: FoundAction, send: () => Promise<{ entry: Try }>): Promise<void> {
     const others = caller && this.keepAnswers && this.isWrite(action) ? await this.watch(this.recordOwner(caller).label) : undefined;
+    const changed = !caller && isPulse(action.method, action.path) ? await this.lookAround() : undefined;
     const { entry } = await send();
+    // What it says it made, it made.
+    if (changed && entry.result === "allowed" && entry.status !== 201 && !entry.leaks.length && !entry.exposed && !(await changed())) this.addNote(entry, NOTHING_SEEN);
     const did = entry.result === "allowed" ? await others?.() : undefined;
     if (did?.length) entry.beside = did;
+  }
+
+  /**
+   * Look at all there is to see: two accounts and a record of each kind of theirs, and the pages with nothing to fill
+   * in, signed in and signed out. Then again after a write, to know if it did anything. What changes by itself, like
+   * a clock or a counter of requests, doesn't count. Whatever was sent before may have taken the records, so then
+   * there are new ones.
+   */
+  private async lookAround(): Promise<() => Promise<boolean>> {
+    const looks: Look[] = [];
+    const ok = (a: Awaited<ReturnType<Look>>) => a !== undefined && a.status >= 200 && a.status <= 299;
+    const [me] = this.accounts.filter((a) => !a.keyOf);
+    for (const label of me ? [me.label, this.another(me.label)?.label] : []) {
+      const who = label === undefined ? undefined : this.sessions.get(label);
+      if (!who) continue;
+      for (const resource of resourceOrder(this.config)) {
+        const main = this.mainRecord(resource, who.label);
+        const rec = main && ok(await this.lookAt(main)) ? main : await this.createRecord(resource, who, true);
+        if (rec) looks.push(() => this.lookAt(rec));
+      }
+      looks.push(() => this.lookAtAccount(who.label));
+    }
+    const pages = this.actions.filter((a) => a.kind === "plain" && a.method === "GET" && !a.requiredQuery?.length && !a.path.includes("?") && !/(log|sign)-?_?(out|off)/i.test(a.path));
+    for (const { path } of pages.slice(0, 15)) {
+      for (const who of [undefined, me && this.sessions.get(me.label)]) {
+        looks.push(async () => {
+          const a = await this.send(who, "GET", path);
+          return a && { status: a.status, json: a.json ?? pageOf(a) };
+        });
+      }
+    }
+    const all = async () => {
+      const out: unknown[] = [];
+      for (const look of looks) {
+        const a = await look();
+        out.push(a?.status === 429 ? undefined : a);
+      }
+      return out;
+    };
+    const fields = (was: unknown, is: unknown) => (was === undefined || is === undefined ? [] : differences(was, is).filter((d) => !movedToNow(d.field, d.was, d.is)).map((d) => d.field));
+    const [first, before] = [await all(), await all()];
+    return async () => {
+      const after = await all();
+      const did = before.map((was, i) => fields(was, after[i]).filter((f) => !fields(first[i], was).includes(f)));
+      if (!did.some((d) => d.length)) return false;
+      // Slower than that, like a job that gets on with its work: then it goes on changing.
+      const later = await all();
+      return did.some((d, i) => d.some((f) => !fields(after[i], later[i]).includes(f)));
+    };
   }
 
   /** Profile values for every account, from answers to plain reads like GET /api/me. */
