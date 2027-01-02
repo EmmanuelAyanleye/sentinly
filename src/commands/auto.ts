@@ -23,6 +23,7 @@ import { RequestError } from "../http.js";
 import { peopleOf } from "../copy/people.js";
 import { publicGuesser } from "../copy/public.js";
 import { settingsFor, writeSettings } from "../copy/settings.js";
+import { WHOSE_NO_VERDICT } from "../auth/whose.js";
 import { readProject } from "../firebase/check.js";
 import { findTools, EmulatorError } from "../firebase/emulator.js";
 import { firestoreGuesser, namedAccounts } from "../firebase/guess.js";
@@ -467,10 +468,10 @@ const unplaced = (skipped: Array<{ reason: string }>): string[] => {
   return n ? [`But ${n} of your routes ${n === 1 ? "wasn't" : "weren't"} tried, as Sentinly can't tell where ${n === 1 ? "it is" : "they are"}. The report says how to have ${n === 1 ? "it" : "them"} tried.`] : [];
 };
 
-function sayRisky(entries: LockEntry[], assumptions: Assumption[], skipped: Array<{ reason: string }>, { gone, unanswered }: Pick<RunResult, "gone" | "unanswered">): string[] {
+function sayRisky(entries: LockEntry[], assumptions: Assumption[], skipped: Array<{ reason: string }>, { gone, unanswered, whoseUnknown }: Pick<RunResult, "gone" | "unanswered" | "whoseUnknown">): string[] {
   const red = entries.filter((e) => e.colour === "red");
   // Clean only because of a guess isn't clean yet.
-  if (!red.length) return [!gone && !unanswered?.length && assumptions.some((a) => a.by === "guess" && a.hides) ? "Nothing looks risky, as long as Sentinly's guesses are right." : gone ? "Nothing looks risky so far, but Sentinly didn't get to everything." : unanswered?.length ? "Nothing looks risky so far, but not every request got an answer." : "Nothing looks risky.", ...unplaced(skipped)];
+  if (!red.length) return [whoseUnknown ? `${WHOSE_NO_VERDICT}.` : !gone && !unanswered?.length && assumptions.some((a) => a.by === "guess" && a.hides) ? "Nothing looks risky, as long as Sentinly's guesses are right." : gone ? "Nothing looks risky so far, but Sentinly didn't get to everything." : unanswered?.length ? "Nothing looks risky so far, but not every request got an answer." : "Nothing looks risky.", ...unplaced(skipped)];
   if (red.some((e) => e.op)) {
     const groups = groupFindings(red);
     return ["", `${many(groups.length, "thing")} look${groups.length === 1 ? "s" : ""} risky:`, ...groups.slice(0, 10).map((list) => `  ✗ ${ruleSentence(list)}${list[0]!.rule ? ` (${ruleAt(list[0]!)})` : ""}`), ...(groups.length > 10 ? [`  … and ${groups.length - 10} more, in the report`] : [])];

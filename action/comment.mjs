@@ -15,8 +15,9 @@ export function commentBody(result, exit) {
   const open = result?.open ?? [];
   const fixed = result?.fixed ?? [];
   const untried = result?.untried ?? [];
+  const unsure = (result?.unsure ?? []).flatMap((said) => ["", `**Not sure:** ${escape(said)}`]);
   if (!changes.length && !open.length && !untried.length) {
-    return `${MARK}\n### Sentinly: no changes in who can do what\n\nEvery role and action gives the same result as \`sentinly.lock\`.${fixed.length ? ` ${fixed.length} entr${fixed.length === 1 ? "y" : "ies"} marked wrong now behave differently: approve them once they're right.` : ""}\n`;
+    return `${MARK}\n### Sentinly: no changes in who can do what\n\nEvery role and action gives the same result as \`sentinly.lock\`.${fixed.length ? ` ${fixed.length} entr${fixed.length === 1 ? "y" : "ies"} marked wrong now behave differently: approve them once they're right.` : ""}\n${unsure.map((l) => `${l}\n`).join("")}`;
   }
   const colour = { red: "🔴 red", yellow: "🟡 yellow", green: "🟢 green", expected: "🟢 expected", grey: "⚪ not checked" };
   const what = { added: "New", changed: "Changed", removed: "Gone" };
@@ -41,6 +42,7 @@ export function commentBody(result, exit) {
     lines.push("", `**Still marked wrong (${open.length}):**`, ...open.slice(0, 20).map((e) => `- \`${e.id}\` ${escape(e.sentence ?? e.action)}`));
   }
   if (result?.gone) lines.push("", `**The app stopped answering before the end**, so not everything was checked: ${escape(result.gone)}.`);
+  lines.push(...unsure);
   lines.push(
     "",
     "If a change is expected, approve it and commit the lock file: `npx sentinly approve <id>` (or `--all`).",

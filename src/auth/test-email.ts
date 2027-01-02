@@ -8,6 +8,9 @@ export const TEST_EMAIL_DOMAIN = "example.com";
 /** A test account's address: sentinly-customer-1-<run id>@example.com. */
 export const testEmail = (role: string, index: number, runId: string): string => `sentinly-${role}-${index}-${runId}@${TEST_EMAIL_DOMAIN}`;
 
+/** One of the accounts Sentinly makes. The app's own addresses, like the one it sends from, aren't. */
+export const isTestEmail = (email: string): boolean => /^sentinly-.*@/i.test(email) && email.toLowerCase().endsWith(`@${TEST_EMAIL_DOMAIN}`);
+
 /** The end every address of one run shares, for finding its accounts afterwards. */
 export const runEmailSuffix = (runId: string): string => `-${runId}@${TEST_EMAIL_DOMAIN}`;
 

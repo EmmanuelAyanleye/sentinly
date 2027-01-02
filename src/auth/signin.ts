@@ -70,7 +70,7 @@ export async function signIn(
 }
 
 /** Send the login, with a link asked for first when that's how the app signs people in. */
-export async function sendLogin(http: HttpClient, appUrl: string, auth: Extract<AuthConfig, { type: "token" | "cookie" }>, creds: Credentials, guard: Record<string, string> | undefined, printed: Printed | undefined): Promise<HttpResponse> {
+export async function sendLogin(http: HttpClient, appUrl: string, auth: Extract<AuthConfig, { type: "token" | "cookie" }>, creds: Credentials, guard: Record<string, string> | undefined, printed: Printed | undefined, named?: () => void): Promise<HttpResponse> {
   const email = creds.email!;
   const vars = { email, username: usernameOf(email), password: creds.password };
   const headers = guard ? { headers: guard } : {};
@@ -84,6 +84,7 @@ export async function sendLogin(http: HttpClient, appUrl: string, auth: Extract<
   const asked = await askForLink(printed, email, () => http.request(send.method, joinUrl(appUrl, send.path), { body: fillValue(auth.link!.body, vars), ...headers }));
   if (!succeeded(asked.res)) throw new SignInError(`${auth.link.send} answered ${describe(asked.res)}`);
   if (!asked.token) throw new SignInError(`${auth.link.send} answered ${asked.res.status}, but the app printed no sign-in link`);
+  if (asked.named) named?.();
   const all = { ...vars, link_token: asked.token };
   const body = fillValue(auth.body, all) as Record<string, unknown>;
   const path = fillPath(login.path, all);
@@ -113,7 +114,8 @@ async function signInHeaders(
   // Behind a CSRF guard the login is a write too: it needs a token of its own first.
   const before = auth.csrf ? await fetchCsrf(http, appUrl, auth.csrf) : undefined;
   const guard = before && auth.csrf ? { Cookie: before.cookie, [auth.csrf.header]: before.token } : undefined;
-  const res = await sendLogin(http, appUrl, auth, creds, guard, help.printed);
+  let named = false;
+  const res = await sendLogin(http, appUrl, auth, creds, guard, help.printed, () => (named = true));
   if (!succeeded(res)) throw new SignInError(`${auth.login} answered ${describe(res)}`);
   help.answer?.(res.json);
 
@@ -133,7 +135,8 @@ async function signInHeaders(
     // Whoever it signed in has to be who asked.
     const whose = await whoseSession(http, appUrl, headers, { email: creds.email, userId: help.userId, others: help.others }, res.json, help.reads ?? []);
     if (whose === "somebody else's") throw new SignInError(`${auth.login} signed in a different account from the one the link was for`);
-    if (!whose) help.unknown?.();
+    // The app printed the link beside the address it's for, and nothing it says since goes against that.
+    if (!whose && !named) help.unknown?.();
   }
   if (!auth.csrf) return headers;
   // Apps often hand out a new token at sign-in: ask again, as the signed-in account.

@@ -1,6 +1,6 @@
 // report.html: one self-contained page with the results built in. No server,
 // no outside scripts or fonts, readable on a phone (build spec, "Report page").
-import { WHOSE_NOT_SAID } from "../auth/whose.js";
+import { WHOSE_NO_VERDICT, WHOSE_NOT_SAID } from "../auth/whose.js";
 import { sayGone, sayKept, sayUnanswered } from "../copy/run.js";
 import { isUnplaced } from "../actions/types.js";
 import type { ProjectName } from "./project.js";
@@ -158,6 +158,8 @@ export function renderReport({ run, lock, project, command = ME, review, framewo
   const short = run.gone ? "the app stopped answering before the end" : run.unanswered?.length ? `${run.unanswered.length} request${run.unanswered.length === 1 ? "" : "s"} got no answer` : "";
   const verdictLine = groups.length
     ? `${groups.length} finding${groups.length === 1 ? "" : "s"} to fix${short ? `, and ${short}` : ""}`
+    : run.whoseUnknown
+      ? WHOSE_NO_VERDICT
     : short
       ? `Nothing looks risky so far, but ${short}`
     : leaning
@@ -464,7 +466,7 @@ ${review ? '<div class="reviewbar">Review mode: mark each entry Expected or Wron
     </div>
     <div class="headline">
       <div>
-        <div class="verdict ${groups.length ? "bad" : short ? "part" : "ok"}"><i></i>${esc(verdictLine)}</div>${guesses.length ? `<a class="verdict" href="#assumptions"><i></i>${guesses.length} guess${guesses.length === 1 ? "" : "es"} to check${unsure ? `, ${unsure} unsure` : ""}</a>` : ""}
+        <div class="verdict ${groups.length ? "bad" : short || run.whoseUnknown ? "part" : "ok"}"><i></i>${esc(verdictLine)}</div>${guesses.length ? `<a class="verdict" href="#assumptions"><i></i>${guesses.length} guess${guesses.length === 1 ? "" : "es"} to check${unsure ? `, ${unsure} unsure` : ""}</a>` : ""}
         <h1>Who can do what in ${project ? `<span class="project">${esc(project.name)}</span>` : "your app"}</h1>
         <p>Sentinly signed in as every kind of user, ${run.gone ? "tried actions on their own and others' records until the app stopped answering" : "tried every action on their own and others' records"}, and wrote down what got through.</p>
       </div>
@@ -511,6 +513,8 @@ ${
 <ol class="findings" id="findinglist">
 ${findingCards.join("\n")}
 </ol>`
+    : run.whoseUnknown
+      ? `<div class="empty">${esc(WHOSE_NO_VERDICT)}. ${esc(WHOSE_NOT_SAID)}</div>`
     : short
       ? `<div class="empty">Nothing looks risky so far, but this run isn't complete: ${esc(short)}. ${run.gone ? "What came after that wasn't tried." : "Sentinly can't tell what that did."} It's under “Not checked”.${unplaced ? ` ${unplaced} of your routes ${unplaced === 1 ? "wasn't" : "weren't"} tried either.` : ""}</div>`
       : `<div class="empty">Nothing looks risky. Every red rule passed.${unplaced ? ` But ${unplaced} of your routes ${unplaced === 1 ? "wasn't" : "weren't"} tried, as Sentinly can't tell where ${unplaced === 1 ? "it is" : "they are"}. They're under “Not tried”, with how to have them tried.` : ""}</div>`

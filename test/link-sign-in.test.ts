@@ -11,6 +11,7 @@ import { ConfigError, loadConfig, parseConfig } from "../src/config/load.js";
 import { linkSignIn } from "../src/copy/people.js";
 import { findApi } from "../src/copy/project.js";
 import { HttpClient, type HttpResponse } from "../src/http.js";
+import { runCheck, unsureOf } from "../src/commands/check.js";
 import { smallApp } from "./small-app.js";
 
 const START = `
@@ -117,8 +118,10 @@ app.get("${path}", (req, res) => (req.user ? res.json(200, ${body}) : res.json(4
   const EXPORT = `
 app.get("/export", (req, res) => res.json(200, { notes }));
 `;
+  /** With no address beside it. */
+  const BARE = "console.log(`Sign-in link: ${base}/verify?token=${token}`);";
   it("says so when nothing tells whose account it is, and is only sure of what signed out gets", async () => {
-    const { dir, out, red, said } = await first(START + SEND(PRINT) + QUIET + NOTES() + EXPORT + END);
+    const { dir, out, red, said } = await first(START + SEND(BARE) + QUIET + NOTES() + EXPORT + END);
     expect(red).toEqual(["anonymous GET /export", "broken_token GET /export"]);
     const note = out.map!.written.lock.entries.find((e) => e.action === "GET /notes/{id}" && e.target === "other")!;
     expect(note).toMatchObject({ colour: "yellow", why: expect.stringMatching(/^unsure: .*nothing says whose account the sign-in link opened$/) });
@@ -126,13 +129,43 @@ app.get("/export", (req, res) => res.json(200, { notes }));
     expect(await runAuto({ cwd: dir, env: {} })).toMatchObject({ kind: "check", exit: 0 });
   });
 
+  it("never calls it clean then, on the screen, in the report or in JSON", async () => {
+    const { dir, out, red } = await first(START + SEND(BARE) + QUIET + NOTES() + END);
+    expect(red).toEqual([]);
+    const html = readFileSync(join(dir, "sentinly", "report.html"), "utf8").replaceAll("&#39;", "'");
+    for (const text of [formatAuto(out), html]) {
+      expect(text).toContain("Sentinly can't say if this is safe, because it couldn't judge what anybody signed in got");
+      expect(text).not.toMatch(/Nothing looks risky|Every red rule passed/);
+    }
+    const check = await runCheck({ cwd: dir, env: {} });
+    expect(check).toMatchObject({ exit: 0, open: [], changes: [] });
+    expect(unsureOf(check.result)).toEqual({ whoseUnknown: true, unsure: [expect.stringContaining("nothing in it says whose account a link opened")] });
+  });
+
+  it.each([
+    ["on the line above", PRINT],
+    ["on the same line", "console.log(`Sign-in link for ${email}: ${base}/verify?token=${token}`);"],
+    ["in a message, twice", "console.log({ from: 'hello@shop.example', to: email, subject: 'Sign in' }); console.log(`<a href=\"${base}/verify?token=${token}\">Sign in</a> or open ${base}/verify?token=${token}`);"],
+    ["in the link itself", "console.log(`${base}/verify?email=${encodeURIComponent(email)}&token=${token}`);"],
+  ])("takes the app's word for whose link it is when it prints it beside the address, %s", async (_name, print) => {
+    const { red, out } = await first(START + SEND(print) + QUIET + NOTES() + END);
+    expect(red).toEqual(["user GET /notes/{id}"]);
+    expect(out.map!.result.whoseUnknown).toBeUndefined();
+  });
+
+  it("still stops when a page says it's another account, whatever was printed beside the link", async () => {
+    const wrong = "const had = last; last = token; console.log(`Sign-in link for ${email}: ${base}/verify?token=${had ?? token}`);";
+    const dir = smallApp(START + LAST + SEND(wrong) + QUIET + ME("/me", "{ email: req.user.email }") + NOTES(true) + END);
+    await expect(runAuto({ cwd: dir, env: {} })).rejects.toThrow(/signed in a different account from the one the link was for/);
+  }, 60_000);
+
   it("is sure again when a page says it, and not when it says the same to anybody", async () => {
-    const me = await first(START + SEND(PRINT) + QUIET + ME("/session", "{ user: { email: req.user.email } }") + NOTES() + END);
+    const me = await first(START + SEND(BARE) + QUIET + ME("/session", "{ user: { email: req.user.email } }") + NOTES() + END);
     expect(me.red).toEqual(["user GET /notes/{id}"]);
     const newest = `
 app.get("/newest", (req, res) => res.json(200, { email: users.at(-1)?.email }));
 `;
-    const anybody = await first(START + SEND(PRINT) + QUIET + newest + NOTES() + END);
+    const anybody = await first(START + SEND(BARE) + QUIET + newest + NOTES() + END);
     expect(anybody.red.filter((r) => r.startsWith("user"))).toEqual([]);
   });
 
@@ -230,6 +263,27 @@ describe("waiting for a link", () => {
     setTimeout(() => say(link("token-of-other")), 60);
     const got = await askForLink(printed, "me@example.com", async () => (setTimeout(() => say(link("token-of-mine")), 200), ok), 2_000);
     expect(got.token).toBe("token-of-mine");
+  });
+  it("says when the app printed it for that address, and only then", async () => {
+    const [me, other] = ["sentinly-me-1@example.com", "sentinly-you-2@example.com"];
+    const named = async (text: string) => {
+      const { printed, say } = output();
+      return (await askForLink(printed, me, async () => (say(text), ok), 1_000)).named;
+    };
+    const url = (token: string) => link(token).trim();
+    expect(await named(`To: Me <${me}>\nFrom: shop <no-reply@shop.example>\n\nHello,\nsign in here: ${url("token-1")}\n`)).toBe(true);
+    expect(await named(`{ to: [ '${me}' ], html: '<a href="${url("token-1")}">${url("token-1")}</a>' }\n`)).toBe(true);
+    expect(await named(`link for ${other}: ${url("token-of-other")}\nlink for ${me}: ${url("token-of-mine")}\n`)).toBe(true);
+    for (const text of [
+      url("token-1"),
+      `POST /auth/magic-link { to: '${me}' }\n${url("token-1")}\n`,
+      `{ email: '${me}' }\n${url("token-1")}\n`,
+      `select * from users where email = '${me}' for update\nparams: for ${me}\n${url("token-1")}\n`,
+      `link for ${other}: ${url("token-1")}\n`,
+      `to ${me} and to ${other}: ${url("token-1")}\n`,
+      `for ${me}: ${url("token-1")} ${url("token-2")}\n`,
+      `to: ${me}\n${"x".repeat(3_000)}\n${url("token-1")}\n`,
+    ]) expect([text, await named(text)]).toEqual([text, undefined]);
   });
   it("takes the one beside the address, and waits for none when asking was refused", async () => {
     const { printed, say } = output();
