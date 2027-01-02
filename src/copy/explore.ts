@@ -214,7 +214,11 @@ export async function explore(copy: Copy, project: ApiProject, bodies: Map<strin
   if (!csrf && !d.csrf && signup) {
     const code = [...project.sources.values()].join("\n");
     const header = /["'`](x-(?:csrf|xsrf)-token|csrf-token)["'`]/i.exec(code)?.[1];
-    const cookies = [...new Set([...code.matchAll(/["'`]([\w.-]*(?:csrf|xsrf)[\w.-]*)["'`]/gi)].map((m) => m[1]!))].filter((c) => header && c.toLowerCase() !== header.toLowerCase() && !/[./]/.test(c));
+    // In quotes, or as req.cookies.csrf_token and const { csrf_token } = req.cookies. What's read from the cookies comes first.
+    const read = [...code.matchAll(/\bcookies\)?\s*(?:\?\.|\.)\s*([\w$]*(?:csrf|xsrf)[\w$]*)/gi)].map((m) => m[1]!);
+    const taken = [...code.matchAll(/\{([^{}]*)\}\s*=\s*[\w$.]*\bcookies\b/gi)].flatMap((m) => m[1]!.split(",").map((f) => f.split(/[:=]/)[0]!.trim())).filter((f) => /^[\w$]*(csrf|xsrf)[\w$]*$/i.test(f));
+    const quoted = [...code.matchAll(/["'`]([\w.-]*(?:csrf|xsrf)[\w.-]*)["'`]/gi)].map((m) => m[1]!);
+    const cookies = [...new Set([...read, ...taken, ...quoted])].filter((c) => header && c.toLowerCase() !== header.toLowerCase() && !/[./]/.test(c));
     const send = (headers: Record<string, string>) => http.request("POST", joinUrl(base, signup.path), { headers, body: {} }).catch(() => undefined);
     if (header && cookies.length && [401, 403].includes((await send({}))?.status ?? 0)) {
       for (const cookie of cookies.slice(0, 5)) {
