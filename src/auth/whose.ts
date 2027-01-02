@@ -64,11 +64,16 @@ function inToken(headers: Record<string, string>): unknown[] {
   );
 }
 
-/** Ask the app, until something says. `reads`: pages with nothing to fill in, like /api/me. */
+/**
+ * Ask the app, until something says it's theirs. `reads`: pages with nothing to fill in, like /api/me.
+ * Another test account's address isn't the end of it: an account's page may have the one who pays for it on it.
+ */
 export async function whoseSession(http: HttpClient, appUrl: string, headers: Record<string, string>, who: Known, answer: unknown, reads: string[]): Promise<Whose> {
+  let another = false;
   for (const said of [answer, ...inToken(headers)]) {
     const whose = whoseIs(said, who, true);
-    if (whose) return whose;
+    if (whose === "theirs") return whose;
+    if (whose) another = true;
   }
   const own = (path: string) => OWN_PAGE.test(path.split("?")[0]!.split("/").filter(Boolean).at(-1) ?? "");
   const pages = reads.filter((p) => !p.includes("{")).sort((a, b) => Number(own(b)) - Number(own(a)));
@@ -79,7 +84,10 @@ export async function whoseSession(http: HttpClient, appUrl: string, headers: Re
     };
     const whose = await read(headers);
     // What anybody gets there, like the newest member, isn't about who's asking.
-    if (whose && (await read({})) !== whose) return whose;
+    if (!whose || (await read({})) === whose) continue;
+    // One says it's theirs, and it isn't the account's own page: that doesn't outweigh one that is.
+    if (whose === "theirs") return another && !own(path) ? undefined : whose;
+    another = true;
   }
-  return undefined;
+  return another ? "somebody else's" : undefined;
 }

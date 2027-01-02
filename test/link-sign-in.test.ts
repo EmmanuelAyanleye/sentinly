@@ -159,6 +159,17 @@ app.get("/export", (req, res) => res.json(200, { notes }));
     await expect(runAuto({ cwd: dir, env: {} })).rejects.toThrow(/signed in a different account from the one the link was for/);
   }, 60_000);
 
+  it.each([
+    ["before the account's own", "/account", "/me"],
+    ["in what signing in answers", "", "/me"],
+  ])("goes on when a page has the address of the one who pays for it on it, %s", async (_name, page, mine) => {
+    const owner = "{ plan: 'free', seats: 5, email: users[0].email }";
+    const verify = page ? QUIET : VERIFY.replace("{ id: user.id, email: user.email }", `{ account: ${owner} }`);
+    const { red, out } = await first(START + SEND(BARE) + verify + (page ? ME(page, owner) : "") + ME(mine, "{ email: req.user.email }") + NOTES() + END);
+    expect(red).toEqual(["user GET /notes/{id}"]);
+    expect(out.map!.result.whoseUnknown).toBeUndefined();
+  });
+
   it("is sure again when a page says it, and not when it says the same to anybody", async () => {
     const me = await first(START + SEND(BARE) + QUIET + ME("/session", "{ user: { email: req.user.email } }") + NOTES() + END);
     expect(me.red).toEqual(["user GET /notes/{id}"]);
